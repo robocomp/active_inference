@@ -1,0 +1,38 @@
+{
+  "class": "mug",
+  "family": "on_furniture",
+  "mobility": "movable",
+  "model": {
+    "shape": "solid_box",
+    "support": "rests_on",
+    "symmetry": "c2v",
+    "opens": "none"
+  },
+  "attachment": {
+    "kind": "none",
+    "face": "none"
+  },
+  "alignment_fold": 4,
+  "clearance_face": "none",
+  "parts": [
+    {
+      "name": "body",
+      "x_f": "{centre}",
+      "y_f": "{centre}",
+      "w_f": "{mug_w}/{mug_w}",
+      "h_f": "{mug_w}/{mug_w}",
+      "z0_f": "{zero}",
+      "z1_f": "{full}"
+    }
+  ],
+  "measurements": [
+    {
+      "quantity": "mug_w",
+      "meaning": "width and depth",
+      "used_by": [
+        "body"
+      ]
+    }
+  ],
+  "rationale": "synthetic test class: a small round thing without a front"
+}

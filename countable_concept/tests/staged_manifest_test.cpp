@@ -50,11 +50,18 @@ int main(int argc, char** argv)
         if (not ls.delta_m.empty() and ls.delta_m.size() != 6) return fail("layer_spread has the wrong length");
 
         const auto g = rc::manifest::load_geometry(path, cls);
-        if (not g.valid) return fail("load_geometry: not valid");
-        if (not (g.z_top_m > 0.2f and g.z_top_m < 3.0f))   // locale truncation would give 0; sanity span of a piece of furniture
+        const bool rests = g.support == rc::manifest::Support::rests_on;   // 12-29: no span of the class; the base is what the object stands on
+        if (rests)
+        {
+            const auto sb = rc::manifest::load_support_block(path);   // throws on a missing key
+            if (not sb or not (sb->own_height_mean_m > 0.01f and sb->own_height_mean_m < 3.0f)) return fail("[model.rests_on]: no plausible own height in metres");
+            if (not (sb->unmodelled_mean_m > 0.1f and sb->unmodelled_mean_m < 3.0f)) return fail("[model.rests_on]: no plausible unmodelled surface height");
+        }
+        else if (not g.valid) return fail("load_geometry: not valid");
+        if (not rests and not (g.z_top_m > 0.2f and g.z_top_m < 3.0f))   // locale truncation would give 0; sanity span of a piece of furniture
             return fail("load_geometry: z_top_m " + std::to_string(g.z_top_m) + " is not a plausible height in metres (a truncated read gives 0)");
         const auto span = rc::manifest::adopt_span(path, cls, g.support, g.z_top_m, g.extent_m);
-        if (not span.from_manifest) return fail("adopt_span did not take the span from the manifest");
+        if (not rests and not span.from_manifest) return fail("adopt_span did not take the span from the manifest");
 
         const auto pm = rc::manifest::permanence(path);
         if (not pm or not (pm->move_rate_per_day > 0.0f)) return fail("[prior.permanence] missing or zero rate");
@@ -73,7 +80,9 @@ int main(int argc, char** argv)
         // The numbers the toilet's height prior must carry through a point-decimal read under es_ES.
         const auto hm = m.at_path("prior.height.mean_m").value<double>();
         const auto hs = m.at_path("prior.height.std_m").value<double>();
-        if (not hm or not hs or not (*hs > 0.0) or std::abs(*hm - g.z_top_m) > 1e-6) return fail("[prior.height] mean_m/std_m inconsistent with z_top_m");
+        // a resting class has no class top: its height prior is its OWN height, the one [model.rests_on] states
+        const double top = rests ? double(rc::manifest::load_support_block(path)->own_height_mean_m) : double(g.z_top_m);
+        if (not hm or not hs or not (*hs > 0.0) or std::abs(*hm - top) > 1e-6) return fail(rests ? "[prior.height] mean_m/std_m inconsistent with own_height_mean_m" : "[prior.height] mean_m/std_m inconsistent with z_top_m");
         // The blocks verify_countable_manifest / the size-prior drift check read: every number must be a finite positive value, which a
         // locale-truncated or comma read would not give.
         for (const char* k : {"prior.footprint.mean_m", "prior.footprint.std_m", "prior.footprint.depth_mean_m", "prior.footprint.depth_std_m",
@@ -81,6 +90,11 @@ int main(int argc, char** argv)
                               "prior.alignment.std_deg", "prior.identity.height_min_m", "prior.identity.height_soft_m",
                               "prior.identity.aspect_scale", "prior.explaining_away.weight"})
         {
+            if (rests and std::string_view(k) == "prior.alignment.std_deg")   // what stands on something is not aligned with the room: said, not left out
+            {
+                if (m.at_path("prior.alignment.kind").value<std::string>() != "none") return fail("a resting class must say [prior.alignment] kind = \"none\"");
+                continue;
+            }
             const auto v = m.at_path(k).value<double>();
             if (not v or not std::isfinite(*v) or not (*v > 0.0)) return fail(std::string(k) + " is missing or not a positive number");
         }

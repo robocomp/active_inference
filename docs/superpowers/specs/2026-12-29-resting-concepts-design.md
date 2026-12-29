@@ -1,6 +1,7 @@
 # Learning objects that rest on other objects (monitor, cup, vase)
 
-Status: DRAFT for the owner, 2026-12-29. Nothing is built. Part A of the new-concepts work; amends `2026-12-27-new-concepts-design.md`, whose last
+Status: approved by the owner 2026-12-29. The generator side is built; the ENGINE does not decide the support reliably, so `create_concept` refuses
+these classes until the next engine version (`../results/2026-12-29-one-summary-for-all-supports.md`). Part A of the new-concepts work; amends `2026-12-27-new-concepts-design.md`, whose last
 line still refuses these classes. Engine side: `2026-12-09-on-furniture-support-design.md` and `2026-12-10-of1-per-support-engines.md`, both merged.
 
 ## What exists and what is missing
@@ -44,7 +45,7 @@ give exactly the output they give today.
 
 ## Live, fixed now
 
-The desk comes first: the simulated monitor stands on one, and no agent models a desk yet. A desk is an ordinary floor object and needs nothing new.
+No desk concept (owner, 12-29): a desk is a kind of table. The table agent already holds the simulated one; retina passes "desk" masks to it as "table".
 
 1. **Monitor**, on the desk. One birth, no duplicate, and its base agrees with the desk's published top within the stated uncertainty.
 2. **Cup.** There are several in the world, some on the same table. One belief per cup in view, no duplicates, still there after leaving and returning.

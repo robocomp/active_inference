@@ -17,6 +17,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import class_knowledge  # noqa: E402
 import predictive  # noqa: E402
 from draft_structure import RESERVED, _DIV, validate  # noqa: E402
 from scipy import stats  # noqa: E402
@@ -139,6 +140,8 @@ def resolve_numbers(sk: dict, sources_tsv, proto_dims, owner_dir: Path | None = 
         nums[q] = d
     if hangs and TOP not in nums:
         raise AssembleError(TOP, "a hanging class needs the height of its top above the floor: no class knowledge and no owner value")
+    if sk["model"]["support"] == "rests_on" and not (class_prior or {}).get("stands_on"):
+        raise AssembleError("stands_on", "a resting class needs the shares standing on the floor and on unmodelled surfaces: no class knowledge")
     for q, d in nums.items():
         if d["sd"] is None:
             raise AssembleError(q, "predictive sd is not finite")
@@ -190,6 +193,25 @@ def wall_prior(class_prior: dict | None) -> tuple[float, str]:
     return 0.95, "FLAG: uncited convention copied from toilet: P(against a wall)"
 
 
+# Uncited conventions of a resting class (spec 2026-12-29): the synthetic test cup's values, the same for every class, not measurements.
+UNMODELLED_TOP_M, UNMODELLED_TOP_SD_M = 0.80, 0.40   # the top of a surface no agent models
+ROOM_AREA_PRIOR_M2 = 20.0                            # read only while the room publishes no area
+SWITCH_HAZARD_PER_S = 0.05                           # required by the loader, read by no engine code
+SUPPORT_CONTACT_SIGMA_M = 0.005                      # the bottom face against its support's top (etc/config.toml)
+
+
+def rests_on_block(H: dict, stands: dict) -> str:
+    """[model.rests_on]: what the class usually stands on, and the object's own height (its top minus its base)."""
+    on = ", ".join(f'"{c}"' for c in class_knowledge.RESTS_ON)
+    why = (f"FLAG: floor and unmodelled shares from model knowledge of the class (not measured): {stands['source']}; the rest is shared by the "
+           f"furniture of `on` (owner 2026-12-09). FLAG: uncited conventions, the same for every resting class: the unmodelled surface's height and "
+           f"spread, the room area used only when the room has none, the switch hazard (unused by the engine). Own height: {_why('H', H)}")
+    return (f'[model.rests_on]\non = [{on}]\nfloor_prior = {_f(stands["floor"])}\nunmodelled_prior = {_f(stands["elsewhere"])}\n'
+            f'unmodelled_mean_m = {_f(UNMODELLED_TOP_M)}\nunmodelled_sd_m = {_f(UNMODELLED_TOP_SD_M)}\nown_height_mean_m = {_f(H["mean"])}\n'
+            f'own_height_sd_m = {_f(H["sd"])}\nroom_area_prior_m2 = {_f(ROOM_AREA_PRIOR_M2)}\nswitch_hazard_per_s = {_f(SWITCH_HAZARD_PER_S)}\n'
+            f'from = "nominal"\nwhy = {_s(why)}\n')
+
+
 def layer_spread(class_prior: dict | None) -> tuple[list[float], str] | None:
     """[shape].layer_spread_m (cx, cy, H, w, h, yaw) and its source, from model knowledge of the class (owner, 2026-12-27); None without it.
     Conventions of the hand-made cards (toilet, sofa): the centre shifts by half the larger difference, on both room axes because the yaw is
@@ -227,7 +249,12 @@ def build_manifest(sk: dict, nums: dict[str, dict], family_prior: dict, provenan
     mdl = sk["model"]
     o.append(f'[model]\nshape = "{mdl["shape"]}"\nsupport = "{support}"\nstate = ["cx", "cy", "H", "w", "h", "yaw"]\n'
              f'symmetry = "{mdl["symmetry"]}"\nopens = "{mdl["opens"]}"\n')
-    o.append(f'[model.geometry]\nsupport = "{support}"\nz_top_m = {_f(T["mean"])}\nextent_m = {_f(H["mean"])}\n'
+    rests = support == "rests_on"
+    if rests:   # no span of the class: the base is the top of whatever the object stands on, a belief of each object
+        o.append(f'[model.geometry]\nsupport = "rests_on"\nfrom = "nominal"\nwhy = "the base is the top of the surface it stands on; the own height is in [model.rests_on]"\n')
+        o.append(rests_on_block(H, class_prior["stands_on"]))
+    else:
+        o.append(f'[model.geometry]\nsupport = "{support}"\nz_top_m = {_f(T["mean"])}\nextent_m = {_f(H["mean"])}\n'
              + (f'extent_std_m = {_f(H["sd"])}   # the own height is learned per object from extent_m with this spread; without this line it is a constant of the class\n'
                 if support == "hangs" else "")
              + f'from = "nominal"\nwhy = {_s((f"own height {en['H']}: " if support == "hangs" else "") + _why(en["H"], H))}\n')
@@ -251,7 +278,11 @@ def build_manifest(sk: dict, nums: dict[str, dict], family_prior: dict, provenan
                  f'why = {_s(flagged_conv + ": precision, reach, no-cross precision; no stand-off declared (not in the skeleton). class_prior: " + wall_why)}\n')
     else:
         o.append(f'[prior.attachment]\nkind = "none"\nfrom = "nominal"\nwhy = "skeleton: the class stands free of walls"\n')
-    o.append(f'[prior.alignment]\nkind = "room_axis"\nfold = {sk["alignment_fold"]}\nstd_deg = 3.0\nfrom = "nominal"\n'
+    if rests:
+        o.append('[prior.alignment]\nkind = "none"\nstd_deg = 0.0\nfrom = "nominal"\n'
+                 'why = "an object on furniture stands at any angle to the room"\nsource = "spec 2026-12-29 (owner)"\n')
+    else:
+        o.append(f'[prior.alignment]\nkind = "room_axis"\nfold = {sk["alignment_fold"]}\nstd_deg = 3.0\nfrom = "nominal"\n'
              f'why = "room_axis is emitted for every class: furniture stands square to the walls. The fold is the skeleton own (4 = the yaw is '
              f'only fixed mod 90 degrees, so it never decides front/back; 2 = mod 180); a c2v skeleton must say 4 (validate)"\n'
              f'source = "uncited convention (WD3 flag): 3 deg copied from the toilet manifest; not measured, no source read."\n')
@@ -363,6 +394,10 @@ def review(sk, nums, parts, agent_id, provenance=None, class_prior=None) -> str:
     if sk["model"]["support"] == "hangs":
         L.append(f"\nHangs on a wall: {TOP} is the height of its highest point above the floor, H its own vertical size. Each object's own height is learned, "
                  "from the typical one and its spread, like its top, width, depth and place.")
+    if sk["model"]["support"] == "rests_on":
+        st = class_prior["stands_on"]
+        L.append(f"\nRests on other objects: H is its own height. Prior share on the floor {_f(st['floor'])}, on a surface no agent models "
+                 f"{_f(st['elsewhere'])}, the rest on {', '.join(class_knowledge.RESTS_ON)}; model knowledge, not measured. {st['source']}")
     L.append("\n## Refused sources\n")
     ref = [(q, r) for q, d in nums.items() for r in d["refused"]]
     L += [f"- {q}: {r[0].get('maker')} {r[0].get('product')} — {r[1]}" for q, r in ref] or ["- none"]
@@ -409,9 +444,18 @@ def assemble(skeleton, sources_tsv, out_dir, proto_dims=(), agent_id=None, prove
             "HeightPlausibleMin": height_lower_bound(H), "HeightSoft": H["sd"], "RoomAxisStdDeg": 3.0}
     if sk["attachment"]["kind"] == "wall_flush":
         tied["WallFlushPrior"] = wall_prior(class_prior)[0]   # the config value IS the manifest's class_prior
-    if sk["model"]["symmetry"] == "c2v":   # no back face: the toilet's wall terms would tell the yaw modes apart (symmetric_config_violation)
+    rests = sk["model"]["support"] == "rests_on"
+    if rests:   # two of them stand side by side (cups): the smaller side, below which two bodies overlap, not the toilet's half metre
+        tied |= {"RoomAxisStdDeg": 0.0, "BirthMinSepM": min(W["mean"], D["mean"])}
+    if rests or sk["model"]["symmetry"] == "c2v":   # no back face: the toilet's wall terms would tell the yaw modes apart (symmetric_config_violation)
         tied |= {"WallFlushPrior": 0.0, "AI2WallPrecision": 0.0, "WallNoCrossPrecision": 0.0}
-    (out / "etc" / "config.toml").write_text(agent_config(cls, agent_id, tied, label=sk["class"]), encoding="utf-8")
+    config = agent_config(cls, agent_id, tied, label=sk["class"])
+    if rests:
+        config, n = re.subn(r"^\[Model\][^\n]*\n", lambda m: m.group(0) + f"SupportContactSigmaM = {_f(SUPPORT_CONTACT_SIGMA_M)}   # FLAG: uncited "
+                            "convention: the contact between the object's underside and its support's top (m)\n", config, count=1, flags=re.M)
+        if n != 1:
+            raise AssembleError("config.toml", "no [Model] table for SupportContactSigmaM")
+    (out / "etc" / "config.toml").write_text(config, encoding="utf-8")
     # the Webots-refusal (predictive.py: PROTO_TOL_M) runs only when proto dims are passed: record which, so "it ran" is provable
     refusal = {"webots_refusal": {"proto_dims_m": list(proto_dims)} if proto_dims else "not run"}
     (out / "numbers.json").write_text(json.dumps({**refusal, **nums}, indent=2, default=str) + "\n", encoding="utf-8")

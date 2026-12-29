@@ -1,6 +1,6 @@
 # One data summary for all supports: how a resting object decides what it stands on
 
-Status: DRAFT, awaits the owner. Engine change, proposed as the last one of engine v2.8.
+Status: approved by the owner 12-29, tried once, FAILED its acceptance (cup on the floor under the table), dropped. See `../results/2026-12-29-one-summary-for-all-supports.md`.
 
 ## Fault
 

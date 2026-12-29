@@ -1165,6 +1165,13 @@ add_test(NAME staged_fit_toilet_halfarc COMMAND sh -c "${STAGED_ASSEMBLE} && ./s
 set(STAGED_MIRROR "python3 -I ${CMAKE_CURRENT_LIST_DIR}/../../tools/class_gen/assemble_manifest.py ${CMAKE_CURRENT_LIST_DIR}/../../tools/class_gen/tests/fixtures/mirror_hangs_ok.json ${CMAKE_CURRENT_LIST_DIR}/../../tools/class_gen/tests/fixtures/no_sources.tsv --class-prior ${CMAKE_CURRENT_LIST_DIR}/../../tools/class_gen/tests/fixtures/mirror_hangs_class_prior.json --agent-id 99")
 add_test(NAME staged_manifest_mirror COMMAND sh -c "${STAGED_MIRROR} --out ${CMAKE_CURRENT_BINARY_DIR}/staged_mirror && ./staged_manifest_test ${CMAKE_CURRENT_BINARY_DIR}/staged_mirror/mirror.concept.toml")
 add_test(NAME staged_fit_mirror_halfarc COMMAND sh -c "${STAGED_MIRROR} --out ${CMAKE_CURRENT_BINARY_DIR}/staged_mirror_fit && ${CMAKE_CURRENT_LIST_DIR}/staged_looks_used.sh ./staged_class_fit_test ${CMAKE_CURRENT_BINARY_DIR}/staged_mirror_fit/mirror.concept.toml staged_mirror_fit.log --half-arc")
+# Classes that rest on other objects (12-29; synthetic numbers): the card only. Their fit gate waits for an engine that
+# decides the support (docs/superpowers/results/2026-12-29-one-summary-for-all-supports.md); create_concept refuses such a class until then.
+foreach(C crate mug)
+  set(STAGED_${C} "python3 -I ${CMAKE_CURRENT_LIST_DIR}/../../tools/class_gen/assemble_manifest.py ${CMAKE_CURRENT_LIST_DIR}/../../tools/class_gen/tests/fixtures/${C}_rests_ok.json ${CMAKE_CURRENT_LIST_DIR}/../../tools/class_gen/tests/fixtures/no_sources.tsv --class-prior ${CMAKE_CURRENT_LIST_DIR}/../../tools/class_gen/tests/fixtures/${C}_rests_class_prior.json --agent-id 99")
+  add_test(NAME staged_manifest_${C} COMMAND sh -c "${STAGED_${C}} --out ${CMAKE_CURRENT_BINARY_DIR}/staged_${C} && ./staged_manifest_test ${CMAKE_CURRENT_BINARY_DIR}/staged_${C}/${C}.concept.toml")
+  set_tests_properties(staged_manifest_${C} PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+endforeach()
 # The full lap passes the same gate. The engine is over-confident there on H (ANEES ~2.8 when it was a gate, 12-08): an ENGINE finding, in the printed report.
 add_test(NAME staged_fit_handmade_toilet_fullorbit COMMAND staged_class_fit_test ${HANDMADE_TOILET})
 add_test(NAME staged_fit_toilet_fullorbit COMMAND sh -c "${STAGED_ASSEMBLE} && ./staged_class_fit_test ${STAGED_TOILET}")

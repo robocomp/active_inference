@@ -102,7 +102,7 @@ def real_stages(cls: str, repo: Path, bin_dir, ollama_url: str = None, model: st
         try:
             fb = Path(staged) / "class_prior_feedback.json"
             cp = class_knowledge.class_size_prior(cls, cache=Path(staged) / "class_prior.json",
-                                                  hangs=sk["model"]["support"] == "hangs",
+                                                  support=sk["model"]["support"],
                                                   objections=json.loads(fb.read_text(encoding="utf-8")) if fb.exists() else (),
                                                   log_path=Path(staged) / "class_prior_log.jsonl")
         except Exception as e:
@@ -151,6 +151,12 @@ def box_skeleton(sk: dict) -> dict:
     return out
 
 
+# The cards for such classes are written and checked (assemble_manifest.rests_on_block); the engine is what is missing. Remove with the
+# next engine version that passes docs/superpowers/results/2026-12-29-one-summary-for-all-supports.md.
+kNoRestingClass = ("a {} that stands on other objects cannot be learned yet: this engine version does not decide reliably which surface "
+                   "an object stands on")
+
+
 def run_pipeline(label: str, run_dir, stages: dict | None = None, repo: Path = REPO, bin_dir=None,
                  description_file=None, ollama_url: str | None = None, model: str | None = None,
                  llm: str = "gemma") -> dict:
@@ -184,6 +190,8 @@ def run_pipeline(label: str, run_dir, stages: dict | None = None, repo: Path = R
                     _log(log, {"round": round_, "stage": "draft", "description": description or None, "objections": obj})
                     st["sk"], st["prov"] = stages["draft"](label, description or None, list(obj), staged)
                     (staged / "skeleton.json").write_text(json.dumps(st["sk"], indent=2) + "\n", encoding="utf-8")
+                    if st["sk"].get("model", {}).get("support") == "rests_on":
+                        return fail("support", kNoRestingClass.format(label))
                 elif name == "sources":
                     feedback = " | ".join(obj) or None
                     _log(log, {"round": round_, "stage": "sources", "feedback": feedback})

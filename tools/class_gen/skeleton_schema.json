@@ -12,7 +12,7 @@
       "required": ["shape", "support", "symmetry", "opens"],
       "properties": {
         "shape": {"enum": ["solid_box", "hollow_plate"]},
-        "support": {"enum": ["floor_anchored", "leg_supported", "hangs", "counter_top", "resolved"]},
+        "support": {"enum": ["floor_anchored", "leg_supported", "hangs", "rests_on", "counter_top", "resolved"]},
         "symmetry": {"enum": ["none", "c2v"]},
         "opens": {"enum": ["front", "none"]}
       }

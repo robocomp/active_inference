@@ -1,0 +1,564 @@
+diff --git a/countable_concept/src/countable_support_engines.h b/countable_concept/src/countable_support_engines.h
+index f997a505..e83e18ca 100644
+--- a/countable_concept/src/countable_support_engines.h
++++ b/countable_concept/src/countable_support_engines.h
+@@ -10,9 +10,13 @@
+ //
+ // ONE persistent posterior per hypothesis (`Hypothesis::belief`), its span base = k's own top, never a mixture of tops. Its H prior
+ // (μ_k + h̄, σ_h² + σ_k²) and the short-height hinge enter ONCE, at its own first update, by the engine's existing once-only
+-// mechanism, and are never swapped. Every hypothesis sees the same frames. The per-update evidence is the engine's Laplace
+-// evidence (PersistentEngine::last_log_evidence); p(c | k) is the stager's contact term (log_footprint_lik) at k's own xy
+-// posterior, a PRIOR on the contact point, so it is evaluated fresh at each readout and never summed over time.
++// mechanism, and are never swapped. Every hypothesis sees the same frames.
++// ONE DATA SUMMARY FOR ALL SUPPORTS (spec 2026-12-29-one-summary-for-all-supports-design.md): the posteriors fit the same points but
++// settle at slightly different fits, so their summed Laplace evidences differ by the fit each one reached (up to 170 nats on one
++// look) and drowned the few nats that tell the supports apart. r_k therefore reads the data from ONE posterior, the reference
++// (`reference`), the same for every k:
++//     log r_k = log π̂_k + log p(c | k) + log p(H data | k) + log ∫ e^{−Q(β)} N(β; μ_k, σ_k² + σ_c²) dβ + const,
++// c its xy, H data its data-only height (height_evidence), Q its base quadratic (rc::BaseQuad). All cumulative, so r is a READOUT.
+ // The published belief is the mixture's moments on a copy of the most responsible engine (publish).
+ //
+ // The bank is the candidate set: a hypothesis is born when its candidate appears and dropped when its candidate leaves the set
+@@ -41,17 +45,15 @@ struct Hypothesis
+ {
+     std::uint64_t key = 0;          // key_of(candidate)
+     rc::CountableBelief belief;     // this hypothesis's persistent posterior (base = k's top)
+-    double log_evidence = 0.0;      // Σ over its measured updates of log p(y_t | y_<t, k), the base's part excepted (below)
+     bool rejected = false;          // its last update was refused by the step bound (state restored + predicted)
+     BaseQuad base;                  // the camera points' energy as a quadratic in the COMMON-MODE base β (rc::BaseQuad)
+ };
+ 
+-// The hypothesis's whole log evidence: its per-update part + the base entered once, marginalised under k's CURRENT top
+-// (the belief's staged base, N(μ_k, σ_k² + σ_c²)). A hypothesis that never scored a base (a floor-anchored body) has base = {} ⇒ 0.
+-inline double total_log_evidence(const Hypothesis& h)
++// The base quadratic q marginalised under hypothesis h's CURRENT top (its staged base, N(μ_k, σ_k² + σ_c²)); empty ⇒ 0.
++inline double base_log_marginal(const BaseQuad& q, const Hypothesis& h)
+ {
+     const auto& P = h.belief.params();
+-    return h.log_evidence + h.base.log_marginal(double(P.support_base_m), double(P.bottom_face_var()));
++    return q.log_marginal(double(P.support_base_m), double(P.bottom_face_var()));
+ }
+ 
+ // A hypothesis's belief, scoring its base for the evidence.
+@@ -68,6 +70,15 @@ struct Bank
+     }
+ };
+ 
++// The hypothesis whose posterior summarises the data for every support: the unmodelled surface's, always a candidate of the agent and
++// the one with the widest base. A bank without it (a test's) uses its widest base.
++inline std::size_t reference(const Bank& bank)
++{
++    const auto it = std::ranges::find(bank.hyps, kUnmodelledKey, &Hypothesis::key);
++    if (it != bank.hyps.end()) return std::size_t(it - bank.hyps.begin());
++    return std::size_t(std::ranges::max_element(bank.hyps, {}, [](const Hypothesis& h) { return h.belief.params().support_base_var; }) - bank.hyps.begin());
++}
++
+ inline const Candidate* candidate_of(std::span<const Candidate> cands, std::uint64_t key)
+ {
+     const auto it = std::ranges::find_if(cands, [&](const Candidate& k) { return key_of(k) == key; });
+@@ -88,7 +99,7 @@ template <class Make>
+ void birth(Bank& bank, std::span<const Candidate> cands, const VerticalSpan& proto, Make&& make)
+ {
+     bank.hyps.clear();
+-    for (const auto& k : cands) bank.hyps.push_back({key_of(k), scoring(make(hypothesis_span(proto, k))), 0.0, false, {}});
++    for (const auto& k : cands) bank.hyps.push_back({key_of(k), scoring(make(hypothesis_span(proto, k))), false, {}});
+ }
+ 
+ // A recalled posterior (a remembered (state, Σ), first update done): every hypothesis starts from it. Its prior has entered (the
+@@ -99,7 +110,7 @@ inline void birth_from_posterior(Bank& bank, std::span<const Candidate> cands, c
+     bank.hyps.clear();
+     for (const auto& k : cands)
+     {
+-        Hypothesis h{key_of(k), scoring(posterior), 0.0, false, {}};
++        Hypothesis h{key_of(k), scoring(posterior), false, {}};
+         h.belief.clear_published_mixture();   // its own engine from here on, never a published mixture's moments
+         h.belief.set_support_base(k.top_mean, k.top_var);
+         bank.hyps.push_back(std::move(h));
+@@ -107,10 +118,8 @@ inline void birth_from_posterior(Bank& bank, std::span<const Candidate> cands, c
+ }
+ 
+ // Sync with this update's candidates: drop the hypotheses whose candidate left the set; birth one for each new candidate (make, as
+-// at birth). A late-born hypothesis cannot be shown the past frames, so its log evidence starts at the prior-weighted mixture
+-// evidence of the hypotheses that saw them, log Σ_j π̂'_j e^{L_j} ("the past data are as probable under k as under the model so far"
+-// — STATED APPROXIMATION: its first update is a prior predictive over the shared parameters the others have already paid for, so it
+-// enters slightly handicapped; spec "Birth and pruning", parked). Returns true when the set changed.
++// at birth). A late-born hypothesis is scored on the same summary as the others, so it needs no starting evidence. Returns true when
++// the set changed.
+ template <class Make>
+ bool sync(Bank& bank, std::span<const Candidate> cands, const VerticalSpan& proto, Make&& make)
+ {
+@@ -119,22 +128,7 @@ bool sync(Bank& bank, std::span<const Candidate> cands, const VerticalSpan& prot
+     for (const auto& k : cands)
+         if (bank.find(key_of(k)) == nullptr) fresh.push_back(&k);
+     if (fresh.empty()) return erased > 0;
+-    double L0 = 0.0;
+-    if (not bank.hyps.empty())
+-    {
+-        double lmax = -std::numeric_limits<double>::infinity(), psum = 0.0;
+-        for (const auto& h : bank.hyps) lmax = std::max(lmax, total_log_evidence(h));
+-        double z = 0.0;
+-        for (const auto& h : bank.hyps)
+-        {
+-            const double p = std::max(0.0, double(candidate_of(cands, h.key)->prior));   // a negative prior is not a probability
+-            psum += p;
+-            z += p * std::exp(total_log_evidence(h) - lmax);
+-        }
+-        // all-zero priors over the survivors read as uniform (numerical guard, as normalised_prior)
+-        L0 = psum > 0.0 and z > 0.0 ? lmax + std::log(z / psum) : lmax;
+-    }
+-    for (const Candidate* k : fresh) bank.hyps.push_back({key_of(*k), scoring(make(hypothesis_span(proto, *k))), L0, false, {}});
++    for (const Candidate* k : fresh) bank.hyps.push_back({key_of(*k), scoring(make(hypothesis_span(proto, *k))), false, {}});
+     return true;
+ }
+ 
+@@ -146,19 +140,6 @@ inline void stage(Bank& bank, std::span<const Candidate> cands)
+         if (const Candidate* k = candidate_of(cands, h.key)) h.belief.set_support_base(k->top_mean, k->top_var);
+ }
+ 
+-// One update's evidence, ev[i] for bank.hyps[i]. ⚠ NUMERICAL GUARD (flagged): a non-finite value (a NaN energy, an engine that
+-// could not score the frame) is replaced by the WORST finite value of this update — the frame counts against that hypothesis as
+-// much as against the model that explained it worst; with no finite value the update adds nothing to anyone. It never decides
+-// between models that could both score the frame.
+-inline void add_evidence(Bank& bank, std::span<const double> ev)
+-{
+-    double worst = std::numeric_limits<double>::infinity();
+-    for (const double e : ev) if (std::isfinite(e)) worst = std::min(worst, e);
+-    if (not std::isfinite(worst)) return;
+-    for (std::size_t i = 0; i < bank.hyps.size() and i < ev.size(); ++i)
+-        bank.hyps[i].log_evidence += std::isfinite(ev[i]) ? ev[i] : worst;
+-}
+-
+ struct Readout
+ {
+     State r;                     // (key, r_k) per hypothesis, the bank's order
+@@ -166,9 +147,9 @@ struct Readout
+     std::size_t map = 0;         // index of the most responsible hypothesis
+ };
+ 
+-// r_k ∝ π̂_k · p(c_k | k) · e^{L_k}, π̂ the priors normalised over the current candidates, c_k hypothesis k's xy posterior (mean and
+-// covariance), in log space. A hypothesis whose log weight is NaN (a NaN xy posterior) gets weight 0 (numerical guard); if no weight
+-// is finite the priors are returned (as support::detail::posterior).
++// r_k ∝ π̂_k · p(c | k) · p(H data | k) · (the base's marginal under k), π̂ the priors normalised over the current candidates and c, the
++// height data and the base quadratic read from the reference posterior (header), in log space. A hypothesis whose log weight is NaN
++// gets weight 0 (numerical guard); if no weight is finite the priors are returned (as support::detail::posterior).
+ inline Readout responsibilities(const Bank& bank, std::span<const Candidate> cands, double room_area_m2)
+ {
+     Readout out;
+@@ -177,15 +158,19 @@ inline Readout responsibilities(const Bank& bank, std::span<const Candidate> can
+     const auto pi_all = detail::normalised_prior(cands);
+     std::vector<double> lw(n, -std::numeric_limits<double>::infinity()), pi(n, 0.0);
+     double lmax = -std::numeric_limits<double>::infinity();
++    const auto& ref = bank.hyps[reference(bank)];
++    const auto& s = ref.belief.state();
++    const auto& Pr = ref.belief.params();
++    const ClassHeight own{Pr.prior_height_m, Pr.prior_height_std * Pr.prior_height_std};   // a resting class: its OWN height h = H − b
++    const Evidence data{Eigen::Vector2f(s.cx, s.cy), ref.belief.covariance().topLeftCorner<2, 2>(), ref.belief.height_evidence()};
+     for (std::size_t i = 0; i < n; ++i)
+     {
+         const auto& h = bank.hyps[i];
+         const auto it = std::ranges::find_if(cands, [&](const Candidate& k) { return key_of(k) == h.key; });
+         if (it == cands.end()) continue;                       // not a candidate any more (sync drops it): weight 0
+         pi[i] = pi_all[std::size_t(it - cands.begin())];
+-        const auto& s = h.belief.state();
+-        const double l = std::log(pi[i]) + log_footprint_lik(*it, Eigen::Vector2f(s.cx, s.cy),
+-                                                             h.belief.covariance().topLeftCorner<2, 2>(), room_area_m2) + total_log_evidence(h);
++        const double l = std::log(pi[i]) + log_footprint_lik(*it, data.centre, data.centre_cov, room_area_m2) + log_height_lik(*it, own, data)
++                         + base_log_marginal(ref.base, h);
+         if (not std::isnan(l)) lw[i] = l;
+         lmax = std::max(lmax, lw[i]);
+     }
+@@ -285,80 +270,55 @@ inline double move_probability(const rc::CountableBeliefParams& P, float dt_s)
+     return -std::expm1(-double(P.move_rate_per_day) * dt / 86400.0);
+ }
+ 
+-// One MEASURED update of the bank (the agent's update_guarded and the tests share it). Every base is staged on its candidate, then
+-// each hypothesis j is the forward (HMM) recursion over the support with the transition above, its state kept on the more probable
+-// of its two branches (a GPB1 collapse: the branch weights are both kept, summed, in its evidence; only the state is the argmax):
+-//   STAYED   (1 − ρ) α_j · p(y_t | y_<t, j)          — the incumbent engine, `guarded(h)` on it;
+-//   ARRIVED  ρ π̂_j Σ_i α_i · p(y_t | fresh_j)          — the object was (re)placed on j: a FRESH engine on j's top, `fresh(span)`
+-//                                                       (the class recipe seeded from this frame), whose first update enters the
+-//                                                       class prior: its evidence is the prior predictive of a newly placed object.
+-// α_i = π̂_i · e^{total_log_evidence(i)} before this frame. `guarded(h)` runs the fitter's step-bounded update on h.belief and returns
+-// {accepted, this update's log evidence and base quadratic, read BEFORE any restore}. With ρ = 0 the fresh branch is never built
+-// (it has weight 0): the bank is the static one, bit for bit in every state.
++// One MEASURED update of the bank (the agent's update_guarded and the tests share it). Every base is staged on its candidate, every
++// hypothesis takes the frame on its own posterior, and the MOVE is decided once, for the object, on the reference posterior:
++//   STAYED   (1 − ρ) · p(y_t | y_<t)     — the reference as it is;
++//   ARRIVED  ρ · p(y_t | fresh)          — the object was (re)placed: a FRESH engine on the reference's top, `fresh(span)` (the class
++//                                          recipe seeded from this frame), whose first update enters the class prior: its evidence
++//                                          is the prior predictive of a newly placed object.
++// The more probable branch is kept (a collapse by the argmax). ARRIVED ⇒ every hypothesis restarts as a fresh engine on its own top
++// from this frame, and with them the summary: the support is re-drawn from its prior π̂. `guarded(h)` runs the fitter's step-bounded
++// update on h.belief and returns {accepted, this update's log evidence and base quadratic, read BEFORE any restore}. With ρ = 0 no
++// fresh engine is built. A non-finite evidence of the reference decides nothing: the object stayed (numerical guard).
+ struct GuardedResult { bool accepted = true; double log_evidence = 0.0; float energy = 0.0f; BaseQuad base; };
+ template <class Guarded, class Fresh>
+ Readout update(Bank& bank, std::span<const Candidate> cands, double room_area_m2, double rho, Guarded&& guarded, Fresh&& fresh,
+                rc::CountableBelief& published)
+ {
+     stage(bank, cands);
+-    const std::size_t n = bank.hyps.size();
+-    const auto pi_all = detail::normalised_prior(cands);
+-    std::vector<double> lpi(n, -std::numeric_limits<double>::infinity()), la(n);
+-    for (std::size_t i = 0; i < n; ++i)
+-    {
+-        const auto it = std::ranges::find_if(cands, [&](const Candidate& k) { return key_of(k) == bank.hyps[i].key; });
+-        if (it != cands.end()) lpi[i] = std::log(pi_all[std::size_t(it - cands.begin())]);
+-        la[i] = lpi[i] + total_log_evidence(bank.hyps[i]);
+-    }
+-    const auto lse = [](std::span<const double> v)
+-    {
+-        double mx = -std::numeric_limits<double>::infinity();
+-        for (const double x : v) mx = std::max(mx, x);
+-        if (not std::isfinite(mx)) return mx;
+-        double z = 0.0;
+-        for (const double x : v) z += std::exp(x - mx);
+-        return mx + std::log(z);
+-    };
+-    const double la_all = lse(la);
+-    std::vector<double> ev(n, 0.0);
+-    std::vector<std::optional<Hypothesis>> arrived(n);
+-    std::vector<double> l_arr(n, -std::numeric_limits<double>::infinity());
+-    for (std::size_t i = 0; i < n; ++i)
++    const auto measure = [&](Hypothesis& h) -> double
+     {
+-        Hypothesis& h = bank.hyps[i];
+         const GuardedResult g = guarded(h);
+         h.rejected = not g.accepted;
+-        ev[i] = g.log_evidence;
+         if (std::isfinite(g.base.A) and std::isfinite(g.base.B) and std::isfinite(g.base.C)) h.base += g.base;   // numerical guard
+-        if (rho > 0.0 and std::isfinite(lpi[i]))
++        return g.log_evidence;
++    };
++    const auto fresh_on = [&](const Hypothesis& h) { return Hypothesis{h.key, scoring(fresh(h.belief.params().span())), false, {}}; };   // its staged top
++    if (not bank.empty())
++    {
++        const std::size_t m = reference(bank);
++        const double before = base_log_marginal(bank.hyps[m].base, bank.hyps[m]);
++        double stay = 0.0;
++        for (std::size_t i = 0; i < bank.hyps.size(); ++i)
+         {
+-            const Candidate* k = candidate_of(cands, h.key);
+-            Hypothesis t{h.key, scoring(fresh(hypothesis_span(h.belief.params().span(), *k))), 0.0, false, {}};
+-            const GuardedResult gt = guarded(t);
+-            t.rejected = not gt.accepted;
+-            t.base = gt.base;
+-            const double base_t = t.base.log_marginal(double(t.belief.params().support_base_m), double(t.belief.params().bottom_face_var()));
+-            if (std::isfinite(gt.log_evidence) and std::isfinite(base_t))
+-            {
+-                l_arr[i] = std::log(rho) + lpi[i] + la_all + gt.log_evidence + base_t;
+-                arrived[i] = std::move(t);
+-            }
++            const double ev = measure(bank.hyps[i]);
++            if (i == m) stay = std::log1p(-rho) + ev + base_log_marginal(bank.hyps[m].base, bank.hyps[m]) - before;
+         }
+-    }
+-    add_evidence(bank, ev);   // the STAYED branch's evidence (with the non-finite guard), then the transition below
+-    if (rho > 0.0)
+-        for (std::size_t i = 0; i < n; ++i)
++        if (rho > 0.0 and std::isfinite(stay))
+         {
+-            Hypothesis& h = bank.hyps[i];
+-            if (not std::isfinite(lpi[i])) continue;
+-            // log α_j' = log[(1 − ρ) α_j p_stay + ρ π̂_j Σ α_i p_arr]: the stayed branch's log weight is the hypothesis's own total now
+-            const double l_stay = std::log1p(-rho) + lpi[i] + total_log_evidence(h);
+-            const double both[2] = {l_stay, l_arr[i]};
+-            const double l_new = lse(both);
+-            if (arrived[i] and l_arr[i] > l_stay) h = std::move(*arrived[i]);   // the state on the more probable branch
+-            const auto& P = h.belief.params();
+-            h.log_evidence = l_new - lpi[i] - h.base.log_marginal(double(P.support_base_m), double(P.bottom_face_var()));
++            Hypothesis t = fresh_on(bank.hyps[m]);
++            const double ev = measure(t);
++            const double arrive = std::log(rho) + ev + base_log_marginal(t.base, t);
++            if (arrive > stay)
++                for (std::size_t i = 0; i < bank.hyps.size(); ++i)
++                {
++                    if (i == m) { bank.hyps[i] = std::move(t); continue; }
++                    Hypothesis f = fresh_on(bank.hyps[i]);
++                    measure(f);
++                    bank.hyps[i] = std::move(f);
++                }
+         }
++    }
+     Readout ro = responsibilities(bank, cands, room_area_m2);
+     publish(bank, ro, published);
+     return ro;
+diff --git a/countable_concept/tests/of1_end_to_end_test.cpp b/countable_concept/tests/of1_end_to_end_test.cpp
+index 096edb7e..981b21b8 100644
+--- a/countable_concept/tests/of1_end_to_end_test.cpp
++++ b/countable_concept/tests/of1_end_to_end_test.cpp
+@@ -650,7 +650,7 @@ int main()
+         CHECK(done == kSeeds);
+         CHECK(ok_one == done);
+         CHECK(ok_b == done);
+-        if (not draw_bcam) CHECK(ok_r == done);             // the brief's r_table > 0.99 and per-seed 2σ: with no drawn error every seed
++        CHECK(ok_r == done);                                // r_table > 0.99 in every seed, the camera's drawn error included (12-29: one data summary for all supports)
+         if (not draw_bcam) CHECK(ok_H == done);             // the brief's per-seed 2σ (with no drawn error every seed must meet it)
+         // the calibration statistic, on data drawn from the model (HP1: a known failure until the short-height prior entered once)
+         if (draw_bcam) CHECK(nees >= kLo and nees <= kHi);
+@@ -953,6 +953,31 @@ int main()
+         }
+     }
+ 
++    // ── (12) on a surface no agent models (0.45 m high, away from the table), the camera's error drawn as in (1b) ──
++    {
++        constexpr int kSeeds = 20;
++        constexpr float kSurface = 0.45f;
++        int won = 0; double r_min = 1.0;
++        for (int seed = 0; seed < kSeeds; ++seed)
++        {
++            Harness h(cfg, sb, base_cands, base_claims);
++            std::mt19937 rng(1200u + unsigned(seed));
++            const Eigen::Vector2f c(1.6f, 1.2f);
++            const ts::SceneBox cup = cup_at(c, kSurface);
++            const ts::SceneBox surface{c, 0.0f, 0.60f, 0.60f, kSurface, kSurface - 0.03f};
++            std::normal_distribution<float> bc(0.0f, rc::kZedYoloBoundaryStdM);
++            h.cloud_shift = Eigen::Vector3f(bc(rng), bc(rng), bc(rng));
++            if (not h.run(cup, world_with({surface, cup}), 200.0f * kDeg, 6.0f * kDeg, 20, rng)) continue;
++            TestInst* inst = h.only();
++            if (inst == nullptr) continue;
++            h.stage(*inst);
++            won += argmax_key(inst->support_r) == sup::kUnmodelledKey;
++            r_min = std::min(r_min, double(r_of(inst->support_r, sup::kUnmodelledKey)));
++        }
++        std::printf("(12) unmodelled surface at %.2f m: the most probable support in %d/%d seeds (min r_unm %.4f)\n", kSurface, won, kSeeds, r_min);
++        CHECK(won == kSeeds);
++    }
++
+     std::printf("(8) bit identity of the objects_replay1 replays: run outside this binary (result note / task report)\n");
+     std::printf(bad ? "of1_end_to_end_test: %d FAILED\n" : "of1_end_to_end_test: all passed\n", bad);
+     return bad ? 1 : 0;
+diff --git a/countable_concept/tests/staged_class_fit_test.cpp b/countable_concept/tests/staged_class_fit_test.cpp
+index 807bf511..caa0bceb 100644
+--- a/countable_concept/tests/staged_class_fit_test.cpp
++++ b/countable_concept/tests/staged_class_fit_test.cpp
+@@ -32,7 +32,12 @@
+ // --half-arc: the camera on a 180 deg arc facing the front (the robot's side), the back never seen.
+ // A class that hangs (12-28): the birth band and the truth are the body's, [H - e, H]. The engine holds the own height e at the class constant; the truth's is
+ // wrong by the same k sd as every other size when the card states its spread ([model.geometry] extent_std_m), so the gate meets an object taller than the
+-// constant. Its underside is seen. A class that rests on another object is refused: no support is staged here.
++// constant. Its underside is seen.
++// A class that rests on other objects (12-29, spec 2026-12-29-resting-concepts-design.md): the object stands on a table whose published top is wrong by one
++// of its own standard deviations. The engine gets the floor, the unmodelled surface and that table as the agent does, and fits one belief per support
++// (countable_support_engines.h). H is then the top above the floor, so the prior's error in H includes the table's. The camera's error moves the whole
++// object, underside included (OF1 case 1b). Blocking besides the above: the table is the most probable support in every seed, and more than half of the
++// looks are used. The error of the own height (top minus believed base) is REPORTED: it carries the table's, which the card does not control.
+ // Run under LANG=es_ES.UTF-8 like the agent. Exits non-zero with the reason on failure.
+ #include <algorithm>
+ #include <charconv>
+@@ -48,6 +53,10 @@
+ #include <vector>
+ #include <Eigen/Dense>
+ #include "countable_own_height.h"
++#include "countable_frame_fe.h"
++#include "countable_support_engines.h"
++#include "countable_support_mixture.h"
++#include "countable_support_stager.h"
+ #include "countable_belief.h"
+ #include "countable_birth_seed.h"
+ #include "countable_belief_params.h"
+@@ -66,6 +75,7 @@ using namespace rc;
+ namespace fs = std::filesystem;
+ namespace trk = rc::countable::trk;
+ namespace ts = rc::test;
++namespace sup = rc::countable::support;
+ 
+ static int fail(const std::string& why) { std::printf("staged_class_fit_test FAILED: %s\n", why.c_str()); return 1; }
+ 
+@@ -119,6 +129,8 @@ struct TestInst
+     float chain_cov_xx = 0.0f, chain_cov_yy = 0.0f;
+     std::vector<int> assigned_mask_idxs;
+     rc::countable::OwnHeight own_height;   // a hanging class that states the spread of its own height: learned, as the fitter does
++    sup::Bank support_bank;                // a resting class: one belief per support
++    sup::State support_r;
+ };
+ 
+ // Seeds: a COMPUTE CHOICE (20 independent noise draws, ~0.1-0.5 s each), not a model number. Calibration is the AVERAGE NEES over them: the sum of N
+@@ -126,7 +138,7 @@ struct TestInst
+ // covariance 4x too small or 10x too large.
+ constexpr int kSeeds = 20;
+ 
+-struct Res { int born_at = 0; double own_e = 0.0, own_var = 0.0; Eigen::Vector3d e = Eigen::Vector3d::Zero(); Eigen::Matrix3d C = Eigen::Matrix3d::Identity(); int births = 0, updates = 0, unconverged = 0, points = 0; bool first_capped = false; std::string fail_msg, note; };   // note: reported, not a failure
++struct Res { int born_at = 0; double r_table = 1.0; double own_e = 0.0, own_var = 0.0; Eigen::Vector3d e = Eigen::Vector3d::Zero(); Eigen::Matrix3d C = Eigen::Matrix3d::Identity(); int births = 0, updates = 0, unconverged = 0, points = 0; bool first_capped = false; std::string fail_msg, note; };   // note: reported, not a failure
+ 
+ // chi2 quantile, EXACT up to the bisection: P(k/2, x/2) = the regularized lower incomplete gamma by its power series
+ // x^a e^-x / Gamma(a+1) * (1 + x/(a+1) + x^2/((a+1)(a+2)) + ...), inverted by bisection to 1e-12. THE 95 % BAND (p = 0.025 / 0.975) IS A COVERAGE CHOICE.
+@@ -188,7 +200,10 @@ int main(int argc, char** argv)
+         fs::remove_all(box);
+ 
+         const CountableBeliefParams bp = belief_params(cfg);
+-        if (cfg.birth_span().rests_on()) return fail("the class rests on another object: this gate stages no support");
++        const bool rests = cfg.birth_span().rests_on();
++        if (rests and not cfg.support_block) return fail("a rests_on class without its [model.rests_on] block");
++        constexpr float kTablePub = 0.74f, kTableSd = 0.03f, kTableHX = 0.60f, kTableHY = 0.40f;   // the table: a synthetic one (the OF1 test's)
++        constexpr std::uint64_t kTableId = 4242;
+         const bool hangs = cfg.birth_span().hangs();
+         // 12-29: a class that attaches to a wall is met AT its wall (half arc only: the lap would walk through it), so the room has its say in
+         // the birth, as in the live agent. Without it the mirror's card passed here and gave no birth in 4700 live
+@@ -199,11 +214,12 @@ int main(int argc, char** argv)
+         const float dstd = bp.prior_depth_std > 0.0f ? bp.prior_depth_std : bp.prior_footprint_std;
+         const float dmean = bp.prior_depth_m > 0.0f ? bp.prior_depth_m : bp.prior_footprint_m;
+         const float tw = bp.prior_footprint_m + float(offset_sd) * bp.prior_footprint_std,
+-                    th = dmean + float(offset_sd) * dstd, tH = bp.prior_height_m + float(offset_sd) * bp.prior_height_std;
++                    th = dmean + float(offset_sd) * dstd,
++                    tH = bp.prior_height_m + float(offset_sd) * bp.prior_height_std + (rests ? kTablePub + kTableSd : 0.0f);   // the top above the floor
+         std::printf("class %s  persistent=%d  parts=%zu  prior w %.3f±%.3f h %.3f±%.3f H %.3f±%.3f  truth w %.3f h %.3f H %.3f (offset %.2f sd)\n",
+                     cls.c_str(), int(bp.persistent), bp.shape_parts.size(), bp.prior_footprint_m, bp.prior_footprint_std, dmean, dstd,
+                     bp.prior_height_m, bp.prior_height_std, tw, th, tH, offset_sd);
+-        const float te = bp.vertical_extent_m + float(offset_sd) * esd, tz0 = hangs ? tH - te : 0.0f;   // the truth's own height and underside
++        const float te = bp.vertical_extent_m + float(offset_sd) * esd, tz0 = hangs ? tH - te : rests ? kTablePub + kTableSd : 0.0f;   // the truth's own height and underside
+         if (hangs) std::printf("hangs: own height starts at %.3f (class spread %.3f), the truth's %.3f, its underside at %.3f\n", bp.vertical_extent_m, esd, te, tz0);
+         if (hangs and not (tz0 > 0.0f)) return fail("the hanging truth would reach below the floor");
+ 
+@@ -215,6 +231,22 @@ int main(int argc, char** argv)
+         for (const auto& q : rc::ai::parts::carve_parts(tw, th, tH, T, tz0))
+             truth.push_back({Eigen::Vector2f(cx + q.cx, cy + q.cy), 0.0f, q.sx, q.sy, q.z1, q.z0});
+ 
++        std::vector<ts::SceneBox> scene_boxes = truth;   // what can stand in front of a point: the object, and the table it rests on
++        std::vector<sup::Candidate> cands;
++        std::vector<rc::exclusion::Claim> claims;
++        if (rests)
++        {
++            scene_boxes.push_back({Eigen::Vector2f(cx, cy), 0.0f, 2 * kTableHX, 2 * kTableHY, tz0, tz0 - 0.03f});
++            const auto& sb = *cfg.support_block;
++            sup::Candidate t{sup::Kind::node, kTableId, kTablePub, kTableSd * kTableSd, Eigen::Vector2f(cx, cy), 0.0f, Eigen::Vector2f(kTableHX, kTableHY),
++                             false, sup::node_prior(sb, 1)};
++            t.xy_cov = 1e-4f * Eigen::Matrix2f::Identity();
++            cands = {sup::floor_candidate(sb), sup::unmodelled_candidate(sb), t};
++            claims = {{"table_1", kTableId, {cx, cy, 2 * kTableHX, 2 * kTableHY, 0.0f}, 0.0f, kTablePub}};
++            std::printf("rests: own height prior %.3f±%.3f, the truth's %.3f, on a table published at %.3f±%.3f whose top is at %.3f\n", bp.prior_height_m,
++                        bp.prior_height_std, tH - tz0, kTablePub, kTableSd, tz0);
++        }
++
+         const auto run_seed = [&](unsigned seed, Res& r) -> bool
+         {
+         const auto bad = [&r](const std::string& w) { r.fail_msg = w; return false; };   // recorded, printed per seed: the run goes on to the other seeds
+@@ -243,10 +275,10 @@ int main(int argc, char** argv)
+             const auto add = [&](const Eigen::Vector3f& p, const Eigen::Vector3f& n = Eigen::Vector3f::Zero(), float cell = 0.0f)
+             {
+                 const Eigen::Vector3f d = p - cam.pos; const float dist = d.norm();
+-                const float hit = ts::first_hit(cam.pos, d / dist, truth, {}, false);
++                const float hit = ts::first_hit(cam.pos, d / dist, scene_boxes, {}, false);
+                 if (hit < dist - 5e-3f) return;                // something (the object itself) is in front of it
+                 if (not cam.project(p)) return;                // outside the image
+-                if (hangs and keep_u(gen_low) >= std::abs(n.dot(d)) / dist * cell / (kGrid * kGrid)) return;
++                if ((hangs or rests) and keep_u(gen_low) >= std::abs(n.dot(d)) / dist * cell / (kGrid * kGrid)) return;
+                 s.points.push_back(p + Eigen::Vector3f(noise(gen), noise(gen), noise(gen)));
+             };
+             for (const auto& b : truth)
+@@ -370,6 +402,8 @@ int main(int argc, char** argv)
+             if (s.points.empty()) return bad("view " + std::to_string(k) + " sees no point of the object");
+             last_view_points = int(s.points.size());
+             if (on_wall) s.interior_support = rc::wall_birth_support(in.polygon, s.centroid.head<2>(), cfg.ai2_wall_reach_m, rc::wall_mount(cfg));
++            const double area = rests ? sup::room_area(in.polygon, *cfg.support_block).m2 : 0.0;
++            if (rests) { in.support_cands = cands; in.claims = claims; in.room_area_m2 = area; }
+             in.slices.push_back(s);
+             scene.observe_wall(in.stamp_ms);
+             trk::CycleEv rec = trk::run_cycle(st, std::move(in), P, scene, hooks, true);
+@@ -414,7 +448,7 @@ int main(int argc, char** argv)
+                     for (const auto& q : sl->points)
+                     {
+                         const float dx = (q.x() - cx) * (1.0f + cerr(3) / tw), dy = (q.y() - cy) * (1.0f + cerr(4) / th);
+-                        Eigen::Vector3f v(cx + cerr(0) + cb * dx - sb * dy, cy + cerr(1) + sb * dx + cb * dy, hangs ? tz0 + (cerr(2) - blow) + (q.z() - tz0) * (1.0f + blow / te) : q.z() * (1.0f + cerr(2) / tH));
++                        Eigen::Vector3f v(cx + cerr(0) + cb * dx - sb * dy, cy + cerr(1) + sb * dx + cb * dy, rests ? q.z() + cerr(2) : hangs ? tz0 + (cerr(2) - blow) + (q.z() - tz0) * (1.0f + blow / te) : q.z() * (1.0f + cerr(2) / tH));
+                         const float rx = v.x() - cam_xy.x(), ry = v.y() - cam_xy.y();
+                         v.x() = cam_xy.x() + ce * rx - se * ry + epose(0); v.y() = cam_xy.y() + se * rx + ce * ry + epose(1);
+                         seen.push_back(v);
+@@ -425,7 +459,44 @@ int main(int argc, char** argv)
+                         if (rc::countable::observe_own_height(inst.own_height, sp, std::move(zs), rc::kZedYoloBoundaryStdM, bp.sigma_base_m, rho, 1.0, updates + 1))
+                             inst.ai2_belief.set_own_height(sp.extent_m, sp.extent_var);
+                     }
+-                    (void) inst.ai2_belief.update(frame_of(seen, robot, rho, staged, dr));
++                    if (rests)
++                    {   // as CountableFitter does it (the per-support bank), on this look
++                        const CountableBeliefState seed_state = inst.ai2_belief.state();
++                        const auto with_span = [&](const rc::countable::VerticalSpan& sp) { CountableBeliefParams q = bp; q.set_span(sp); return q; };
++                        if (inst.support_bank.empty())
++                        {
++                            sup::birth(inst.support_bank, cands, bp.span(), [&](const rc::countable::VerticalSpan& sp)
++                            {
++                                CountableBeliefState s1 = seed_state;
++                                CountableBelief b(s1, with_span(sp));
++                                if (bp.persistent) { s1.H = b.seed_height(seen, rc::kZedYoloBoundaryStdM); b = CountableBelief(s1, with_span(sp)); }
++                                return b;
++                            });
++                            sup::publish(inst.support_bank, sup::responsibilities(inst.support_bank, cands, area), inst.ai2_belief);
++                        }
++                        const CountableFrame fr = frame_of(seen, robot, rho, staged, dr);
++                        inst.support_r = sup::update(inst.support_bank, cands, area, sup::move_probability(bp, fr.dt_s), [&](sup::Hypothesis& h)
++                        {
++                            CountableBelief& bel = h.belief;
++                            const CountableBelief pre = bel;
++                            const bool first = pre.step_bound_exempt();
++                            bel.update(fr);
++                            double ev = bel.last_log_evidence();
++                            const rc::BaseQuad bq = bel.last_base_quad();
++                            const auto& n = bel.state();
++                            if (not (std::isfinite(n.cx) and std::isfinite(n.cy) and std::isfinite(n.H) and std::isfinite(n.w) and std::isfinite(n.h) and std::isfinite(n.yaw)))
++                            {
++                                bel = pre; bel.predict(-1.0f);
++                                return sup::GuardedResult{false, ev, 0.0f, bq};
++                            }
++                            const auto tw_ = rc::fe::weigh_frame(bel, pre, fr, first, cfg.frame_outlier_rate, cfg.tracker_gate_fallback_m,
++                                                                 [&](const CountableFrame& tempered) { bel = pre; bel.update(tempered); });
++                            if (not first) ev += rc::fe::outlier_mixture_log_evidence(tw_.in, cfg.frame_outlier_rate);
++                            return sup::GuardedResult{true, ev, 0.0f, bq};
++                        }, [&](const rc::countable::VerticalSpan& sp) { return sup::fresh_from_points(bp, sp, seen, inst.ai2_belief.state(), rc::kZedYoloBoundaryStdM); },
++                        inst.ai2_belief).r;
++                    }
++                    else (void) inst.ai2_belief.update(frame_of(seen, robot, rho, staged, dr));
+                     vstate = rc::ai::view::view_commit(staged, true, false, rho, 1.0f, 1.0f);
+                     prev_cam = cam_xy;
+                     if (updates == 0) first_capped = not inst.ai2_belief.last_gn_converged();
+@@ -453,11 +524,19 @@ int main(int argc, char** argv)
+         }
+         const auto sp = inst.ai2_belief.params().span();
+         r.own_e = hangs ? sp.extent_m - te : 0.0; r.own_var = sp.extent_var;
++        if (rests)
++        {
++            r.own_e = (s.H - sp.base_m) - (tH - tz0);
++            r.r_table = 0.0;
++            float best = -1.0f; std::uint64_t key = 0;
++            for (const auto& [k, v] : inst.support_r.r) { if (v > best) { best = v; key = k; } if (k == kTableId) r.r_table = v; }
++            if (key != kTableId) return bad("the most probable support is not the table (P(table) = " + std::to_string(r.r_table) + ")");
++        }
+         return true;
+         };
+ 
+         std::printf("%s registration, %d seeds, %d views each\n", half_arc ? "half-arc (front side, 180 deg)" : "full orbit", kSeeds, 72);
+-        double sum_nees = 0.0, sum_z2[3] = {0, 0, 0}, sum_e2[3] = {0, 0, 0}, own_e2 = 0.0, own_z2 = 0.0, own_sum = 0.0;
++        double sum_nees = 0.0, sum_z2[3] = {0, 0, 0}, sum_e2[3] = {0, 0, 0}, own_e2 = 0.0, own_z2 = 0.0, own_sum = 0.0, r_min = 1.0;
+         int sum_born = 0, tot_births = 0, tot_up = 0, any_first_capped = 0, tot_unconv = 0, n_state = 0, n_fail = 0, n_nostate = 0;
+         for (unsigned seed = 0; seed < unsigned(kSeeds); ++seed)
+         {
+@@ -469,6 +548,7 @@ int main(int argc, char** argv)
+             const double nees = r.e.dot(r.C.ldlt().solve(r.e));
+             if (not std::isfinite(nees)) { ++n_nostate; ++n_fail; std::printf("  seed %2u: FAILED, non-finite covariance\n", seed); continue; }
+             ++n_state; sum_nees += nees;
++            r_min = std::min(r_min, r.r_table);
+             own_sum += r.own_e; own_e2 += r.own_e * r.own_e; if (r.own_var > 0.0) own_z2 += r.own_e * r.own_e / r.own_var;
+             for (int a = 0; a < 3; ++a) { sum_z2[a] += r.e(a) * r.e(a) / r.C(a, a); sum_e2[a] += r.e(a) * r.e(a); }
+             std::printf("  seed %2u: births %d updates %d unconverged %d first-capped %d  NEES %.3f  err (w,h,H) %+.4f %+.4f %+.4f%s%s\n", seed, r.births, r.updates,
+@@ -492,7 +572,7 @@ int main(int argc, char** argv)
+                 std::printf("ANEES %s %.3f (sum %.2f, chi2(%d) 95%% [%.2f, %.2f] -> [%.3f, %.3f]) %s\n", nm[a], sum_z2[a] / N, sum_z2[a], N, lo1, hi1, lo1 / N, hi1 / N,
+                             in ? "inside" : "OUTSIDE");
+             }
+-            const double prior_err[3] = {std::abs(offset_sd * bp.prior_footprint_std), std::abs(offset_sd * dstd), std::abs(offset_sd * bp.prior_height_std)};
++            const double prior_err[3] = {std::abs(offset_sd * bp.prior_footprint_std), std::abs(offset_sd * dstd), std::abs(offset_sd * bp.prior_height_std + (rests ? kTableSd : 0.0f))};
+             for (int a = 0; a < 3; ++a)
+             {
+                 const double rms = std::sqrt(sum_e2[a] / N);
+@@ -507,6 +587,13 @@ int main(int argc, char** argv)
+                             own_z2 / N, lo1 / N, hi1 / N);
+                 pass = pass and rms < was;
+             }
++            if (rests)
++            {
++                std::printf("the table is the most probable support in every seed with a belief: P(table) at least %.4f\n", r_min);
++                std::printf("REPORTED: own height: mean error %+.4f m, rms %.4f m, the prior's %.4f m (it carries the table's error, %.3f m)\n", own_sum / N,
++                            std::sqrt(own_e2 / N), std::abs(offset_sd * bp.prior_height_std), kTableSd);
++                if (2 * tot_up <= kSeeds * 72) { std::printf("the engine used half of the looks or fewer\n"); pass = false; }
++            }
+             if (tot_unconv > 0) std::printf("REPORTED: %d of %d updates hit the solver's 25-step cap (their views are not counted as evidence)\n", tot_unconv, tot_up);
+             std::printf("worst error ratio %.2f\n", std::sqrt(*std::max_element(sum_z2, sum_z2 + 3) / N));
+         }

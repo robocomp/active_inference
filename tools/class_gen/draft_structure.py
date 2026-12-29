@@ -47,7 +47,7 @@ _IDENT = re.compile(r"[a-z_]+")
 _DIV = re.compile(r"\{([A-Za-z_]+)\}\s*/\s*\{([A-Za-z_]+)\}")
 _PART_FIELDS = ("x_f", "y_f", "w_f", "h_f", "z0_f", "z1_f")
 # The supports a staged manifest can be LOADED with (countable_config.cpp + what assemble_manifest writes): see validate().
-ASSEMBLED_SUPPORTS = ("floor_anchored", "hangs")
+ASSEMBLED_SUPPORTS = ("floor_anchored", "hangs", "rests_on")
 
 
 class SkeletonError(Exception):
@@ -93,16 +93,18 @@ def validate(sk) -> dict:
     _enum(sk, "mobility", ["movable", "built_in"], "")
     m = sk["model"]
     _enum(m, "shape", ["solid_box", "hollow_plate"], "model")
-    _enum(m, "support", ["floor_anchored", "leg_supported", "hangs", "counter_top", "resolved"], "model")
+    _enum(m, "support", ["floor_anchored", "leg_supported", "hangs", "rests_on", "counter_top", "resolved"], "model")
     if m["support"] not in ASSEMBLED_SUPPORTS:
         # countable_config.cpp refuses at load what it does not model ("countable_concept models floor_anchored, hangs and rests_on
-        # only"; counter_top retired by OF1); of those, assemble_manifest writes a loadable manifest for floor_anchored and, since 12-28, for
-        # hangs on a wall ([model.geometry] extent_m below the top); rests_on needs a [model.rests_on] block, not generated.
-        raise SkeletonError("model.support", f"{m['support']!r}: the countable engine loads floor_anchored, hangs and rests_on only, and "
-                            "this generator assembles floor_anchored and hangs only (an object whose legs stand on the floor is floor_anchored; "
+        # only"; counter_top retired by OF1); assemble_manifest writes a loadable manifest for each of the three: hangs on a wall since 12-28
+        # ([model.geometry] extent_m below the top), rests_on since 12-29 ([model.rests_on]: what the class usually stands on).
+        raise SkeletonError("model.support", f"{m['support']!r}: the countable engine loads floor_anchored, hangs and rests_on only "
+                            "(an object whose legs stand on the floor is floor_anchored; "
                             "the parts carry the legs)")
     if (m["support"] == "hangs") != (sk["family"] == "wall_mounted"):
         raise SkeletonError("model.support", "support hangs if and only if family wall_mounted")
+    if (m["support"] == "rests_on") != (sk["family"] == "on_furniture"):
+        raise SkeletonError("model.support", "support rests_on if and only if family on_furniture")
     _enum(m, "symmetry", ["none", "c2v"], "model")
     _enum(m, "opens", ["front", "none"], "model")
     a = sk["attachment"]
@@ -112,6 +114,8 @@ def validate(sk) -> dict:
         raise SkeletonError("attachment", "kind none if and only if face none")
     if m["support"] == "hangs" and a["kind"] != "wall_flush":
         raise SkeletonError("attachment", "a wall_mounted object has its back flush with the wall: wall_flush/back")
+    if m["support"] == "rests_on" and a["kind"] != "none":
+        raise SkeletonError("attachment", "an object that rests on furniture is not attached to a wall: none/none")
     if type(sk["alignment_fold"]) is not int or sk["alignment_fold"] not in (2, 4):
         raise SkeletonError("alignment_fold", "must be the integer 2 or 4")
     if sk["clearance_face"] not in ("front", "none"):
@@ -290,7 +294,8 @@ Rules:
     and every part centred (x_f and y_f = "{{centre}}") with w_f and h_f the SAME expression over ONE envelope quantity (the
     same placeholder for the envelope width and depth, e.g. "{{pot_d}}/{{footprint}}" for both). Otherwise it is rejected.
     alignment_fold = 4 means the yaw is known mod 90 degrees against the room axes; 2 (mod 180) is only for "none".
-  * family follows SUPPORT: "floor_furniture" stands on the floor as furniture, "on_furniture" rests on top of other furniture,
+  * family follows SUPPORT: "floor_furniture" stands on the floor as furniture, "on_furniture" rests on top of other furniture
+    (support "rests_on", attachment none/none; its envelope height is its own size, z 0 = its underside),
     "floor_plant" is a plant standing on the floor, "wall_mounted" hangs on a wall with nothing under it (support "hangs", attachment
     wall_flush/back; its envelope height is its own size from its lowest to its highest point, z 0 = its lower edge). Do not pick the family from the object's category alone.
   * mobility: "built_in" = plumbed in, wired in or fixed to the building, so it only moves in a renovation; "movable" = people can

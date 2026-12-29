@@ -46,18 +46,18 @@ def test_the_drafting_prompt_offers_the_family():
 
 
 def test_only_a_hanging_class_is_asked_for_its_top():
-    assert "top" not in ck.schema(False)["required"] and "'top'" not in ck.prompt("bathtub")
-    assert ck.prompt("bathtub") == ck.prompt("bathtub", hangs=False)
-    p = ck.prompt("mirror", hangs=True)
-    assert "top" in ck.schema(True)["required"] and "'top'" in p and "own vertical size" in p and "from the floor or supporting surface" not in p
+    assert "top" not in ck.schema()["required"] and "'top'" not in ck.prompt("bathtub")
+    assert ck.prompt("bathtub") == ck.prompt("bathtub", support="floor_anchored")
+    p = ck.prompt("mirror", support="hangs")
+    assert "top" in ck.schema("hangs")["required"] and "'top'" in p and "own vertical size" in p and "from the floor or supporting surface" not in p
 
 
 def test_the_top_must_clear_the_body():
-    assert ck.validate(REPLY, hangs=True)["top"]["mean"] == 1.9
+    assert ck.validate(REPLY, support="hangs")["top"]["mean"] == 1.9
     with pytest.raises(ValueError):     # its underside would be under the floor
-        ck.validate({**REPLY, "top": {"mean": 0.7, "sd": 0.1, "min": 0.5, "max": 0.9}}, hangs=True)
+        ck.validate({**REPLY, "top": {"mean": 0.7, "sd": 0.1, "min": 0.5, "max": 0.9}}, support="hangs")
     with pytest.raises(KeyError):
-        ck.validate({k: v for k, v in REPLY.items() if k != "top"}, hangs=True)
+        ck.validate({k: v for k, v in REPLY.items() if k != "top"}, support="hangs")
     assert "top" not in ck.validate(REPLY)
 
 
@@ -66,8 +66,8 @@ def test_an_answer_without_the_top_is_asked_again(monkeypatch, tmp_path):   # th
     cache.write_text(json.dumps(ck.validate(REPLY)))
     asked = []
     monkeypatch.setattr(ck.claude_fallback, "claude_chat", lambda p, s, **k: asked.append(s) or json.dumps(REPLY))
-    assert ck.class_size_prior("mirror", cache=cache, hangs=True)["top"]["mean"] == 1.9
-    assert ck.class_size_prior("mirror", cache=cache, hangs=True) and len(asked) == 1
+    assert ck.class_size_prior("mirror", cache=cache, support="hangs")["top"]["mean"] == 1.9
+    assert ck.class_size_prior("mirror", cache=cache, support="hangs") and len(asked) == 1
 
 
 def _assemble(tmp_path, monkeypatch, cp):
@@ -78,7 +78,7 @@ def _assemble(tmp_path, monkeypatch, cp):
 
 
 def test_the_card_separates_the_top_from_the_own_height(tmp_path, monkeypatch):
-    m = tomllib.loads(_assemble(tmp_path, monkeypatch, ck.validate(REPLY, hangs=True)).read_text())
+    m = tomllib.loads(_assemble(tmp_path, monkeypatch, ck.validate(REPLY, support="hangs")).read_text())
     g = m["model"]["geometry"]
     assert (g["support"], g["z_top_m"], g["extent_m"], g["extent_std_m"]) == ("hangs", 1.9, 0.8, 0.15)
     assert (m["prior"]["height"]["mean_m"], m["prior"]["height"]["std_m"]) == (1.9, 0.1)
