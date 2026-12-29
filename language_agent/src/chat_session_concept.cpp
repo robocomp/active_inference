@@ -24,6 +24,7 @@
 #include <opencv2/imgproc.hpp>
 
 #include "../../common/graph_provenance/creation_stamp.h"   // rc::provenance::now_ms
+#include "concept_box.h"
 #include "concept_view.h"
 #include "image_prep.h"
 #include "remembered_goto.h"   // turn_to_face_deg
@@ -291,20 +292,19 @@ void ChatSession::tick_concept()
             concept_select_dirty_ = false;
             const auto cand = concept_pick_visible();
             if (not cand.has_value()) break;
-            // Where it lies from the robot, in the words a person uses ("in front of me"); the room when it cannot be placed.
-            std::string_view where;
-            if (const auto Tb = inner_->get_transformation_matrix("body", cand->room_name); Tb.has_value())   // body <- room
-            {
-                const Eigen::Vector3d p = *Tb * Eigen::Vector3d(cand->x, cand->y, cand->z);
-                where = where_of_turn(turn_to_face_deg(p.x(), p.y()));
-            }
+            const auto whole = concept_boxes_.find(cand->id);
+            const ResidualObs box = whole != concept_boxes_.end() ? whole->second : *cand;
+            const std::string_view where = concept_where(box);
             const auto act = concept_loop_.on_candidate(*cand, now, where);
             if (act.kind == ConceptLoop::Action::none) break;
             concept_obs_ = *cand;
+            concept_box_ = box;
             concept_where_ = where.empty() ? "in " + cand->room_name : std::string(where);
             log_.write("concept_candidate", QJsonObject{{"residual", q(cand->name)}, {"x", cand->x}, {"y", cand->y}, {"w", cand->w},
                                                         {"d", cand->d}, {"h", cand->h}, {"n", cand->n_cells}, {"where", q(concept_where_)},
-                                                        {"retina", q(concept_retina_label(cand->id).value_or(""))}});
+                                                        {"retina", q(concept_retina_label(cand->id).value_or(""))},
+                                                        {"box", QJsonArray{box.x, box.y, box.z, box.w, box.d, box.h, box.yaw}},
+                                                        {"box_from_mask", whole != concept_boxes_.end()}});
             concept_phase_ = ConceptPhase::none;
             concept_run_dir_.clear();
             concept_description_.clear();
@@ -337,12 +337,42 @@ bool ChatSession::concept_consume_message(const QString& text)
         }
     }
     if (act.kind == ConceptLoop::Action::none)
-        if (const auto label = requested_concept(msg, concept_vocabulary()); label.has_value()) act = concept_loop_.on_request(*label);
+        if (const auto label = requested_concept(msg, concept_vocabulary()); label.has_value()) act = concept_requested(*label);
     if (act.kind == ConceptLoop::Action::none and concept_loop_.stage() == before) act = concept_named(msg);
     if (act.kind == ConceptLoop::Action::none) return false;   // the message is the person's business as usual
     push_history({{"role", "user"}, {"content", text}});       // before the loop's own words
     concept_handle(act);
     return true;
+}
+
+std::string_view ChatSession::concept_where(const ResidualObs& box) const
+{
+    const auto T = inner_->get_transformation_matrix("body", box.room_name);   // body <- room
+    if (not T.has_value()) return {};
+    const Eigen::Vector3d p = *T * Eigen::Vector3d(box.x, box.y, box.z);
+    return where_of_turn(turn_to_face_deg(p.x(), p.y()));
+}
+
+// "create a concept for the mirror": with one in view the question comes at once, with its drawing; else the robot waits for something unexplained.
+ConceptLoop::Action ChatSession::concept_requested(const std::string& label)
+{
+    auto box = concept_loop_.busy() or not concept_masks_ ? std::nullopt : seen_box(concept_mask_points(), label, residual_reader_.cell_size());
+    if (not box.has_value()) return concept_loop_.on_request(label);
+    box->room_name = rc::room::resolve_frame(*G_, "room");
+    concept_loop_.set_vocabulary(concept_accepted_labels(), concept_vocabulary());
+    const std::string_view where = concept_where(*box);
+    const auto act = concept_loop_.on_request_seen(label, where, wall_ms());
+    concept_obs_ = {};   // no cluster to follow: any object of the new class in this room is the one (concept_trial_object)
+    concept_box_ = *box;
+    concept_where_ = where.empty() ? "in " + box->room_name : std::string(where);
+    concept_phase_ = ConceptPhase::none;
+    concept_description_.clear(); concept_vlm_label_.clear();
+    concept_views_.clear(); concept_starts_.clear();
+    concept_run_dir_ = QDir(q(cfg_.concept_cfg.runs_dir)).absoluteFilePath(QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss") + "_asked");
+    if (not QDir().mkpath(concept_run_dir_)) log_.write("concept_look_failed", QJsonObject{{"why", "the run folder could not be created: " + concept_run_dir_}});
+    log_.write("concept_requested", QJsonObject{{"label", q(label)}, {"where", q(concept_where_)},
+                                                {"box", QJsonArray{box->x, box->y, box->z, box->w, box->d, box->h, box->yaw}}});
+    return act;
 }
 
 // "sofa_1 is an armchair", "that is a bathroom vanity": the developer names an object the robot holds.
@@ -393,6 +423,7 @@ ConceptLoop::Action ChatSession::concept_named(const std::string& msg)
     concept_obs_ = {};
     concept_obs_.id = o->id; concept_obs_.name = o->name; concept_obs_.room_name = room;
     concept_obs_.x = at.x; concept_obs_.y = at.y; concept_obs_.w = at.w; concept_obs_.d = at.d; concept_obs_.h = o->size.h; concept_obs_.yaw = at.yaw;
+    concept_box_ = concept_obs_;
     concept_named_ = QJsonObject{{"object", q(o->name)}, {"give", q(n.give)}, {"back", q(n.back)}};
     concept_named_words_ = msg;
     concept_phase_ = ConceptPhase::none;
@@ -491,6 +522,16 @@ void ChatSession::concept_handle(const ConceptLoop::Action& act)
 
 // ── the names retina gives the clusters ─────────────────────────────────────────────────────────────────────────
 
+std::vector<LabelledPoints> ChatSession::concept_mask_points() const
+{
+    const auto& pk = concept_masks_->packet();
+    std::vector<LabelledPoints> masks;
+    for (const auto& m : pk.slices)
+        if (m.may_fit_geometry() and m.centroid_in_target and m.is_instance() and m.support_end <= pk.support_points.size() and m.support_begin < m.support_end)
+            masks.push_back({m.label, m.confidence, std::span(pk.support_points).subspan(m.support_begin, m.support_end - m.support_begin)});
+    return masks;
+}
+
 void ChatSession::concept_vote()
 {
     if (not concept_masks_)
@@ -500,20 +541,25 @@ void ChatSession::concept_vote()
     }
     if (not concept_masks_->refresh()) return;       // no new frame: the same masks do not vote twice
     const std::string room = rc::room::resolve_frame(*G_, "room");
-    const auto& pk = concept_masks_->packet();
-    std::vector<LabelledPoints> masks;
-    for (const auto& m : pk.slices)
-        if (m.may_fit_geometry() and m.centroid_in_target and m.is_instance() and m.support_end <= pk.support_points.size() and m.support_begin < m.support_end)
-            masks.push_back({m.label, m.confidence, std::span(pk.support_points).subspan(m.support_begin, m.support_end - m.support_begin)});
+    const auto masks = concept_mask_points();
     std::map<std::uint64_t, LabelVotes> next;        // the clusters of now; a dissolved one takes its votes with it
+    std::map<std::uint64_t, ResidualObs> boxes;
     for (const auto& o : residual_watch_.candidates())
     {
         LabelVotes v;
         if (const auto it = concept_votes_.find(o.id); it != concept_votes_.end()) v = it->second;
-        if (o.room_name == room) v.add(o, masks);
+        if (const auto it = concept_boxes_.find(o.id); it != concept_boxes_.end()) boxes.insert(*it);   // kept while the detector misses it
+        if (o.room_name == room)
+        {
+            v.add(o, masks);
+            if (const auto top = v.top(); top.has_value())
+                if (auto b = object_box(o, residual_reader_.cells_of(o.id), residual_reader_.cell_size(), masks, *top); b.has_value())
+                    boxes.insert_or_assign(o.id, std::move(*b));
+        }
         next.emplace(o.id, std::move(v));
     }
     concept_votes_ = std::move(next);
+    concept_boxes_ = std::move(boxes);
     concept_select_dirty_ = true;                    // a name may have arrived for a cluster that had none
 }
 
@@ -582,13 +628,13 @@ std::optional<ResidualObs> ChatSession::concept_pick_visible()
 void ChatSession::concept_show_overlay(const cv::Mat& frame, bool save)
 {
     const auto cam = zed_camera(*G_, frame.cols, frame.rows);
-    const auto T = inner_->get_transformation_matrix("zed", concept_obs_.room_name);
+    const auto T = inner_->get_transformation_matrix("zed", concept_box_.room_name);
     if (not cam.has_value() or not T.has_value())
     {
         log_.write("concept_overlay_skip", QJsonObject{{"camera", cam.has_value()}, {"zed_from_room", T.has_value()}});
         return;
     }
-    const auto corners = corners_in_zed(*inner_, concept_obs_);
+    const auto corners = corners_in_zed(*inner_, concept_box_);
     const auto rect = corners.has_value() ? concept_view::crop_of_corners(*corners, *cam) : std::nullopt;
     const auto depth = cameras_.grab_depth();
     OverlayStats st;
@@ -621,8 +667,9 @@ void ChatSession::concept_show_overlay(const cv::Mat& frame, bool save)
     canvas_stop();
     canvas_job_ = CanvasJob{};   // nothing script-drawn is on the canvas now: save_drawing must not keep an older script
     window_->show_canvas();
-    QString title = rect.has_value() ? QStringLiteral("unexplained, %1").arg(q(concept_where_))
-                                     : QStringLiteral("unexplained, %1 (out of view)").arg(q(concept_where_));
+    const QString what = concept_obs_.id != 0 ? QStringLiteral("unexplained") : q(concept_loop_.label());   // no cluster: the developer named it
+    QString title = rect.has_value() ? QStringLiteral("%1, %2").arg(what, q(concept_where_))
+                                     : QStringLiteral("%1, %2 (out of view)").arg(what, q(concept_where_));
     if (covered > 0)
         title += QStringLiteral(" — camera: %1% seen, %2% hidden, %3% seen through")
                      .arg(100 * st.seen / covered).arg(100 * st.hidden / covered).arg(100 * st.through / covered);
@@ -658,7 +705,7 @@ void ChatSession::concept_capture()
     concept_crop_jpeg_.clear();
     std::optional<concept_view::PixelRect> rect;
     const auto cam = zed_camera(*G_, frame.cols, frame.rows);
-    const auto corners = corners_in_zed(*inner_, concept_obs_);
+    const auto corners = corners_in_zed(*inner_, concept_box_);
     if (cam.has_value() and corners.has_value()) rect = concept_view::crop_of_corners(*corners, *cam);
     if (rect.has_value())
     {
@@ -676,6 +723,7 @@ void ChatSession::concept_capture()
     if (corners.has_value())
         for (const auto& p : *corners) zc.append(QJsonArray{p[0], p[1], p[2]});
     QJsonObject ev = res;
+    ev.insert("box", QJsonArray{concept_box_.x, concept_box_.y, concept_box_.z, concept_box_.w, concept_box_.d, concept_box_.h, concept_box_.yaw});
     ev.insert("yaw", static_cast<double>(concept_obs_.yaw));
     ev.insert("z", static_cast<double>(concept_obs_.z));
     ev.insert("zed_corners", zc);

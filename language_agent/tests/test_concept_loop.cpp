@@ -254,6 +254,15 @@ static void asked_for_again()
     auto m = make(); m.set_rejected({"sink"});
     CHECK(m.rejected("sink")); m.on_request("sink"); CHECK(not m.rejected("sink"));
     m.set_rejected({"sink"}); CHECK(not m.rejected("sink"));                           // the old record on disk does not bring it back
+    // the thing is in view: asked at once, without anything unexplained there
+    auto v = make(); v.set_rejected({"mirror"});
+    const auto s = v.on_request_seen("mirror", "in front of me", 0);
+    CHECK(s.kind == K::say and s.text == "I see a mirror in front of me. Shall I create a concept for it?" and v.stage() == S::asked and not v.naming());
+    CHECK(v.on_request_seen("sink", "", 1).text.contains("still busy with the concept of a mirror"));
+    const auto y = v.on_owner_message("yes", true, 9);
+    CHECK(y.kind == K::run_create and y.text == "mirror" and not v.rejected("mirror"));
+    auto w = make(); w.on_request_seen("mirror", "", 0);
+    CHECK(w.on_owner_message("no", true, 9).kind != K::run_create and not w.busy());
 }
 // "sofa_1 is an armchair": the developer names an object the robot holds as something else.
 static ConceptLoop::Named seat() { return {.object = "sofa_1", .held_as = "sofa", .give = "GIVE", .back = "BACK"}; }

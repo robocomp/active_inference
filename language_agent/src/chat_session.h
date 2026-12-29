@@ -443,6 +443,10 @@ private:
     void concept_run_driver(ConceptDriver which, const QStringList& args);
     void concept_driver_finished(const std::string& line);
     void concept_vote();                                       ///< retina's labels on the clusters, one vote per new masks frame
+    [[nodiscard]] std::vector<LabelledPoints> concept_mask_points() const;   ///< the front camera's instance masks of the last packet, room frame
+    [[nodiscard]] ConceptLoop::Action concept_requested(const std::string& label);   ///< "create a concept for the mirror"
+    /// Where the box lies from the robot, in the words a person uses ("in front of me"); empty when it cannot be placed.
+    [[nodiscard]] std::string_view concept_where(const ResidualObs& box) const;
     /// Retina's name for a cluster, when a concept can be made for it and the developer has not rejected it.
     [[nodiscard]] std::optional<std::string> concept_retina_label(std::uint64_t id);
     void concept_resume();                                     ///< once, at start: the rejected labels and a trial left open
@@ -481,8 +485,10 @@ private:
     ResidualReader residual_reader_;           ///< clusters of the `residual` grid node + their persistent ids (main thread)
     ConceptLoop concept_loop_{static_cast<std::int64_t>(cfg_.concept_cfg.confirm_timeout_s) * 1000};
     ResidualObs concept_obs_;                  ///< the residual the loop is about
+    ResidualObs concept_box_;                  ///< the same thing with the box of the whole object (concept_box.h): only for the drawing, the crop and the words
     std::unique_ptr<rc::MaskIngestor> concept_masks_;
     std::map<std::uint64_t, LabelVotes> concept_votes_;      ///< per cluster id
+    std::map<std::uint64_t, ResidualObs> concept_boxes_;     ///< per cluster id: the last box a mask gave it
     TrialViews concept_views_;                 ///< where the new object has been seen from
     std::set<std::uint64_t> concept_starts_;   ///< the graph nodes of the class seen there
     std::string concept_vlm_label_;

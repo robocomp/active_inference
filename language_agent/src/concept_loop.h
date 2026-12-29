@@ -204,6 +204,18 @@ public:
         return {Action::say, std::format("All right. When I see something unexplained that could be {}, I will ask you.", concept_names::with_article(label))};
     }
 
+    /// The same request with the thing in view. The developer has brought it up, so it needs no residual: a mirror on its wall never leaves one.
+    /// It is still a question, because the drawing shows WHICH thing is meant.
+    Action on_request_seen(const std::string& label, std::string_view where, std::int64_t now_ms)
+    {
+        if (busy()) return {Action::say, std::format("I am still busy with the concept of {}. Tell me again when that is over.", concept_names::with_article(label_))};
+        begin(ResidualObs{});
+        asked_again_.insert(label);
+        label_ = label;
+        stage_ = Stage::asked; asked_ms_ = now_ms;
+        return {Action::say, std::format("I see {}{}{}. Shall I create a concept for it?", concept_names::with_article(label), where.empty() ? "" : " ", where)};
+    }
+
     /// The developer names an object the robot holds: "sofa_1 is an armchair". give / back: the claims (rc::reported::encode_class, with the
     /// object's place) that make it the named class's, and that return it to the class it is held as.
     struct Named { std::string object, held_as, give, back; bool has_concept = false, running = false; };

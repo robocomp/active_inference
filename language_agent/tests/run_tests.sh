@@ -90,6 +90,8 @@ g++ -std=c++23 -O0 -g -Wall -Wextra -Wno-deprecated-literal-operator -fPIC -isys
 "$out/test_concept_loop"
 g++ -std=c++23 -O0 -g -Wall -Wextra -isystem /usr/include/eigen3 -o "$out/test_concept_names" test_concept_names.cpp
 "$out/test_concept_names"
+g++ -std=c++23 -O0 -g -Wall -Wextra -isystem /usr/include/eigen3 -o "$out/test_concept_box" test_concept_box.cpp
+"$out/test_concept_box"
 g++ -std=c++23 -O0 -g -Wall -Wextra -Wno-deprecated-literal-operator -fPIC -isystem /usr/include/eigen3 -o "$out/test_concept_trial" test_concept_trial.cpp \
     $(pkg-config --cflags Qt6Core | sed "s/-I/-isystem /g") $(pkg-config --libs Qt6Core)
 "$out/test_concept_trial"
