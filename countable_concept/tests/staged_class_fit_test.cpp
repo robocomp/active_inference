@@ -49,6 +49,7 @@
 #include <Eigen/Dense>
 #include "countable_own_height.h"
 #include "countable_belief.h"
+#include "countable_birth_seed.h"
 #include "countable_config.h"
 #include "countable_latent_inputs.h"
 #include "countable_tracker_cycle.h"
@@ -135,7 +136,7 @@ struct TestInst
 // covariance 4x too small or 10x too large.
 constexpr int kSeeds = 20;
 
-struct Res { double own_e = 0.0, own_var = 0.0; Eigen::Vector3d e = Eigen::Vector3d::Zero(); Eigen::Matrix3d C = Eigen::Matrix3d::Identity(); int births = 0, updates = 0, unconverged = 0, points = 0; bool first_capped = false; std::string fail_msg, note; };   // note: reported, not a failure
+struct Res { int born_at = 0; double own_e = 0.0, own_var = 0.0; Eigen::Vector3d e = Eigen::Vector3d::Zero(); Eigen::Matrix3d C = Eigen::Matrix3d::Identity(); int births = 0, updates = 0, unconverged = 0, points = 0; bool first_capped = false; std::string fail_msg, note; };   // note: reported, not a failure
 
 // chi2 quantile, EXACT up to the bisection: P(k/2, x/2) = the regularized lower incomplete gamma by its power series
 // x^a e^-x / Gamma(a+1) * (1 + x/(a+1) + x^2/((a+1)(a+2)) + ...), inverted by bisection to 1e-12. THE 95 % BAND (p = 0.025 / 0.975) IS A COVERAGE CHOICE.
@@ -199,6 +200,10 @@ int main(int argc, char** argv)
         const CountableBeliefParams bp = belief_params(cfg);
         if (cfg.birth_span().rests_on()) return fail("the class rests on another object: this gate stages no support");
         const bool hangs = cfg.birth_span().hangs();
+        // 12-29: a class that attaches to a wall is met AT its wall (half arc only: the lap would walk through it), so the room has its say in
+        // the birth, as in the live agent. Without it the mirror's card passed here and gave no birth in 4700 live
+        // looks. It does not BLOCK that defect (seen from the side the mirror is still born, late): the looks before the birth are reported.
+        const bool on_wall = half_arc and rc::birth_on_wall(cfg);
         const float esd = float(rc::manifest::parse_manifest(path.string()).at_path("model.geometry.extent_std_m").value_or(0.0));
         const trk::CoreParams P = core_params(cfg, bp);
         const float dstd = bp.prior_depth_std > 0.0f ? bp.prior_depth_std : bp.prior_footprint_std;
@@ -316,6 +321,13 @@ int main(int argc, char** argv)
             { return trk::merge_sweep(insts, last, room_area_m2, P, [&](std::uint64_t, std::uint64_t drop, float) { insts.erase(drop); }); }
             std::vector<TrackView> tracks()
             { std::vector<TrackView> t; for (auto& [id, inst] : insts) { t.push_back(trk::track_view(id, inst, P.shape_envelope_bbox)); inst.assigned_mask_idxs.clear(); } return t; }
+            // explain before birth, as the live agent's hook (specificworker_lifecycle.cpp): run_cycle compiles the step out when the hook is
+            // missing, and until 12-29 it was: the gate judged every card on an engine that gave birth to an object it already held.
+            double p_one(const TrackView& t, const DetectionView& d, std::span<const Eigen::Vector2f> look, const MergeModel& mm) const
+            {
+                const auto it = insts.find(t.id);
+                return it == insts.end() ? std::numeric_limits<double>::quiet_NaN() : trk::p_one_seed(trk::merge_track(it->second, P), d, look, mm, P);
+            }
             void on_hold(bool) {}
             void on_tracked(const trk::CycleIn&, const std::vector<DetectionView>& dets, const TrackerResult& res, const std::vector<TrackView>& tracks)
             {
@@ -358,16 +370,19 @@ int main(int argc, char** argv)
         {
             trk::CycleIn in;
             in.cycle = k + 1; in.pkt_valid = true; in.room_id = 1; in.has_polygon = true;
-            in.polygon = {{-6, -6}, {6, -6}, {6, 6}, {-6, 6}};
+            const float back = on_wall ? cy + 0.5f * th + cfg.wall_standoff_m : 6.0f;   // the wall the class attaches to runs along its back
+            in.polygon = {{-6, -6}, {6, -6}, {6, back}, {-6, back}};
             in.frame_id = k + 1; in.stamp_ms = 1'000'000 + 1000ull * std::uint64_t(k); in.new_observation = true;
             trk::SliceIn s = view_of(k);
             const float a = ang(k);
             const Eigen::Vector3f robot(cx + kOrbit * std::cos(a), cy + kOrbit * std::sin(a), 0.0f);
             if (s.points.empty()) return bad("view " + std::to_string(k) + " sees no point of the object");
             last_view_points = int(s.points.size());
+            if (on_wall) s.interior_support = rc::wall_birth_support(in.polygon, s.centroid.head<2>(), cfg.ai2_wall_reach_m, rc::wall_mount(cfg));
             in.slices.push_back(s);
             scene.observe_wall(in.stamp_ms);
             trk::CycleEv rec = trk::run_cycle(st, std::move(in), P, scene, hooks, true);
+            if (births > 0 and r.born_at == 0) r.born_at = k + 1;
             for (auto& [id, inst] : insts)
                 for (const int si : inst.assigned_mask_idxs)
                 {
@@ -452,12 +467,12 @@ int main(int argc, char** argv)
 
         std::printf("%s registration, %d seeds, %d views each\n", half_arc ? "half-arc (front side, 180 deg)" : "full orbit", kSeeds, 72);
         double sum_nees = 0.0, sum_z2[3] = {0, 0, 0}, sum_e2[3] = {0, 0, 0}, own_e2 = 0.0, own_z2 = 0.0, own_sum = 0.0;
-        int tot_births = 0, tot_up = 0, any_first_capped = 0, tot_unconv = 0, n_state = 0, n_fail = 0, n_nostate = 0;
+        int sum_born = 0, tot_births = 0, tot_up = 0, any_first_capped = 0, tot_unconv = 0, n_state = 0, n_fail = 0, n_nostate = 0;
         for (unsigned seed = 0; seed < unsigned(kSeeds); ++seed)
         {
             Res r;
             const bool has_state = run_seed(seed, r);   // false: no usable belief (births != 1, never updated, ...)
-            tot_births += r.births; tot_up += r.updates; tot_unconv += r.unconverged; any_first_capped += r.first_capped;
+            tot_births += r.births; sum_born += r.born_at > 0 ? r.born_at : 72; tot_up += r.updates; tot_unconv += r.unconverged; any_first_capped += r.first_capped;
             if (not r.fail_msg.empty()) ++n_fail;
             if (not has_state) { ++n_nostate; std::printf("  seed %2u: FAILED, no belief: %s\n", seed, r.fail_msg.c_str()); continue; }
             const double nees = r.e.dot(r.C.ldlt().solve(r.e));
@@ -471,6 +486,7 @@ int main(int argc, char** argv)
         bool pass = n_fail == 0;
         std::printf("seeds: %d run, %d with a belief, %d failed (births / state)\n", kSeeds, n_state, n_fail);
         std::printf("births total %d (%d seeds), updates %d, unconverged %d, first update capped in %d seeds\n", tot_births, kSeeds, tot_up, tot_unconv, any_first_capped);
+        std::printf("looks before the birth: %.1f on average (the class asks for %.0f)\n", double(sum_born) / kSeeds, double(P.birth_frames));   // REPORTED: late = something argues against the birth
         std::printf("looks used %d of %d\n", tot_up, kSeeds * 72);   // 12-28: a card can pass while the engine refuses the object's later looks (mirror)
         if (n_state > 0)
         {
