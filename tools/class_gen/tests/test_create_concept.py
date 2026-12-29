@@ -259,3 +259,14 @@ def test_the_result_line_is_plain_utf8(tmp_path, monkeypatch, capsys):
 def test_the_box_rationale_is_not_cut():
     long = "a reason " * 100
     assert cc.box_skeleton(PARTS_SK | {"rationale": long})["rationale"].endswith(long)
+
+
+def test_a_round_draft_names_one_quantity_for_width_and_depth(tmp_path):
+    """Live 12-29, potted plant: both envelope sides are "footprint", and the box listed it twice, which the validator refuses."""
+    import draft_structure as ds
+    full = PARTS_SK | {"class": "potted plant", "family": "floor_plant", "mobility": "movable", "alignment_fold": 4, "clearance_face": "none",
+                       "model": {"shape": "solid_box", "support": "floor_anchored", "symmetry": "c2v", "opens": "none"},
+                       "attachment": {"kind": "none", "face": "none"}}
+    box = cc.box_skeleton(json.loads(json.dumps(full).replace("tub_w", "footprint").replace("tub_d", "footprint")))
+    assert [(m["quantity"], m["used_by"]) for m in box["measurements"]] == [("footprint", ["body"])]
+    ds.validate(box)

@@ -143,8 +143,10 @@ def box_skeleton(sk: dict) -> dict:
             "h_f": f"{{{en['d']}}}/{{{en['d']}}}", "z0_f": "{zero}", "z1_f": "{full}"}
     out = dict(sk)
     out["parts"] = [body]
-    out["measurements"] = [{"quantity": en["w"], "meaning": "envelope width (m)", "used_by": ["body"]},
-                           {"quantity": en["d"], "meaning": "envelope depth (m)", "used_by": ["body"]}]   # H is always the family quantity
+    sides = {en["w"]: "envelope width (m)", en["d"]: "envelope depth (m)"}   # H is always the family quantity
+    if en["w"] == en["d"]:   # a round thing (a plant) is drafted with one quantity for both sides
+        sides = {en["w"]: "envelope width and depth (m)"}
+    out["measurements"] = [{"quantity": q, "meaning": m, "used_by": ["body"]} for q, m in sides.items()]
     out["rationale"] = "one solid box, the drafted parts have no sourced sizes; " + str(sk.get("rationale", ""))
     return out
 
