@@ -1,0 +1,23 @@
+# OWNER-SET priors for the monitor's stand (owner ruling 2026-12-08).
+# Spec sheets give no stand detail; these are the controller's suggested values, accepted by the owner. Not derived.
+# NOTE: base_top_over_h is a RATIO (unitless, in (0,1)), so it takes the keys mean / sd, not mean_m / sd_m; its bounds come from the
+# moment-matched logit-normal. The monitor is still blocked by the engine (no counter_top support).
+[base_w]
+mean_m = 0.25
+sd_m = 0.06
+source = "owner ruling 2026-12-08"
+
+[neck_w]
+mean_m = 0.06
+sd_m = 0.03
+source = "owner ruling 2026-12-08"
+
+[neck_d]
+mean_m = 0.04
+sd_m = 0.02
+source = "owner ruling 2026-12-08"
+
+[base_top_over_h]
+mean = 0.05
+sd = 0.03
+source = "owner ruling 2026-12-08"

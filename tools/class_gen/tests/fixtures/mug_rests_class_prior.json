@@ -1,0 +1,37 @@
+{
+  "w": {
+    "mean": 0.09,
+    "sd": 0.015,
+    "min": 0.06,
+    "max": 0.13,
+    "source": "SYNTHETIC test fixture, not a model answer and not a measurement"
+  },
+  "d": {
+    "mean": 0.09,
+    "sd": 0.015,
+    "min": 0.06,
+    "max": 0.13,
+    "source": "SYNTHETIC test fixture, not a model answer and not a measurement"
+  },
+  "H": {
+    "mean": 0.1,
+    "sd": 0.015,
+    "min": 0.07,
+    "max": 0.14,
+    "source": "SYNTHETIC test fixture, not a model answer and not a measurement"
+  },
+  "wall": {
+    "p": 0.05,
+    "source": "SYNTHETIC test fixture, not a model answer and not a measurement"
+  },
+  "layers": {
+    "w": 0.0,
+    "d": 0.0,
+    "source": "SYNTHETIC test fixture, not a model answer and not a measurement"
+  },
+  "stands_on": {
+    "floor": 0.02,
+    "elsewhere": 0.28,
+    "source": "SYNTHETIC test fixture, not a model answer and not a measurement"
+  }
+}

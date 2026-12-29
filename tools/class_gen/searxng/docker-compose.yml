@@ -1,0 +1,11 @@
+services:
+  searxng:
+    image: searxng/searxng
+    container_name: class_gen_searxng
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8888:8080"
+    volumes:
+      - ./settings.yml:/etc/searxng/settings.yml:ro
+    environment:
+      - SEARXNG_SECRET=${SEARXNG_SECRET:?run up.sh}

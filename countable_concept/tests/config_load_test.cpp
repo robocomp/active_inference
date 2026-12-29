@@ -18,6 +18,7 @@
 #include <optional>
 #include <string_view>
 
+#include "countable_own_height.h"
 #include "countable_config.h"
 #include "countable_config_error.h"   // rc::CountableConfigError (OF1: the refusals are this type)
 #include <genericworker.h>   // the test stub: the real ConfigLoader (manifest_stub/)
@@ -68,6 +69,7 @@ int main()
     {
         CHECK(c->concept_class == "hood" and c->agent_name == "hood_concept");
         CHECK(near(c->vertical_extent_m, 0.50f));
+        CHECK(c->birth_span().extent_var == 0.0f and not rc::countable::learns_own_height(c->birth_span()));   // 12-28: its own height stays the class constant
         CHECK(near(c->ai2_prior_footprint_m, 0.90f) and near(c->ai2_prior_footprint_std, 0.30f));
         CHECK(near(c->ai2_prior_depth_m, 0.50f) and near(c->ai2_prior_depth_std, 0.15f) and near(c->ai2_prior_height_m, 2.05f));
         CHECK(near(c->ai2_wall_flush_prior, 0.98f) and not c->front_detect_enabled);
@@ -220,6 +222,26 @@ int main()
         const std::string name(key, std::string_view(key).find(' '));
         std::printf("retired key %s: %s\n", name.c_str(), why.empty() ? "NOT refused" : why.c_str());
         CHECK(why.find(name) != std::string::npos and why.find("BB2") != std::string::npos);
+        std::filesystem::remove(tmp);
+    }
+    // Concept.Label: the detector's word for the class. Absent = the class name; another class's name is refused (that agent owns those masks).
+    for (const auto& [label, want] : std::vector<std::pair<std::string, std::string>>{{"", "bed"}, {"bed", "bed"}, {"bunk bed", "bunk bed"}, {"sofa", ""}})
+    {
+        std::filesystem::current_path(std::filesystem::path(REPO_DIR) / "bed_concept");
+        std::ifstream in("etc/config.toml");
+        std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        const auto at = text.find("[Concept]\n");
+        CHECK(at != std::string::npos);
+        if (not label.empty()) text.insert(at + 10, "Label = \"" + label + "\"\n");
+        const auto tmp = std::filesystem::temp_directory_path() / "concept_label_config.toml";
+        { std::ofstream out(tmp); out.imbue(std::locale::classic()); out << text; }
+        ConfigLoader cl;
+        cl.load(tmp.string());
+        std::string got, why;
+        try { got = rc::load_countable_config(cl).mask_label; }
+        catch (const rc::CountableConfigError& e) { why = e.what(); }
+        std::printf("Concept.Label '%s' -> '%s' %s\n", label.c_str(), got.c_str(), why.c_str());
+        CHECK(got == want and (want.empty() == why.contains("Concept.Label")));
         std::filesystem::remove(tmp);
     }
     // XP1 (owner 2026-12-09): the obj_exist_prob switch is retired — every class states P(exists), always. A config that still sets

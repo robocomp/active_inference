@@ -237,6 +237,14 @@ int main()
                == "I noted that door_2 is shut; I will weigh it, and check when I pass."); ++checks;
         assert(claim_recorded_words(HumanClaim{.kind = "observes", .value = "moved|mem:41"}, "chair_36")
                == "I noted that chair_36 has moved; I will weigh it, and check when I pass."); ++checks;
+        {   // an answer about the class says which class
+            const rc::reported::Report arm{rc::reported::Predicate::is_a, "sofa_1#armchair#room_1#-2.49#3.51#0.97#1.05#1"};
+            assert(rc::chat::report_words(arm) == "is an armchair"); ++checks;
+            assert(rc::chat::report_words({rc::reported::Predicate::is_not, "tv_stand_1#tv_stand"}) == "is not a tv stand"); ++checks;
+            assert(rc::chat::report_words({rc::reported::Predicate::gone, "mem:41"}) == "is gone"); ++checks;
+            const rc::chat::HumanClaim c{.kind = "observes", .value = rc::reported::encode_claim(arm)};
+            assert(rc::chat::claim_recorded_words(c, "sofa_1") == "I noted that sofa_1 is an armchair."); ++checks;
+        }
         assert(rc::chat::report_state_words(rc::reported::Predicate::size) == std::string("has that size")); ++checks;
     }
     {   // an object in view is refused (my own view decides); one with no memory uid is refused; a remembered one passes

@@ -57,6 +57,20 @@ target_link_libraries(config_load_test PRIVATE Eigen3::Eigen)
 add_test(NAME config_load_test COMMAND config_load_test)
 set_tests_properties(config_load_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
 
+# Which mask slices are this class's: Concept.Label. Run: ./label_claim_test
+add_executable(label_claim_test label_claim_test.cpp ../src/countable_belief.cpp)
+target_include_directories(label_claim_test PRIVATE ../src ../../common ../../common/media_transport)
+target_compile_options(label_claim_test PRIVATE -O2)
+target_link_libraries(label_claim_test PRIVATE Eigen3::Eigen)
+add_test(NAME label_claim_test COMMAND label_claim_test)
+
+# A person's open answers about a class: denied places, claimed places, the object each one is about. Run: ./class_reports_test
+add_executable(class_reports_test class_reports_test.cpp ../src/countable_belief.cpp)
+target_include_directories(class_reports_test PRIVATE ../src ../../common ../../common/media_transport)
+target_compile_options(class_reports_test PRIVATE -O2)
+target_link_libraries(class_reports_test PRIVATE Eigen3::Eigen)
+add_test(NAME class_reports_test COMMAND class_reports_test)
+
 # The bed's compound SDF: box ∪ headboard panel (2026-11-14). Run: ./headboard_sdf_test
 add_executable(headboard_sdf_test headboard_sdf_test.cpp ../src/countable_belief.cpp)
 target_include_directories(headboard_sdf_test PRIVATE ../src ../../common ../../common/media_transport)
@@ -1083,6 +1097,19 @@ add_executable(answers_test answers_test.cpp)
 target_compile_options(answers_test PRIVATE -O2)
 add_test(NAME answers_test COMMAND answers_test)
 
+# The camera's information never goes negative on a dense cloud (double sums). Run: ./dense_cloud_test DIR
+add_executable(dense_cloud_test dense_cloud_test.cpp ../src/countable_belief.cpp)
+target_include_directories(dense_cloud_test PRIVATE ../src ../../common ../../common/media_transport)
+target_compile_options(dense_cloud_test PRIVATE -O2)
+target_link_libraries(dense_cloud_test PRIVATE Eigen3::Eigen)
+add_test(NAME dense_cloud_test COMMAND dense_cloud_test ${CMAKE_CURRENT_LIST_DIR}/../../common/concept_manifest)
+
+# Owner rule 12-28: the shape given out changes only while the robot stands still. Run: ./given_shape_test
+add_executable(given_shape_test given_shape_test.cpp)
+target_include_directories(given_shape_test PRIVATE ../src ../../common)
+target_link_libraries(given_shape_test PRIVATE Eigen3::Eigen)
+add_test(NAME given_shape_test COMMAND given_shape_test)
+
 # Ask when unsure, step 2: the belief holds an answered DOF. Run: ./answered_belief_test
 add_executable(answered_belief_test answered_belief_test.cpp ../src/countable_belief.cpp)
 target_include_directories(answered_belief_test PRIVATE ../src ../../common ../../common/media_transport)
@@ -1096,3 +1123,81 @@ target_include_directories(answers_wiring_test PRIVATE ../src ../../common ../..
 target_compile_options(answers_wiring_test PRIVATE -O2)
 target_link_libraries(answers_wiring_test PRIVATE Eigen3::Eigen)
 add_test(NAME answers_wiring_test COMMAND answers_wiring_test)
+# class_gen: a STAGED class manifest (tools/class_gen/assemble_manifest.py) is read by the agent's own manifest calls, under es_ES.
+# Run: LANG=es_ES.UTF-8 ./staged_manifest_test <path-to-<class>.concept.toml>. The ctest case assembles the toilet roundtrip first.
+add_executable(staged_manifest_test staged_manifest_test.cpp ../src/countable_config.cpp $ENV{ROBOCOMP}/classes/ConfigLoader/ConfigLoader.cpp)
+target_include_directories(staged_manifest_test PRIVATE manifest_stub ../src ../../common ../../common/concept_manifest
+                           ../../common/config_report ../../common/media_transport $ENV{ROBOCOMP}/classes)
+target_compile_definitions(staged_manifest_test PRIVATE REPO_DIR="${CMAKE_CURRENT_LIST_DIR}/../..")
+target_compile_options(staged_manifest_test PRIVATE -O2)
+target_link_libraries(staged_manifest_test PRIVATE Eigen3::Eigen)
+set(STAGED_ASSEMBLE "python3 -I ${CMAKE_CURRENT_LIST_DIR}/../../tools/class_gen/assemble_manifest.py ${CMAKE_CURRENT_LIST_DIR}/../../tools/class_gen/tests/fixtures/gemma_toilet_ok.json ${CMAKE_CURRENT_LIST_DIR}/../../tools/class_gen/tests/fixtures/toilet_roundtrip.tsv --out ${CMAKE_CURRENT_BINARY_DIR}/staged_toilet --agent-id 99")
+add_test(NAME staged_manifest_toilet
+         COMMAND sh -c "${STAGED_ASSEMBLE} && ./staged_manifest_test ${CMAKE_CURRENT_BINARY_DIR}/staged_toilet/toilet.concept.toml")
+# K2c: a c2v (no front) class goes through the same loaders: [shape] symmetry = "c2v" makes load_shape_symmetry check the parts'
+# invariance, and load_countable_config runs symmetric_config_violation on the staged config. Hand-written centred round fixture.
+add_test(NAME staged_manifest_planter_c2v
+         COMMAND sh -c "python3 -I ${CMAKE_CURRENT_LIST_DIR}/../../tools/class_gen/assemble_manifest.py ${CMAKE_CURRENT_LIST_DIR}/../../tools/class_gen/tests/fixtures/planter_c2v_ok.json ${CMAKE_CURRENT_LIST_DIR}/../../tools/class_gen/tests/fixtures/planter_c2v.tsv --out ${CMAKE_CURRENT_BINARY_DIR}/staged_planter --agent-id 99 && ./staged_manifest_test ${CMAKE_CURRENT_BINARY_DIR}/staged_planter/planter.concept.toml")
+set_tests_properties(staged_manifest_planter_c2v PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+# NEGATIVE control: the same manifest with comma decimals (what a locale-bound writer would emit) must be REJECTED, with the
+# test's own "FAILED" message (exit 1), not by some other crash. The inverted check is explicit.
+add_test(NAME staged_manifest_toilet_comma_decimals_rejected
+         COMMAND sh -c "${STAGED_ASSEMBLE} && ${CMAKE_CURRENT_LIST_DIR}/staged_comma_control.sh ./staged_manifest_test ${CMAKE_CURRENT_BINARY_DIR}/staged_toilet/toilet.concept.toml ${CMAKE_CURRENT_BINARY_DIR}/staged_toilet_comma")
+set_tests_properties(staged_manifest_toilet staged_manifest_toilet_comma_decimals_rejected PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+
+# Class-card generation, Task 4: the synthetic-fit gate. One synthetic instance of a class (every graded size = prior mean + 1.5 sd) is born by
+# the agent's own tracker cycle and fitted by the engine; pass = one birth, converged, every size closer
+# to the truth than the prior was (owner 12-28). Calibration (ANEES) is the engine's: printed, not a gate.
+# Run: LANG=es_ES.UTF-8 ./staged_class_fit_test <path-to-<class>.concept.toml>
+add_executable(staged_class_fit_test staged_class_fit_test.cpp ../src/countable_belief.cpp ../src/countable_config.cpp
+               $ENV{ROBOCOMP}/classes/ConfigLoader/ConfigLoader.cpp)
+target_include_directories(staged_class_fit_test PRIVATE manifest_stub ../src ../../common ../../common/concept_manifest
+                           ../../common/config_report ../../common/media_transport $ENV{ROBOCOMP}/classes)
+target_compile_definitions(staged_class_fit_test PRIVATE REPO_DIR="${CMAKE_CURRENT_LIST_DIR}/../..")
+target_compile_options(staged_class_fit_test PRIVATE -O2)
+target_link_libraries(staged_class_fit_test PRIVATE Eigen3::Eigen)
+set(HANDMADE_TOILET ${CMAKE_CURRENT_LIST_DIR}/../../common/concept_manifest/toilet.concept.toml)
+set(STAGED_TOILET ${CMAKE_CURRENT_BINARY_DIR}/staged_toilet/toilet.concept.toml)
+# The gate registration is the half-arc (the robot's own side of the object).
+add_test(NAME staged_fit_handmade_toilet_halfarc COMMAND staged_class_fit_test ${HANDMADE_TOILET} --half-arc)
+add_test(NAME staged_fit_toilet_halfarc COMMAND sh -c "${STAGED_ASSEMBLE} && ./staged_class_fit_test ${STAGED_TOILET} --half-arc")
+# A class that hangs on a wall (mirror, 12-28; synthetic numbers): the card loads, and the gate accepts it.
+set(STAGED_MIRROR "python3 -I ${CMAKE_CURRENT_LIST_DIR}/../../tools/class_gen/assemble_manifest.py ${CMAKE_CURRENT_LIST_DIR}/../../tools/class_gen/tests/fixtures/mirror_hangs_ok.json ${CMAKE_CURRENT_LIST_DIR}/../../tools/class_gen/tests/fixtures/no_sources.tsv --class-prior ${CMAKE_CURRENT_LIST_DIR}/../../tools/class_gen/tests/fixtures/mirror_hangs_class_prior.json --agent-id 99")
+add_test(NAME staged_manifest_mirror COMMAND sh -c "${STAGED_MIRROR} --out ${CMAKE_CURRENT_BINARY_DIR}/staged_mirror && ./staged_manifest_test ${CMAKE_CURRENT_BINARY_DIR}/staged_mirror/mirror.concept.toml")
+add_test(NAME staged_fit_mirror_halfarc COMMAND sh -c "${STAGED_MIRROR} --out ${CMAKE_CURRENT_BINARY_DIR}/staged_mirror_fit && ${CMAKE_CURRENT_LIST_DIR}/staged_looks_used.sh ./staged_class_fit_test ${CMAKE_CURRENT_BINARY_DIR}/staged_mirror_fit/mirror.concept.toml staged_mirror_fit.log --half-arc")
+# Classes that rest on other objects (12-29; synthetic numbers): the card only. Their fit gate waits for an engine that
+# decides the support (docs/superpowers/results/2026-12-29-one-summary-for-all-supports.md); create_concept refuses such a class until then.
+foreach(C crate mug)
+  set(STAGED_${C} "python3 -I ${CMAKE_CURRENT_LIST_DIR}/../../tools/class_gen/assemble_manifest.py ${CMAKE_CURRENT_LIST_DIR}/../../tools/class_gen/tests/fixtures/${C}_rests_ok.json ${CMAKE_CURRENT_LIST_DIR}/../../tools/class_gen/tests/fixtures/no_sources.tsv --class-prior ${CMAKE_CURRENT_LIST_DIR}/../../tools/class_gen/tests/fixtures/${C}_rests_class_prior.json --agent-id 99")
+  add_test(NAME staged_manifest_${C} COMMAND sh -c "${STAGED_${C}} --out ${CMAKE_CURRENT_BINARY_DIR}/staged_${C} && ./staged_manifest_test ${CMAKE_CURRENT_BINARY_DIR}/staged_${C}/${C}.concept.toml")
+  set_tests_properties(staged_manifest_${C} PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+endforeach()
+# The full lap passes the same gate. The engine is over-confident there on H (ANEES ~2.8 when it was a gate, 12-08): an ENGINE finding, in the printed report.
+add_test(NAME staged_fit_handmade_toilet_fullorbit COMMAND staged_class_fit_test ${HANDMADE_TOILET})
+add_test(NAME staged_fit_toilet_fullorbit COMMAND sh -c "${STAGED_ASSEMBLE} && ./staged_class_fit_test ${STAGED_TOILET}")
+# KNOWN LIMIT (owner 12-29): the gate does NOT see a card that claims its sizes ten times too exactly, because it draws the truth from the card's
+# own spreads. Such a card is left to the card review and to the developer's validation. Passes only while the gate accepts it for that reason.
+add_test(NAME staged_fit_overclaimed_card_known_limit COMMAND ${CMAKE_CURRENT_LIST_DIR}/staged_overclaimed_control.sh ./staged_class_fit_test
+         ${HANDMADE_TOILET} ${CMAKE_CURRENT_LIST_DIR}/../../toilet_concept/etc/config.toml ${CMAKE_CURRENT_BINARY_DIR}/staged_toilet_overclaimed)
+# A truth 4 sd off the card is NOT refused any more (12-28: the pipeline draws the truth from the card, so it never meets that fault; the developer
+# judges the real sizes). The printed calibration must still show it.
+add_test(NAME staged_fit_4sd_shows_in_the_report COMMAND staged_class_fit_test ${HANDMADE_TOILET} --half-arc --offset-sd 4)
+set_tests_properties(staged_fit_overclaimed_card_known_limit PROPERTIES PASS_REGULAR_EXPRESSION "still accepted as recorded")
+set_tests_properties(staged_fit_4sd_shows_in_the_report PROPERTIES PASS_REGULAR_EXPRESSION "overall ANEES OUTSIDE the band")
+set_tests_properties(staged_fit_handmade_toilet_halfarc staged_fit_toilet_halfarc staged_fit_handmade_toilet_fullorbit staged_fit_toilet_fullorbit
+                     staged_fit_overclaimed_card_known_limit staged_fit_4sd_shows_in_the_report
+                     staged_manifest_mirror staged_fit_mirror_halfarc PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+
+# 12-28: the own height of a hanging object (mirror) is learned per object. Run: ./own_height_test
+add_executable(own_height_test own_height_test.cpp)
+target_include_directories(own_height_test PRIVATE ../src)
+target_link_libraries(own_height_test PRIVATE Eigen3::Eigen)
+add_test(NAME own_height_test COMMAND own_height_test)
+
+# 12-29: the room's say in a birth; a class that hangs flush on a wall belongs at the wall. Run: LANG=es_ES.UTF-8 ./wall_birth_support_test
+add_executable(wall_birth_support_test wall_birth_support_test.cpp)
+target_include_directories(wall_birth_support_test PRIVATE ../src ../../common ../../common/media_transport)
+target_compile_options(wall_birth_support_test PRIVATE -O2)
+target_link_libraries(wall_birth_support_test PRIVATE Eigen3::Eigen)
+add_test(NAME wall_birth_support_test COMMAND wall_birth_support_test)
+set_tests_properties(wall_birth_support_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")

@@ -1,0 +1,6 @@
+# Owner-set priors for the potted plant (tools/class_gen/assemble_manifest.py owner overrides). An entry REPLACES the source-derived
+# predictive of that quantity; the TSV rows stay as evidence and are reported next to it. Sizes are in metres.
+[H]
+mean_m = 1.0
+sd_m = 0.3
+source = "owner ruling 2026-12-08"

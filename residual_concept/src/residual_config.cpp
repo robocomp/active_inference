@@ -96,6 +96,8 @@ ResidualConfig load_residual_config(const ConfigLoader& cfg)
             "drop returns within this of the robot centre (self-returns)");
     out.cluster.wall_margin_m    = getf("Clusterer.WallMarginM", 0.30f,
             "drop returns within this of the room delimiting polygon boundary");
+    out.wall_shadow = getb("Clusterer.WallShadow", false,
+            "also judge walls by probability (wall_explanation.h) and write where that disagrees with WallMarginM to etc/wall_shadow.csv; publishes nothing");
     out.cluster.bpearl_floor_z0  = getf("Clusterer.BpearlFloorZ0", 0.12f,
             "floor band for bpearl (device-specific; > floor_z0)");
     out.cluster.explain_margin_m = getf("Clusterer.ExplainMarginM", 0.04f,

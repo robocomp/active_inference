@@ -34,6 +34,7 @@ struct CountableConfig
     // ── Identity (the object class is a RUN-TIME string, not compiled in) ────────────────────────────
     std::string concept_class;                    // Concept.Class — REQUIRED, e.g. "bed"; the YOLO label, the node-name
                                                   // prefix, object_subtype and the manifest file all derive from it
+    std::string mask_label;                       // Concept.Label — the detector's word for the class ("bathroom vanity"); default = concept_class
     std::string agent_name;                       // Agent.name, e.g. "bed_concept" — log/registry/dashboard label
 
     // ── Agent convergence & cadence ───────────────────────────────────────────────────────────────
@@ -97,6 +98,9 @@ struct CountableConfig
     // The body's vertical extent below its top when the class HANGS (manifest [model.geometry] support = "hangs", extent_m);
     // <= 0 = floor-anchored (z ∈ [0, H]). A class fact from the manifest, no config key (CountableBeliefParams::span()).
     float vertical_extent_m       = -1.0f;
+    // The spread of that extent over the class ([model.geometry] extent_std_m). Stated ⇒ each object's own height is learned from there
+    // (countable_own_height.h, owner 12-28); 0 = not stated: the extent is the class's constant (the hood).
+    float vertical_extent_std_m   = 0.0f;
     // OF1: the class RESTS ON a surface (manifest [model.geometry] support = "rests_on"): its [model.rests_on] block — the support
     // classes and P(rests on k) for the floor / an unmodelled surface / each `on` class, the unmodelled surface's top, the object's
     // own height, the room-area prior (manifest_toml.h, rc::manifest::SupportBlock). nullopt for every floor-anchored or hanging
@@ -105,7 +109,8 @@ struct CountableConfig
     // The span an instance is SEEDED with at birth (and a hypothetical prior-sized box, e.g. a ghost, is evaluated with): the
     // class's extent, and for a rests_on class rests = true with the base on the floor (0, variance 0) until the support
     // mixture's readout moves it (OF1 Task 8). Every live z-band reads the instance's span (CountableBeliefParams::span()).
-    rc::countable::VerticalSpan birth_span() const { return {vertical_extent_m, support_block.has_value(), 0.0f, 0.0f}; }
+    rc::countable::VerticalSpan birth_span() const 
+    { return {vertical_extent_m, support_block.has_value(), 0.0f, 0.0f, vertical_extent_std_m * vertical_extent_std_m}; }
     // OF1: σ (m) of the contact between a rests_on object's bottom face and its support's top (the bottom face's points carry
     // base_var + σ², Task 7). Model.SupportContactSigmaM; REQUIRED (> 0) when support_block is set, unread (−1) otherwise.
     float support_contact_sigma_m = -1.0f;

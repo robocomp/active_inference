@@ -58,6 +58,7 @@
 #include "../../common/phantom_log/observer_pose.h"   // rc::history::note_observer (SHARED)
 #include "../../common/agent_exit/terminal_exit.h"   // rc::agent::terminal_exit (SHARED)
 #include "cabinet_kitchen.h"     // rc::KitchenManager (Stage 2 kitchen-of-runs model)
+#include "cabinet_denied_places.h"   // rc::denied_places
 #include "cabinet_existence.h"   // rc::CabinetExistence (evidence-based removal)
 #include "../../common/birth_surprise/birth_surprise_probe.h"   // rc::BirthSurpriseProbe (SHARED, read-only: residual grid → birth surprise)
 #include "epistemic_planner.h"
@@ -87,6 +88,10 @@ public:
     // per compute() cycle — one graph walk feeding both the birth filter and the existence
     // occupancy discount, so the two can never disagree about who is where.
     std::vector<rc::exclusion::Claim> foreign_claims_;
+    std::vector<rc::SceneObjectBox> denied_places_;   // places a person took from this agent (cabinet_denied_places.h), in the room it works in
+    std::int64_t denied_places_polled_ms_ = 0;
+    std::uint64_t denied_places_room_ = 0;
+    void poll_denied_places();
     SpecificWorker(const ConfigLoader& configLoader, TuplePrx tprx, bool startup_check);
     ~SpecificWorker();
     bool is_shutting_down() const noexcept { return shutting_down_.load(); }

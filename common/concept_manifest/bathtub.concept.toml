@@ -1,0 +1,127 @@
+# bathtub.concept.toml — STAGED by tools/class_gen/assemble_manifest.py from a skeleton drafted by claude-opus-5-5 and sourced numbers.
+# Every number carries its why/source. 'FLAG:' marks a family hyperprior or an uncited convention.
+# OWNER-SET (not derived): H
+# Skeleton drafted by: claude-opus-5-5. Its rationale: one solid box, the drafted parts have no sourced sizes; A freestanding bathtub is plumbed in, so it stands on the floor as built-in furniture without being wall-flush, and its tapered body is modelled as a narrower basin under a full-size flat rim. It is elongated with a faucet end but no opening front, so yaw folds mod 180 degrees with symmetry none.
+
+[concept]
+name = "bathtub"
+graph_type = "object"
+subtype = "bathtub"
+agent_id = 41
+
+[model]
+shape = "solid_box"
+support = "floor_anchored"
+state = ["cx", "cy", "H", "w", "h", "yaw"]
+symmetry = "none"
+opens = "none"
+
+[model.geometry]
+support = "floor_anchored"
+z_top_m = 0.55
+extent_m = 0.55
+from = "nominal"
+why = "OWNER-SET, not derived: H mean 0.55 sd 0.1 (external source given by the owner 2026-12-28: 55 +- 10 cm, read as mean and one standard deviation); bounds from the matched-moment log-normal"
+
+[prior.footprint]
+kind = "gaussian"
+dims = ["w", "h"]
+mean_m = 1.65
+std_m = 0.12
+depth_mean_m = 0.76
+depth_std_m = 0.06
+from = "nominal"
+why = "width: w = skeleton quantity width: FLAG: class prior from model knowledge (not a measurement) width: no rows in the sources table; the model's mean 1.65 and sd 0.12, 0.999 bounds [1.3148068800183117, 2.0597517443119986] from the matched-moment log-normal (the model's stated range 1.4..1.9 is not used as a bound); claude-opus-5-5 asked for the class's typical size by its label alone; note: Rectangular built-in alcove/drop-in tubs (most common, ~1.5-1.7 m) plus freestanding oval/slipper and clawfoot tubs whose bounding box fits one rectangle; excludes corner, whirlpool corner and tub-shower combos with surrounds. || depth = skeleton quantity depth: FLAG: class prior from model knowledge (not a measurement) depth: no rows in the sources table; the model's mean 0.76 and sd 0.06, 0.999 bounds [0.5938489032094774, 0.9666133853073345] from the matched-moment log-normal (the model's stated range 0.68..0.9 is not used as a bound); claude-opus-5-5 asked for the class's typical size by its label alone; note: Rectangular built-in alcove/drop-in tubs (most common, ~1.5-1.7 m) plus freestanding oval/slipper and clawfoot tubs whose bounding box fits one rectangle; excludes corner, whirlpool corner and tub-shower combos with surrounds."
+
+[prior.height]
+kind = "gaussian"
+dims = ["H"]
+mean_m = 0.55
+std_m = 0.1
+band_top_m = 0.9447827143700228   # compute band at the CHOSEN 0.999 coverage level
+from = "nominal"
+why = "OWNER-SET, not derived: H mean 0.55 sd 0.1 (external source given by the owner 2026-12-28: 55 +- 10 cm, read as mean and one standard deviation); bounds from the matched-moment log-normal"
+
+[prior.depth_observability]
+kind = "conditional_precision"
+dim = "h"
+precision = 20000.0
+observed_band_m = 0.10
+from = "nominal"
+why = "sensor-geometry constant, the same on every box card (toilet, bed, nightstand, refrigerator): a view whose cloud spreads less than observed_band_m in depth is ONE flat face, so depth is held at the class prior until a view spans it; the band is the cloud flatness, not the object size"
+
+[prior.top]
+kind = "two_sided_anchor"
+dim = "H"
+precision = 10000.0
+margin_m = 0.02
+target = "observed_robust_top"
+from = "nominal"
+why = "box-model constant copied from toilet"
+
+[prior.attachment]
+kind = "none"
+from = "nominal"
+why = "skeleton: the class stands free of walls"
+
+[prior.alignment]
+kind = "room_axis"
+fold = 2
+std_deg = 3.0
+from = "nominal"
+why = "room_axis is emitted for every class: furniture stands square to the walls. The fold is the skeleton own (4 = the yaw is only fixed mod 90 degrees, so it never decides front/back; 2 = mod 180); a c2v skeleton must say 4 (validate)"
+source = "uncited convention (WD3 flag): 3 deg copied from the toilet manifest; not measured, no source read."
+
+[prior.permanence]
+from = "nominal"
+move_rate_per_day = 0.00014
+move_scale_m = 0.1
+move_scale_rad = 0.1
+source = "FLAG: family hyperprior built_in.permanence: uncited convention: a plumbed-in or built-in object is moved only in a renovation, about once in 20 years, and then only by about 0.1 m. Not measured, not from a source."
+
+[prior.identity]
+kind = "shape_log_evidence_ratio"
+aspect_scale = 0.15
+size_scale = 0.12
+alt_size_scale = 0.50
+height_min_m = 0.3099336975012833
+height_soft_m = 0.1
+from = "nominal"
+why = "aspect/size scales: box-model constants copied from toilet. height_min_m = the class height prior lower bound exp(mean_log - t_(nu,0.999)*scale_log), the log-space predictive bound, positive by construction (hyperprior: uniform lower bound), at the CHOSEN 0.999 coverage; height_soft_m = the height predictive sd (not copied)"
+
+[prior.class]
+kind = "label_reliability"
+p_label_true = 0.8
+from = "nominal"
+why = "FLAG: family hyperprior floor_furniture.class: uncited convention: the countable classes' default label reliability (owner 2026-11-14)"
+
+[prior.explaining_away]
+kind = "known_surface_mixture"
+source = "room.walls"
+weight = 0.25
+sigma_m = 0.05
+one_sided = true
+from = "nominal"
+why = "box-model constant copied from toilet"
+
+[sensing]
+primary = "zed.masks:bathtub"
+secondary = ["lidar3d.helios", "zed.rgb"]
+peripheral = "ricoh.bearing"
+
+[shape]
+from = "nominal"
+solid = "parts"
+why = "the parts are the skeleton's, with fractions computed from the sourced means"
+layer_spread_m = [0.04, 0.04, 0.0, 0.05, 0.08, 0.0]
+layer_spread_source = "FLAG: model knowledge of the class (not measured): claude-opus-5-5 asked by the class label alone; layers: Rim/deck lip outermost versus apron or tapered shell below; on freestanding tubs the rolled rim overhangs the narrower base/feet, and the apron front face is set slightly back from the rim edge."
+
+[[shape.part]]
+name = "body"
+x_f = 0.0
+y_f = 0.0
+w_f = 1.0
+h_f = 1.0
+z0_f = 0.0
+z1_f = 1.0
+why = "x_f = {centre} = 0.0; y_f = {centre} = 0.0; w_f = {width}/{width} = 1.0; h_f = {depth}/{depth} = 1.0; z0_f = {zero} = 0.0; z1_f = {full} = 1.0"

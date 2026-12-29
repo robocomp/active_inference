@@ -1,0 +1,53 @@
+{
+  "$comment": "Structure of a class-card skeleton. Hand-validated by draft_structure.validate (no jsonschema package); this file is also sent to ollama as the `format` constraint.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["class", "family", "mobility", "model", "attachment", "alignment_fold", "clearance_face", "parts", "measurements", "rationale"],
+  "properties": {
+    "class": {"type": "string"},
+    "family": {"enum": ["floor_furniture", "on_furniture", "floor_plant", "wall_mounted"]},
+    "mobility": {"enum": ["movable", "built_in"]},
+    "model": {
+      "type": "object", "additionalProperties": false,
+      "required": ["shape", "support", "symmetry", "opens"],
+      "properties": {
+        "shape": {"enum": ["solid_box", "hollow_plate"]},
+        "support": {"enum": ["floor_anchored", "leg_supported", "hangs", "rests_on", "counter_top", "resolved"]},
+        "symmetry": {"enum": ["none", "c2v"]},
+        "opens": {"enum": ["front", "none"]}
+      }
+    },
+    "attachment": {
+      "type": "object", "additionalProperties": false,
+      "required": ["kind", "face"],
+      "properties": {"kind": {"enum": ["wall_flush", "none"]}, "face": {"enum": ["back", "none"]}}
+    },
+    "alignment_fold": {"enum": [2, 4]},
+    "clearance_face": {"enum": ["front", "none"]},
+    "parts": {
+      "type": "array", "minItems": 1,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["name", "x_f", "y_f", "w_f", "h_f", "z0_f", "z1_f"],
+        "properties": {
+          "name": {"type": "string"},
+          "x_f": {"type": "string"}, "y_f": {"type": "string"}, "w_f": {"type": "string"},
+          "h_f": {"type": "string"}, "z0_f": {"type": "string"}, "z1_f": {"type": "string"}
+        }
+      }
+    },
+    "measurements": {
+      "type": "array", "minItems": 1,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["quantity", "meaning", "used_by"],
+        "properties": {
+          "quantity": {"type": "string"},
+          "meaning": {"type": "string"},
+          "used_by": {"type": "array", "items": {"type": "string"}}
+        }
+      }
+    },
+    "rationale": {"type": "string"}
+  }
+}

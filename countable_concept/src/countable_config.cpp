@@ -68,6 +68,14 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
                            "(e.g. Class = \"bed\") and has no default. Refusing to start.\n", out.agent_name));
     }
 
+    out.mask_label = reader.s("Concept.Label", out.concept_class,
+            "the detector's label of this class's masks, with its spaces (\"tv stand\"); default: Concept.Class");
+    std::string label_class = out.mask_label;
+    std::ranges::replace(label_class, ' ', '_');
+    if (label_class != out.concept_class and std::filesystem::exists(countable_manifest_path(label_class)))
+        throw CountableConfigError(std::format("{}: ★ Concept.Label = \"{}\" is the class of another agent ({}): two agents would claim the same "
+                                               "masks — refusing to start\n", out.agent_name, out.mask_label, countable_manifest_path(label_class)));
+
     // The one place this path is written. It is relative to the agent's CWD (<agent>/), not to src/.
     const std::string manifest_path = countable_manifest_path(out.concept_class);
     // ★★AN INHERITED WORLD FACT IS FATAL. The manifest has carried `from = measured|fitted|nominal|inherited`
@@ -835,6 +843,10 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
                                                        "height prior {}) — refusing to start\n", out.agent_name, manifest_path,
                                                        g.extent_m, out.ai2_prior_height_m));
             out.vertical_extent_m = g.extent_m;
+            if (not (std::isfinite(g.extent_std_m) and g.extent_std_m >= 0.0f))
+                throw CountableConfigError(std::format("{}: ★ {} declares extent_std_m = {} — a spread is finite and not negative — refusing to start\n",
+                                                       out.agent_name, manifest_path, g.extent_std_m));
+            out.vertical_extent_std_m = g.extent_std_m;
         }
         else if (support != rc::manifest::Support::floor_anchored)
             throw CountableConfigError(std::format("{}: ★ {} declares support = {} — countable_concept models floor_anchored, "

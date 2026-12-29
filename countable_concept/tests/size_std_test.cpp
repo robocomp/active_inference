@@ -9,6 +9,7 @@
 #include <limits>
 #include <tuple>
 #include "countable_belief.h"
+#include "countable_pose_cov.h"
 #include "countable_size_std.h"
 #include "../../common/support_parent/support_top.h"
 
@@ -56,6 +57,16 @@ int main()
         const auto again = rc::size_std_to_publish(true, ever, S, VerticalSpan{});
         CHECK(again.has_value());
         CHECK(again and std::abs((*again)[0] - 0.5f * (*first)[0]) < 1e-6f and std::abs((*again)[2] - 0.5f * (*first)[2]) < 1e-6f);
+    }
+    {   // 12-28 a hanging body that learns its own height e: size_std_m's height is e's, and the underside H - e carries both variances
+        const auto b = make(0.8f, false);
+        const auto& S = b.covariance();
+        VerticalSpan s{0.8f}; s.extent_var = 0.0025f;
+        CHECK(rc::published_size_std(S, s)[2] == std::sqrt(0.0025f));
+        CHECK(rc::rt_var_z(S, s) == S(2, 2) + 0.0025f);
+        CHECK(rc::rt_var_z(S, VerticalSpan{0.8f}) == S(2, 2));
+        const auto v = rc::published_pose_cov(S, 0.0f, Eigen::Vector2f::Zero(), s), c = rc::published_pose_cov(S, 0.0f, Eigen::Vector2f::Zero(), VerticalSpan{0.8f});
+        CHECK(std::abs(v.xyz(2, 2) - (S(2, 2) + 0.0025f)) < 1e-7f and std::abs(c.xyz(2, 2) - S(2, 2)) < 1e-7f and v.xyz(0, 0) == c.xyz(0, 0));
     }
     // OF1 (2): the RT z variance is the BASE's — 0 floor-anchored, S(2,2) hanging; the support top variance is then exactly H's
     {

@@ -72,6 +72,7 @@
 #include <QProcess>
 #include <QString>
 #include <QTimer>
+#include <limits>
 
 #include <dsr/api/dsr_api.h>
 #include <dsr/api/dsr_inner_eigen_api.h>
@@ -88,6 +89,9 @@
 #include "chat_window.h"
 #include "command_gate.h"
 #include "fleet_control.h"
+#include "concept_loop.h"     // the concept-creation loop (state machine) + residual_watch.h
+#include "residual_facts.h"  // ResidualReader: the clusters of the residual grid node
+#include "../../common/mask_ingestor/mask_ingestor.h"   // retina's labels on the clusters
 #include "../../common/episodic/em_answers.h"
 #include "intention_node.h"
 #include "human_claim.h"
@@ -96,7 +100,7 @@
 #include "mission_plan.h"
 #include "mission_watch.h"
 #include "system_reader.h"
-#include "ollama_client.h"
+#include "llm_factory.h"
 #include "topology.h"
 #include "whereabouts.h"
 #include "world_digest.h"
@@ -104,15 +108,39 @@
 namespace rc::chat
 {
 
+/// [ConceptLoop] (etc/config.toml): the concept-creation loop's wiring. Off by default.
+struct ConceptConfig
+{
+    bool enabled = false;
+    int confirm_timeout_s = 180;                    ///< how long the graph has to show the new object + the dissolved residual
+    std::string runs_dir = "etc/concept_runs";      ///< one folder per run: residual.json, crop.jpg, frame.jpg, vlm.json, create.log, ...
+    std::string python = "python3";                 ///< runs tools/class_gen/create_concept.py and install_concept.py
+    std::string repo = "..";                        ///< the active_inference checkout: tools/class_gen/ lives here
+    std::string retina_config = "../retina/etc/config.toml";   ///< its [Yolo] accepted_labels is the VLM's vocabulary
+    /// A driver that has not ended after this long is terminated and the stage reports failed. 3600 s: create = Gemma draft
+    /// + web search + up to kMaxReviewRounds (3) Claude reviews with reruns + the 20-seed fit gate; install only links
+    /// the agent folder and writes files. The create driver takes minutes to tens of minutes, so this only has to be above the slowest honest run.
+    int driver_timeout_s = 3600;
+    /// Seconds a yes still counts after the question; 0 = the question stays open until the person's next message.
+    int confirm_window_s = 0;
+};
+
 struct SessionConfig
 {
     OllamaConfig llm;
+    QString llm_backend = "ollama";   ///< [LLM] backend: "ollama" | "anthropic"
+    ClaudeConfig claude;              ///< used when llm_backend == "anthropic"
+    ConceptConfig concept_cfg;
     int max_history = 16;
     int history_trim_to = 0;                 ///< a full history is cut down to this many messages at once (<= 0 ⇒ max_history/2)
     double history_token_budget_frac = 0.75; ///< request estimate above this share of num_ctx ⇒ drop a block from the front
     int digest_period_ms = 500;
     int status_period_ms = 250;
     std::string log_dir = "logs";
+    /// TEST ONLY: a file whose newly appended lines are delivered as if typed in the chat ("" = off), and a file that
+    /// receives the transcript as plain lines ("you: ...", "robot: ...", "system: ...") so a test can read the answers.
+    std::string test_inbox;
+    std::string test_transcript;
     std::string system_prompt_path = "etc/system_prompt.md";   ///< robot description; empty/missing ⇒ built-in
     std::string skills_dir = "etc/skills";   ///< *.md skills the model reads on demand (use_skill); missing ⇒ none
     GateLimits limits;                 ///< move_relative ranges
@@ -128,7 +156,8 @@ struct SessionConfig
     int look_max_side = 1280;          ///< look(): front frame shrunk to this longest side (px); see image_prep.h
     int look_max_side_360 = 1280;      ///< look(): the same for the 2:1 panorama
     int look_jpeg_quality = 80;
-    std::string canvas_dir = "canvas";   ///< bootstrap.py, rcanvas.py, stock/, library/ (canvas_runner.h)
+    std::string canvas_dir = "canvas";   ///< bootstrap.py, rcanvas.py, stock/ (canvas_runner.h)
+    std::string canvas_library_dir = "~/.local/share/robocomp/canvas_library";   ///< saved scripts, SHARED by every checkout
     int canvas_timeout_ms = 10000;       ///< a canvas script is killed after this long
     int canvas_live_period_ms = 100;     ///< live drawings redraw at most this often (a redraw in flight skips a tick)
     std::string canvas_memory_max = "1G";
@@ -210,7 +239,13 @@ private:
     QStringList canvas_library() const;   ///< stock + saved script names
     void write_canvas_inputs(const CanvasJob& job);
     void tick_canvas();                   ///< live re-run
-    void save_canvas_script(const QString& name);
+    QString save_canvas_script(const QString& name);   ///< the outcome line (also shown in the chat)
+    [[nodiscard]] QString canvas_library_dir() const;   ///< canvas_library_dir with ~ expanded, absolute
+    /// Write the current canvas script to the library as `name`. replace=false: an identical script already there is just
+    /// marked used, a different one gets name_2, _3, ... Returns the name written ("" if the file could not be written).
+    QString write_library_script(const QString& name, bool replace);
+    void auto_save_canvas_script();   ///< after a model-written drawing ran: keep it under its title
+    [[nodiscard]] bool is_reserved_canvas_name(const QString& name) const;
     /// plan_mission(request): queue the planner request (run_planner, after this turn's on_done); "" = queued, else
     /// the tool result at once (a refusal).
     QString queue_planner(const QJsonObject& args);
@@ -282,7 +317,7 @@ private:
     void poll_vlm();   ///< GET <url>/api/ps asynchronously (none stacked); its result lands in gpu_label_
     /// agent_control: start / stop / restart a fleet agent (fleet_control.h); the outcome is told later by tick_fleet.
     QString do_agent_control(const QJsonObject& args);
-    struct FleetEnd { bool ok = false; std::string note; };   ///< how a start / stop / restart ended, for the model
+    struct FleetEnd { bool ok = false; std::string note; std::string agent; };   ///< how a start / stop / restart ended, for the model
     /// One look at the start / stop / restart in progress; when it has ended, whether it worked and the robot-event
     /// note telling the model (fleet::control_done_note). The timer's ticks queue the note as a wake;
     /// do_agent_control's first tick returns it as the tool result instead.
@@ -314,7 +349,7 @@ private:
     std::uint64_t fix_turn_ = 0;               ///< user_turn_ at that delivery (fix_still_open)
     HeldMessages held_;                        ///< the person typed while the model was busy: answered next
     bool wake_turn_ = false;                   ///< the model's current turn answers a robot event, not the person
-    OllamaClient llm_;
+    std::unique_ptr<LlmClient> llm_;
     std::unique_ptr<ChatWindow> window_;
     ChatLog log_;
     CameraGrabber cameras_;
@@ -388,6 +423,95 @@ private:
     fleet::Confirmations fleet_confirmations_;
     std::optional<fleet::Op> fleet_op_;   ///< the start / stop / restart in progress
     QTimer fleet_timer_;
+
+    // ── the concept-creation loop (concept_loop.h; wiring in chat_session_concept.cpp) ──────────────────────────────
+    void tick_concept();                                       ///< every digest tick: residuals -> watch -> candidate; graph poll
+    bool concept_consume_message(const QString& text);         ///< a NEW message while the question is open (true = consumed)
+    void concept_handle(const ConceptLoop::Action& act);       ///< carry out the next action
+    enum class ConceptDriver { create, install, conclude };
+    /// The ZED frame with the cluster's unexplained cells (red), its box (green) and the crop (yellow) on the canvas; save =
+    /// also overlay.jpg in the run folder. Shown when the question is asked and again on the look.
+    void concept_show_overlay(const cv::Mat& frame, bool save);
+    /// The candidate the camera sees most of from here (seen pixels of the depth check); nullopt = nothing visible to ask about.
+    std::optional<ResidualObs> concept_pick_visible();
+    bool concept_select_dirty_ = false;   ///< a new grid stamp since the last ranking
+    std::string concept_where_;
+    void poll_test_inbox();          ///< TEST ONLY ([Chat] test_inbox): new lines are delivered as typed messages
+    qint64 inbox_offset_ = -1;       ///< bytes of the inbox already delivered (-1 = not opened yet: skip what is there)
+    bool concept_overlay_pending_ = false;   ///< the question is out, its overlay not drawn yet (no front frame yet)
+    bool concept_overlay_logged_ = false;    ///< the wait was logged once   ///< "in front of me" / ... as the question said it
+    void concept_capture();                                    ///< frame + crop + residual.json, then on_look_done
+    void concept_send_vlm();                                   ///< the VLM question (waits while the chat model is busy)
+    void concept_on_vlm_reply(const QString& reply);
+    void concept_run_driver(ConceptDriver which, const QStringList& args);
+    void concept_driver_finished(const std::string& line);
+    void concept_vote();                                       ///< retina's labels on the clusters, one vote per new masks frame
+    [[nodiscard]] std::vector<LabelledPoints> concept_mask_points() const;   ///< the front camera's instance masks of the last packet, room frame
+    [[nodiscard]] ConceptLoop::Action concept_requested(const std::string& label);   ///< "create a concept for the mirror"
+    /// Where the box lies from the robot, in the words a person uses ("in front of me"); empty when it cannot be placed.
+    [[nodiscard]] std::string_view concept_where(const ResidualObs& box) const;
+    /// Retina's name for a cluster, when a concept can be made for it and the developer has not rejected it.
+    [[nodiscard]] std::optional<std::string> concept_retina_label(std::uint64_t id);
+    void concept_resume();                                     ///< once, at start: the rejected labels and a trial left open
+    [[nodiscard]] std::filesystem::path fleet_lock_path() const;
+    [[nodiscard]] bool concept_fleet_free() const;
+    void concept_start_agent();
+    void concept_stop_agent();
+    std::optional<bool> concept_fleet(const char* action);
+    void concept_fleet_done(std::optional<bool> ok);
+    struct ConceptObject   ///< the new class's object; its origin is the centre of its base
+    {
+        std::uint64_t id = 0;   ///< its graph node: a new one each time the agent starts the object again
+        std::string name, room;
+        Eigen::Transform<double, 3, Eigen::Affine> room_from_object;
+        SizeSeen size;
+        [[nodiscard]] bool covers(double x, double y) const
+        {
+            const Eigen::Vector3d p = room_from_object.inverse() * Eigen::Vector3d(x, y, room_from_object.translation().z());
+            return std::abs(p.x()) <= 0.5 * size.w and std::abs(p.y()) <= 0.5 * size.d;
+        }
+    };
+    [[nodiscard]] std::optional<ConceptObject> concept_object(const DSR::Node& n, const std::string& room) const;   ///< nullopt: no size or no pose there
+    [[nodiscard]] std::optional<ConceptObject> concept_trial_object() const;
+    [[nodiscard]] ConceptLoop::Action concept_named(const std::string& msg);   ///< "sofa_1 is an armchair"
+    void concept_send_claim(const std::string& target);                         ///< the `is_a` report, to LTOM
+    QJsonObject concept_named_;                ///< the object named, and its two claims (handover.json)
+    std::string concept_named_words_;          ///< the person's own words
+    [[nodiscard]] TrialFacts concept_trial_facts(const std::optional<ConceptObject>& o);
+    void concept_show_model(const std::optional<ConceptObject>& o);
+    void concept_report(const std::string& text);
+    void concept_write(const char* file, const QByteArray& bytes) const;
+    [[nodiscard]] std::vector<std::string> concept_accepted_labels();
+    /// concept_accepted_labels() filtered to the labels create_concept can build and that have no manifest yet (read fresh each call).
+    [[nodiscard]] std::vector<std::string> concept_vocabulary();
+    ResidualWatch residual_watch_;
+    ResidualReader residual_reader_;           ///< clusters of the `residual` grid node + their persistent ids (main thread)
+    ConceptLoop concept_loop_{static_cast<std::int64_t>(cfg_.concept_cfg.confirm_timeout_s) * 1000};
+    ResidualObs concept_obs_;                  ///< the residual the loop is about
+    ResidualObs concept_box_;                  ///< the same thing with the box of the whole object (concept_box.h): only for the drawing, the crop and the words
+    std::unique_ptr<rc::MaskIngestor> concept_masks_;
+    std::map<std::uint64_t, LabelVotes> concept_votes_;      ///< per cluster id
+    std::map<std::uint64_t, ResidualObs> concept_boxes_;     ///< per cluster id: the last box a mask gave it
+    TrialViews concept_views_;                 ///< where the new object has been seen from
+    std::set<std::uint64_t> concept_starts_;   ///< the graph nodes of the class seen there
+    std::string concept_vlm_label_;
+    bool concept_resumed_ = false, concept_start_waits_ = false, concept_open_said_ = false;
+    std::int64_t concept_model_asked_ms_ = -1; ///< the question whose drawing has been put on the canvas
+    /// An unanswered question holds the loop until user_turn_ reaches this (the person wrote again): without it the loop
+    /// asked about a new cluster every confirm window, once a minute (live 12-19). The surprise trigger replaces it.
+    std::uint64_t concept_quiet_until_turn_ = 0;
+    std::uint64_t concept_ask_turn_ = 0;       ///< user_turn_ when asked: only a LATER message answers (fleet's notion)
+    std::int64_t concept_asked_ms_ = 0;
+    QString concept_run_dir_;                  ///< absolute; renamed to <ts>_<label> once the label is known
+    QByteArray concept_frame_jpeg_, concept_crop_jpeg_;
+    enum class ConceptPhase { none, vlm_wait, vlm_sent } concept_phase_ = ConceptPhase::none;
+    QString concept_vlm_reply_, concept_description_;
+    std::vector<std::string> concept_accepted_;
+    QProcess concept_proc_;                    ///< the create / install driver: asynchronous, never waited on
+    QTimer concept_proc_timer_;                ///< ConceptConfig::driver_timeout_s
+    QByteArray concept_proc_out_;
+    ConceptDriver concept_driver_ = ConceptDriver::create;
+    bool concept_proc_timed_out_ = false;
     QProcess sim_door_proc_;     ///< the sim_door.py request in flight (never waited on in the GUI thread)
     QString sim_door_what_;      ///< "open door_1" — what the in-flight request is for
     std::uint64_t user_turn_ = 0;          ///< messages typed by the person: a yes must come in a later one

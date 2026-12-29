@@ -18,6 +18,9 @@
  *                                                                                 params (CountableBeliefParams::span()), the config
  *                                                                                 only seeds it at birth.
  *
+ * 12-28 (mirror): a hanging class that states the spread of its own height ([model.geometry] extent_std_m) has e per INSTANCE, a belief
+ * (extent_m, extent_var) staged before every update like a resting body's base.
+ *
  * extent_m ≤ 0 and rests false is floor-anchored, the default: every existing class is bit-identical to before (the floor and
  * hanging branches are the pre-OF1 expressions, unchanged; tests/vertical_span_test.cpp checks them bit for bit). A rests_on span
  * with base_m = 0 is the floor span exactly (0 + H, (0 + H)/2 and H − 0 are exact in IEEE arithmetic).
@@ -32,6 +35,8 @@ struct VerticalSpan
     bool  rests    = false;   // OF1 rests_on: the base is base_m (the support top under this instance), not the floor
     float base_m   = 0.0f;    // rests_on: the mean of the base (m above the floor); unread otherwise
     float base_var = 0.0f;    // rests_on: its variance (m²) — the RT z variance of a resting body (countable_size_std.h)
+    float extent_var = 0.0f;  // hangs: the variance (m²) of extent_m. 0 = the class states no spread and extent_m is its constant (the
+                              // hood); > 0 = THIS instance's own height, learned (countable_own_height.h)
 
     // Templated on the scalar so the double paths (the beam part) keep their own precision: the floor-anchored values are
     // the exact expressions the code used before (0, H, H/2), in the caller's type.

@@ -147,6 +147,16 @@ int main()
         std::printf("counter_top: %s\n", w1.empty() ? "NOT refused" : w1.c_str());
         CHECK(w1.contains("counter_top") and w1.contains("rests_on"));
         CHECK(w2.contains("counter_top") and w2.contains("rests_on"));
+        // (a2) the spread of a hanging object's own height (12-28): read when stated, 0 (a class constant) when not
+        {
+            const std::string hood_path = std::string(REPO_DIR) + "/common/concept_manifest/hood.concept.toml";
+            CHECK(rc::manifest::load_geometry(hood_path, "hood").extent_std_m == 0.0f);
+            std::ifstream hin(hood_path);
+            const std::string hood((std::istreambuf_iterator<char>(hin)), std::istreambuf_iterator<char>());
+            variant(replace_all(hood, "[model.geometry]\n", "[model.geometry]\nextent_std_m = 0.15\n"));
+            const auto h = rc::manifest::load_geometry(tmp.string(), "hood");
+            CHECK(h.valid and h.support == rc::manifest::Support::hangs and h.extent_std_m == 0.15f);
+        }
         // (b) rests_on WITHOUT [model.rests_on]: refused, naming the block
         {
             const auto b = text.find("\n[model.rests_on]\n"), e = text.find("\n[prior.footprint]\n");

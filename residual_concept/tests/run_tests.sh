@@ -14,4 +14,6 @@ $CXX -o "$out/test_curtain" tests/test_curtain.cpp src/residual_occupancy_grid.c
 "$out/test_curtain"
 $CXX -I src -I ../common -I ../common/media_transport -DAGENT_DIR="\"$PWD\"" -o "$out/test_residual_card" tests/test_residual_card.cpp
 LANG=es_ES.UTF-8 "$out/test_residual_card"
+$CXX -o "$out/test_wall_explanation" tests/test_wall_explanation.cpp
+"$out/test_wall_explanation"
 echo "residual_concept tests: ALL PASS"

@@ -515,7 +515,7 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
                 });
             }
             bool denied(const rc::DetectionView& d, std::span<const Eigen::Vector2f> look, const rc::MergeModel& mm) const
-            { return script and is_denied(script->denials, rec.in.room_id, d, look, mm, p); }
+            { return script and is_denied(script->denials, script->room_name(rec.in.room_id), d, look, mm, p); }
             // explain before birth (CoreParams::one_question): the merge's answer for this track against the detection as a seed
             double p_one(const rc::TrackView& t, const rc::DetectionView& d, std::span<const Eigen::Vector2f> look, const rc::MergeModel& mm)
             {
@@ -596,7 +596,7 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
             for (const auto& b : rec.out.births)
             {
                 rc::DetectionView d; d.xy = {b.c.x(), b.c.y()};
-                if (b.new_id != 0 and is_denied(script->denials, rec.in.room_id, d, {}, mm, params)) script->gone.insert(b.new_id);
+                if (b.new_id != 0 and is_denied(script->denials, script->room_name(rec.in.room_id), d, {}, mm, params)) script->gone.insert(b.new_id);
             }
         }
         if (not st.last_dets_xy.empty()) ++rep.cycles_with_dets;

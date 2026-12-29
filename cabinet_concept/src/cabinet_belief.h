@@ -302,6 +302,8 @@ struct CabinetFrame
 
     // OTHER agents' furniture this run must NOT penetrate (room-frame OBBs; set per-cycle by the worker).
     std::vector<SceneObjectBox>    scene_objects;
+    // Places a person gave to another class (also in scene_objects). No run lies over one, whatever its length: KitchenManager::keep_free_side.
+    std::vector<SceneObjectBox>    taken_places;
 };
 
 class CabinetBelief

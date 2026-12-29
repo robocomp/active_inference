@@ -22,6 +22,7 @@
 #include "countable_pmb.h"   // PMB1: undetected intensity + candidate Bernoullis
 #include "countable_existence_model.h"   // EX1: the one existence model (the deletion rule)
 #include "../../common/instance_tracker/birth_evidence.h"   // rc::birth — the SHARED CREATE policy
+#include "../../common/reported/report_nodes.h"             // rc::reported::open_reports
 #include "../../common/exclusion/exclusion.h"               // rc::exclusion — the SHARED no-two-objects rule
 #include "../../common/robot_footprint/robot_footprint.h"   // rc::RobotFootprint — the robot's own silhouette
 #include "countable_latent_inputs.h"   // rc::kZedYoloBoundaryStdM (the shape gate's edge variance)
@@ -425,7 +426,7 @@ void SpecificWorker::run_instance_tracker()
         }
         // a person said there is no such object there
         bool denied(const rc::DetectionView& d, std::span<const Eigen::Vector2f> look, const rc::MergeModel& mm) const
-        { return trk::is_denied(w.denials_, w.room_node_id_, d, look, mm, w.core_params_); }
+        { return trk::is_denied(w.class_view_.denials, w.room_name_, d, look, mm, w.core_params_); }
         // explain before birth (core_params_.one_question): the merge's answer for this track against the detection as a seed
         double p_one(const rc::TrackView& t, const rc::DetectionView& d, std::span<const Eigen::Vector2f> look, const rc::MergeModel& mm) const
         {
@@ -771,7 +772,7 @@ std::vector<rc::countable::pmb::Promotion> SpecificWorker::pmb_step(const std::v
 
 // ─── What a person answered ───────────────────────────────────────────────────────────────────────
 
-// One answer about an object of this agent, by the name it was asked under. "No" leaves a denial at its place.
+// One answer about an object of this agent, by the name it has now. What a "no" leaves at its place: poll_class_reports.
 bool SpecificWorker::fold_answer(const rc::reported::Report& r, double nats, std::uint64_t stamp)
 {
     const std::string name = r.target.substr(0, r.target.find('#'));
@@ -784,12 +785,54 @@ bool SpecificWorker::fold_answer(const rc::reported::Report& r, double nats, std
     }
     auto& inst = it->second;
     if (not rc::countable::apply_answer(inst, r, {nats, stamp, cfg_.concept_class, class_prior_params(cfg_).class_shape_prior()})) return false;
-    using rc::reported::Predicate;
-    const bool about_it = r.predicate == Predicate::is_a or r.predicate == Predicate::is_not or r.predicate == Predicate::not_there;
-    const auto* a = r.predicate == Predicate::not_there ? inst.answers.get(rc::ask::Asked::existence) : inst.answers.get(rc::ask::Asked::cls);
-    if (about_it and a != nullptr and not a->yes)
-        denials_.push_back({room_node_id_, rc::countable::trk::merge_track(inst, core_params_)});
     return true;
+}
+
+// P(a mask at xy is the thing at `where`) > ½, the merge's own comparison (is_denied's rule).
+bool SpecificWorker::place_is_at(const rc::MergeTrack& where, const Eigen::Vector2f& xy, std::span<const Eigen::Vector2f> look) const
+{
+    const float area = fitter_ and fitter_->has_room_polygon() ? rc::polygon_area(fitter_->room_polygon()) : 0.0f;
+    const auto mm = rc::countable::trk::merge_model(core_params_, area > 0.0f ? area : rc::recall::Params{}.room_area_m2);
+    rc::DetectionView d;
+    d.xy = xy;
+    return rc::countable::trk::p_one_seed(where, d, look, mm, core_params_) > 0.5;
+}
+
+// The person's open answers about a class (LTOM's `ltom_report_*` nodes), once a second on the main thread. What they deny and what they
+// give this agent is derived again each time (class_reports.h); an answer about an object held here is folded into it ONCE (its stamp).
+// Answers about size, pose and existence are not read: their tests fail (ask-when-unsure step 2; read from step 4 on).
+void SpecificWorker::poll_class_reports()
+{
+    namespace rep = rc::countable::reports;
+    const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    room_name_ = rc::room::name_of(*G, room_node_id_);
+    if (class_reports_polled_ms_ != 0 and now_ms < class_reports_polled_ms_ + 1000) return;
+    class_reports_polled_ms_ = now_ms;
+    std::vector<rep::ClassReport> open;
+    for (const auto& r : rc::reported::open_reports(*G))
+        if (auto c = rep::class_report(r.report.predicate, r.report.target, r.nats, r.stamp)) open.push_back(std::move(*c));
+    class_view_ = rep::view_of(open, cfg_.concept_class);
+
+    std::string text = std::format("{} denied, {} given:", class_view_.denials.size(), class_view_.places.size());
+    for (const auto& r : class_view_.about_mine) text += std::format(" {}{}", r.is ? "" : "not ", rc::reported::encode_class(r.claim));
+    if (text != class_reports_text_) std::print("{}: [answer] open answers about my class: {}\n", cfg_.agent_name, class_reports_text_ = text);
+
+    if (not core_params_filled_ or class_view_.about_mine.empty()) return;
+    auto& insts = fitter_->instances();
+    std::vector<std::uint64_t> ids;
+    std::vector<rc::MergeTrack> held;
+    for (const auto& [id, inst] : insts) { ids.push_back(id); held.push_back(rc::countable::trk::merge_track(inst, core_params_)); }
+    const float area = fitter_->has_room_polygon() ? rc::polygon_area(fitter_->room_polygon()) : 0.0f;
+    const auto mm = rc::countable::trk::merge_model(core_params_, area > 0.0f ? area : rc::recall::Params{}.room_area_m2);
+    for (const auto& r : class_view_.about_mine)
+    {
+        if (r.claim.place->room != room_name_) continue;
+        const int k = rep::object_at(rc::place_track(*r.claim.place), held, mm);
+        if (k < 0) continue;
+        const auto& inst = insts.at(ids[std::size_t(k)]);
+        if (const auto* a = inst.answers.get(rc::ask::Asked::cls); a != nullptr and a->stamp >= r.stamp) continue;
+        fold_answer({r.is ? rc::reported::Predicate::is_a : rc::reported::Predicate::is_not, inst.node_name + "#" + r.claim.cls}, r.nats, r.stamp);
+    }
 }
 
 // ─── The class factor of existence: "is this really a <class>?" ────────────────────────────────────

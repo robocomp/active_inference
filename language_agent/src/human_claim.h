@@ -123,6 +123,20 @@ inline std::string report_state_words(rc::reported::Predicate p)
     return "is gone";
 }
 
+/// The same with what the report itself says: an answer about the class names it ("is an armchair", "is not a sofa").
+inline std::string report_words(const rc::reported::Report& r)
+{
+    using rc::reported::Predicate;
+    if (r.predicate == Predicate::is_a or r.predicate == Predicate::is_not)
+        if (const auto c = rc::reported::decode_class(r.target))
+        {
+            const std::string label = rc::reported::label_of_class(c->cls);
+            return std::format("is {}{} {}", r.predicate == Predicate::is_a ? "" : "not ",
+                               std::string_view("aeiou").contains(label.front()) ? "an" : "a", label);
+        }
+    return report_state_words(r.predicate);
+}
+
 /// The card's question. Answered by a plain yes, or by anything else (which cancels it).
 inline std::string claim_readback(const HumanClaim& c, const std::string& what)
 {
@@ -139,7 +153,7 @@ inline std::string claim_readback(const HumanClaim& c, const std::string& what)
         }
     if (c.kind == "observes")   // what = the door's name, or the object with how the robot knows it
         if (const auto r = rc::reported::decode_claim(c.value))
-            return std::format("{} {} \xE2\x80\x94 you are telling me?", what, report_state_words(r->predicate));
+            return std::format("{} {} \xE2\x80\x94 you are telling me?", what, report_words(*r));
     if (c.kind == "name") return std::format("Your name is {}?", c.value);
     if (c.kind == "forget") return std::format("Forget that {}?", what);
     if (c.kind == "disowns") return std::format("{}, is NOT yours?", what);
@@ -169,7 +183,9 @@ inline std::string claim_recorded_words(const HumanClaim& c, const std::string& 
         }
     if (c.kind == "observes")
         if (const auto r = rc::reported::decode_claim(c.value))
-            return std::format("I noted that {} {}; I will weigh it, and check when I pass.", object_name, report_state_words(r->predicate));
+            return rc::reported::family_of(r->predicate) == rc::reported::Family::confirmation
+                       ? std::format("I noted that {} {}.", object_name, report_words(*r))   // an answer is trusted, not checked by a look
+                       : std::format("I noted that {} {}; I will weigh it, and check when I pass.", object_name, report_words(*r));
     if (c.kind == "name") return std::format("I will remember that your name is {}.", c.value);
     if (c.kind == "forget") return std::format("I have forgotten that {}.", object_name);
     if (c.kind == "names" or c.kind == "names_room")
@@ -430,7 +446,7 @@ template <typename NameOf>
         }
         const std::chrono::year_month_day ymd{std::chrono::floor<std::chrono::days>(
             std::chrono::sys_time<std::chrono::milliseconds>(std::chrono::milliseconds(r.said_ms)))};
-        o += std::format("\n- you told me {} {} ({} {})", subject, report_state_words(rep->predicate),
+        o += std::format("\n- you told me {} {} ({} {})", subject, report_words(*rep),
                          static_cast<unsigned>(ymd.day()), months[static_cast<unsigned>(ymd.month()) - 1]);
         if (not r.outcome.has_value()) o += "; I have not looked yet";
         else if (*r.outcome > 0.5f) o += "; I looked: you were right";

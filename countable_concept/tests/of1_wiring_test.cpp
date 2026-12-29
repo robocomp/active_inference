@@ -218,6 +218,36 @@ int main()
         CHECK(seen_base == kPubTop and b.params().support_base_m == 0.0f and b.params().support_base_var == 0.0f);
         std::filesystem::remove(path);
     }
+    // ── (6b) and the own height of a hanging object (12-28), without disturbing its other numbers
+    {
+        const std::string path = (std::filesystem::temp_directory_path() / ("own_height_" + std::to_string(::getpid()) + ".bin")).string();
+        {
+            auto w = rc::replay::Writer::open(path);
+            CHECK(w != nullptr);
+            rc::CountableBeliefParams q;
+            rc::countable::VerticalSpan s0{0.80f};
+            s0.extent_var = 0.0225f;
+            q.set_span(s0);
+            w->seed("mirror_1", rc::CountableBeliefState{0.0f, 0.0f, 1.90f, 0.6f, 0.03f, 0.0f}, q);
+            w->own_height(0.95f, 0.002f);
+            w->own_height(0.95f, 0.002f);          // unchanged: not written again
+        }
+        rc::replay::Reader rd, rd2;
+        CHECK(rd.open(path) and rd2.open(path));
+        int n = 0;
+        float var0 = -1.0f;
+        rc::replay::Event e;
+        while (rd.next(e))
+        {
+            n += std::holds_alternative<rc::replay::OwnHeightEv>(e) ? 1 : 0;
+            if (const auto* sd = std::get_if<rc::replay::SeedEv>(&e)) var0 = sd->params.span().extent_var;
+        }
+        rc::CountableBelief b;
+        const bool ok = rc::replay::play(rd2, b, [](auto&&...) {}, [](auto&&...) {}, [](auto&&...) {});
+        CHECK(ok and n == 1 and var0 == 0.0225f);
+        CHECK(b.params().span().extent_m == 0.95f and b.params().span().extent_var == 0.002f and b.state().H == 1.90f);
+        std::filesystem::remove(path);
+    }
     // ── (7) review I1: a cup born ON its table is not that table's junior, and its occupancy is not discounted by its own support.
     // Seniority and the occupancy weight are taken over the support responsibilities, each hypothesis k excluding k's own claim
     // (the per-frame claims test's rule, (4)). The old floor-referenced reading, shifted by the expected base b̄ (which sits just

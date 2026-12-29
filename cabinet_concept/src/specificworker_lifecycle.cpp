@@ -17,12 +17,14 @@
 #include "../../common/instance_tracker/birth_evidence.h"   // rc::birth:: the shared CREATE policy
 #include "../../common/diag_log/rotating_csv.h"   // keep the previous run instead of wiping it
 #include "../../common/support_parent/support_top.h"   // rc::support::size_std_from_var
+#include "../../common/reported/report_nodes.h"   // rc::reported::open_reports
 #include "cabinet_geometry.h"        // rc::geom::footprint_overlap_ratio, point_in_footprint
 #include "../../common/track/merge_instances.h"   // rc::track::merge_overlapping — the SHARED merge sweep
 #include "cabinet_residual_birth.h"  // rc::find_residual_birth (residual-cluster → new-run seed)
 #include "cabinet_lshape_split.h"    // rc::lshape_split (L-corner mask → two arms)
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <limits>   // numeric_limits<int>::max — the disabled tracker death counter
 #include <cstdint>
@@ -285,6 +287,23 @@ std::vector<rc::SceneObjectBox> SpecificWorker::read_scene_objects() const
     return out;
 }
 
+// The person's open answers that take a place from a cabinet, once a second and at once in a new room. Main thread.
+void SpecificWorker::poll_denied_places()
+{
+    const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    const auto room = rc::room::current_room(*G);
+    if (not room) { denied_places_.clear(); denied_places_room_ = 0; return; }
+    if (*room == denied_places_room_ and now_ms < denied_places_polled_ms_ + 1000) return;
+    denied_places_room_ = *room;
+    denied_places_polled_ms_ = now_ms;
+    const std::size_t before = denied_places_.size();
+    const std::string name = rc::room::name_of(*G, *room);
+    const rc::denied_places::Storeys s{cfg_.base_z1_m, cfg_.wall_z0_m, cfg_.ceiling_height_m};
+    denied_places_ = rc::denied_places::taken_places(rc::reported::open_reports(*G), name, s);
+    if (denied_places_.size() != before)
+        std::print("cabinet_concept: [answer] {} places in {} are something else, as I was told\n", denied_places_.size(), name);
+}
+
 // ─── Stage 2: kitchen-of-runs model ─────────────────────────────────────────────────────────────
 // The (wall,tier) cells own the WallRunBeliefs. Identity IS the cell, so there is no birth/associate/merge
 // and the disasters (crossings, 10 cm slivers, ceiling boxes) are unrepresentable — the wall chart fixes yaw
@@ -438,7 +457,11 @@ void SpecificWorker::run_kitchen_model()
     // The exclusion factor retracts a crossing end; a run engulfed by an object is retired (the on-fridge false
     // cabinet the LiDAR carve can't reach). Same frame flows to both update() and update_peninsula().
     if (cfg_.object_exclusion_precision > 0.0f)
+    {
         tmpl.scene_objects = read_scene_objects();
+        tmpl.scene_objects.insert(tmpl.scene_objects.end(), denied_places_.begin(), denied_places_.end());
+    }
+    tmpl.taken_places = denied_places_;   // and no run is drawn over one, however long (KitchenManager::keep_free_side)
 
     // FREE-SPACE CARVE (evidence of absence) — the complement to the grow-only extent. Feed the room-frame LiDAR
     // sweep into the frame; WallRunBelief::accumulate_freespace marches each ray against the run's box and, for a

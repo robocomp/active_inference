@@ -81,9 +81,9 @@ template <class Inst> bool apply_answer(Inst& in, const rc::reported::Report& r,
     {
         case Predicate::is_a: case Predicate::is_not:
         {
-            const std::string_view cls = hash == std::string_view::npos ? std::string_view{} : target.substr(hash + 1);
-            if (cls.empty()) return refuse("it names no class");
-            const bool own = cls == c.own_class, is = r.predicate == Predicate::is_a;
+            const auto said = rc::reported::decode_class(target);
+            if (not said) return refuse("it names no class, or half a place");
+            const bool own = said->cls == c.own_class, is = r.predicate == Predicate::is_a;
             if (not own and not is) return refuse("it denies a class this agent does not claim");
             a.yes = own and is;                                        // "it is an armchair" is a no to "is it a sofa?"
             in.answers.give(Asked::cls, a, in.history);

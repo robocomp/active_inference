@@ -1,4 +1,6 @@
 #include "chat_window.h"
+
+#include <QFile>
 #include <algorithm>
 #include <utility>
 #include <QKeySequence>
@@ -51,6 +53,7 @@ ChatWindow::ChatWindow(Callbacks cb, QWidget* parent) : QWidget(parent), cb_(std
     canvas_->setVisible(false);
     split_->addWidget(transcript_);
     split_->addWidget(canvas_);
+    split_->setCollapsible(0, false);   // a wide canvas never hides the text (live 12-28: canvas 791 in a window of 814)
     split_->setStretchFactor(0, 1);
     split_->setStretchFactor(1, 1);
     lay->addWidget(split_, 1);
@@ -150,12 +153,22 @@ void ChatWindow::history_step(int dir)
 void ChatWindow::append_html(const QString& html)
 {
     if (in_assistant_) end_assistant();
+    assistant_buf_.clear();
     transcript_->append(html);
     transcript_->verticalScrollBar()->setValue(transcript_->verticalScrollBar()->maximum());
 }
 
+void ChatWindow::log_line(const QString& who, const QString& text)
+{
+    if (transcript_log_.isEmpty()) return;
+    QFile f(transcript_log_);
+    if (f.open(QIODevice::Append | QIODevice::Text))
+        f.write((who + ": " + QString(text).replace('\n', ' ') + "\n").toUtf8());
+}
+
 void ChatWindow::append_user(const QString& text)
 {
+    log_line("you", text);
     append_html(QStringLiteral("<p><b style='color:#1565c0'>you:</b> %1</p>").arg(text.toHtmlEscaped()));
 }
 
@@ -168,6 +181,7 @@ void ChatWindow::begin_assistant()
 
 void ChatWindow::append_token(const QString& token)
 {
+    assistant_buf_ += token;
     if (not in_assistant_) begin_assistant();
     QTextCursor c = transcript_->textCursor();
     c.movePosition(QTextCursor::End);
@@ -176,15 +190,22 @@ void ChatWindow::append_token(const QString& token)
     transcript_->verticalScrollBar()->setValue(transcript_->verticalScrollBar()->maximum());
 }
 
-void ChatWindow::end_assistant() { in_assistant_ = false; }
+void ChatWindow::end_assistant()
+{
+    if (in_assistant_ and not assistant_buf_.isEmpty()) log_line("robot", assistant_buf_);
+    assistant_buf_.clear();
+    in_assistant_ = false;
+}
 
 void ChatWindow::append_robot(const QString& text)
 {
+    log_line("status", text);
     append_html(QStringLiteral("<p style='color:#6a1b9a'>&#10230; <i>robot status:</i> %1</p>").arg(text.toHtmlEscaped()));
 }
 
 void ChatWindow::append_system(const QString& text)
 {
+    log_line("system", text);
     append_html(QStringLiteral("<p style='color:#757575'><small>%1</small></p>").arg(text.toHtmlEscaped()));
 }
 

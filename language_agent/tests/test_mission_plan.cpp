@@ -352,7 +352,7 @@ int main()
                               "episode", "outcome_stats", "last_episode", "show", "draw", "table", "hide_canvas"})
             CHECK(allowed_in_wake(t));
         for (const char* t : {"cross_door", "approach_object", "go_around_object", "move_relative", "sim_door",
-                              "agent_control", "track_person", "some_future_tool", ""})
+                              "agent_control", "save_drawing", "track_person", "some_future_tool", ""})
             CHECK(not allowed_in_wake(t));
         CHECK(kWakeRefusal.starts_with("REFUSED: during a robot event only plan_mission/stop/cancel_passage may act"));
     }

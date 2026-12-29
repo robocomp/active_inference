@@ -38,7 +38,17 @@ if "--form" in _args:
     i = _args.index("--form")
     FORM = _args[i + 1]
     del _args[i:i + 2]
-MODEL = _args[0] if _args else "qwen3-vl:8b-instruct"
+BACKEND = "ollama"   # --backend anthropic: the same cases against the Anthropic API (credentials: `ant auth login`)
+if "--backend" in _args:
+    i = _args.index("--backend")
+    BACKEND = _args[i + 1]
+    del _args[i:i + 2]
+EFFORT = "low"   # --effort low|medium|high (anthropic backend)
+if "--effort" in _args:
+    i = _args.index("--effort")
+    EFFORT = _args[i + 1]
+    del _args[i:i + 2]
+MODEL = _args[0] if _args else ("claude-haiku-5-5" if BACKEND == "anthropic" else "qwen3-vl:8b-instruct")
 REPEATS = int(_args[1]) if len(_args) > 1 else 3
 URL = os.environ.get("OLLAMA", "http://localhost:11434") + "/api/chat"
 
@@ -50,6 +60,8 @@ _saved = sys.argv
 sys.argv = ["check_llm_tools.py"]
 exec(compile(_src, str(_tools_path), "exec"), _ns)
 sys.argv = _saved
+_ns["MODEL"] = MODEL
+_ns["EFFORT"] = EFFORT
 NUM_PREDICT = _ns["NUM_PREDICT"]
 # These cases (names_room_2) assume NO remembered rooms: room_2 is a name the STATE does not hold. The tools eval's STATE
 # gained a long-term-memory line (room_2, room_3) for known_rooms/route_to; drop it here so the premise stays true.
@@ -133,7 +145,7 @@ CHECKER = build_checker()
 
 
 def check(reply):
-    r = subprocess.run([CHECKER], input=reply, capture_output=True, text=True, timeout=20)
+    r = subprocess.run([CHECKER], input=reply, capture_output=True, text=True, errors="replace", timeout=20)
     lines = r.stdout.strip().split("\n")
     if lines[0] != "OK":
         return None, lines[0]
@@ -489,6 +501,9 @@ def ask_model(system, user, state=None):
             {"role": "user", "content": planner_request(user)}]
     body = {"model": MODEL, "messages": msgs, "stream": False, "think": False, "keep_alive": "30m",
             "options": {"temperature": 0, "num_ctx": 262144, "num_predict": NUM_PREDICT}}
+    if BACKEND == "anthropic":   # the planner has no tools; both system messages precede the user turn, so both go top-level
+        a = _ns["anthropic_chat"](msgs)
+        return a["message"]["content"]
     if FORM == "json":
         body["format"] = SCHEMA
     req = urllib.request.Request(URL, json.dumps(body).encode(), {"Content-Type": "application/json"})
@@ -539,6 +554,8 @@ def main():
           f"unfenced with prose first: {UNFENCED_PROSE[0]}/{len(results)}")
     for g, r in groups.items():
         print(f"  {g}: {sum(r)}/{len(r)}")
+    if BACKEND == "anthropic":
+        _ns["print_anthropic_totals"](lat)
     print(f"{sum(results)}/{len(results)} passed")
     return 0 if all(results) else 1
 

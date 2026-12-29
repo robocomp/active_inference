@@ -163,7 +163,7 @@ int main(int argc, char** argv)
     if (not answers.empty())
     {
         std::string error;
-        auto read = rc::countable::trk::read_answers(answers, error);
+        auto read = rc::countable::trk::read_answers(answers, error, &script.rooms);
         if (not read) { std::println(stderr, "tracker_replay: {}", error); return 2; }
         script.answers = std::move(*read);
         if (not acsv.empty())

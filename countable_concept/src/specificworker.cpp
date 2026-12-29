@@ -219,7 +219,7 @@ void SpecificWorker::initialize()
             .shutting_down      = [this] { return shutting_down_.load(); },
             // This agent POLLS a graph node for its primary input (no free-running reader thread), so the
             // ingest must be pumped while Waiting or liveness never advances.
-            .pump_primary_input = [this] { if (mask_ingestor_) mask_ingestor_->refresh(); },
+            .pump_primary_input = [this] { if (mask_ingestor_) refresh_masks(); },
             .primary_age_ms     = [this] { return mask_ingestor_ ? mask_ingestor_->ms_since_last_frame() : -1; },
             .primary_live       = [this] { return masks_stream_live(); },
             .primary_stalled    = [this](std::int64_t *age) { return masks_stream_stalled(age); },
@@ -503,10 +503,12 @@ void SpecificWorker::compute()
     for (auto& a : retired_approaches_) a.remove();
     retired_approaches_.clear();
 
+    poll_class_reports();   // before the masks: a place given to this class claims this frame's
+
     bool fresh_masks = false;
     {
         const rc::StageTimer t(&timing_.mask_refresh);   // [timing] mask refresh
-        fresh_masks = mask_ingestor_->refresh();
+        fresh_masks = refresh_masks();
     }
     // ET1 (one clock): the producer's sim rate and its odometry stamp first (a dead camera with the LiDAR down still advances scene
     // time), then every capture stamp read this tick feeds scene time's "now"
@@ -919,6 +921,7 @@ void SpecificWorker::process_countable_node(const DSR::Node& node)
     inst.fe_total_nats = static_cast<double>(free_energy) + inst.fe_exist_nats;
     free_energy = static_cast<float>(inst.fe_total_nats);
     fitter_->project_published(inst);   // NI1 v2 (R12): the published state, from the data-only belief, every cycle
+    fitter_->keep_shape_on_the_move(inst);   // owner's rule 12-28: its shape changes only at standstill
     if (updated and inst.ai2_initialized)
     {   // the history's unit is a view: 1 - rho_cam is how new the camera's viewpoint is (rho stays 1 on a LiDAR-only or rejected update)
         const auto& s = inst.ai2_belief.state();

@@ -120,7 +120,7 @@ void CountableFitter::update_ego_motion()
     // ET1 (one clock): the speeds are per SCENE second (sim time under Webots) — the motion smear they feed is the scene's. Raw stamps,
     // intervals through the current mapping (fix round 3); a new scene-time epoch drops the baseline.
     const std::uint64_t now_ms = scene_.now_wall;
-    if (have_prev_cam_ and prev_cam_epoch_ != scene_.epoch) have_prev_cam_ = false;
+    if (have_prev_cam_ and prev_cam_epoch_ != scene_.epoch) { have_prev_cam_ = false; robot_moving_ = true; }
     // BB2 round 2 (review M-a): a new room frame makes the two poses incomparable — their difference is the change of frame, not
     // the camera's motion. Round 4: only the TWIST the timing model reads (birth weight; the flagged update) skips that one sample;
     // the gate's speeds below are BASE's, bit for bit (the default path is BASE + the birth weight, nothing else).
@@ -130,6 +130,7 @@ void CountableFitter::update_ego_motion()
     if (not M.has_value())
     {
         have_prev_cam_ = false;   // pose chain unavailable → can't judge motion; reset the baseline
+        robot_moving_ = true;
         return;
     }
     const Eigen::Vector3f pos(static_cast<float>(M->coeff(0, 3)),
@@ -179,6 +180,7 @@ void CountableFitter::update_ego_motion()
         ego_twist_.v  = Eigen::Vector3f(vb.x() - odo_omega_ * lever.y(), vb.y() + odo_omega_ * lever.x(), 0.0f);
         ego_twist_.wz = odo_omega_;
     }
+    robot_moving_ = not (have_prev_cam_ and rc::motion_cm::at_rest(ego_lin_mps_, ego_ang_radps_));   // one pose says nothing of the speed
     ego_cam_pos_ = pos;
     prev_cam_pos_ = pos; prev_cam_fwd_ = fwd; prev_cam_ms_ = now_ms; prev_cam_epoch_ = scene_.epoch; have_prev_cam_ = true;
     prev_cam_room_id_ = room_id_;
@@ -588,7 +590,7 @@ std::vector<rc::ai::beam::ForeignBox> CountableFitter::published_neighbours_of(s
 // each of these solves is one block of the joint projection (countable_interpenetration.h), so a parked object keeps answering them.
 void CountableFitter::project_published(CountableInstance& inst)
 {
-    inst.pub_projected = false;
+    inst.pub_projected = inst.pub_kept = false;
     inst.pub_eps = rc::kSolidPosEps;
     if (not cfg_.non_interpenetration or not cfg_.lidar_measures_on_gated or not inst.ai2_initialized) return;
     const auto t0 = std::chrono::steady_clock::now();
@@ -638,6 +640,26 @@ void CountableFitter::project_published(CountableInstance& inst)
         ni_cost_ = NiCost{};
         ni_cost_.since = now;
     }
+}
+
+// Owner's rule 12-28 (countable_given_shape.h). Nothing is given out before the first absorbed update (I7), so nothing is kept before it.
+void CountableFitter::keep_shape_on_the_move(CountableInstance& inst)
+{
+    if (not inst.ai2_initialized or inst.ai2_belief.absorbed_updates() <= 0) return;
+    const CountableState now = published_state(inst);
+    const auto was = inst.given_shape;
+    const CountableState out = give_out(now, inst.ai2_belief.params().span(), inst.ai2_belief.quarter_turns(), robot_moving_, inst.given_shape);
+    const auto span = inst.ai2_belief.params().span();
+    if (out.w != now.w or out.h != now.h or out.countable_height != now.countable_height or
+        (span.hangs() and inst.given_shape.height != span.extent_m))   // a hanging body's own height (learned): the span given out keeps it
+    {
+        inst.pub_state = out;
+        inst.pub_kept = true;
+    }
+    if (inst.shape_kept_last_cycle and not inst.pub_kept)   // the stop: say what the standstill changed
+        std::print("[{}] shape given out at standstill: {:.3f} x {:.3f} x {:.3f} -> {:.3f} x {:.3f} x {:.3f}\n", inst.node_name,
+                   was.w, was.depth, was.height, inst.given_shape.w, inst.given_shape.depth, inst.given_shape.height);
+    inst.shape_kept_last_cycle = inst.pub_kept;
 }
 
 // The robot's pose in the room at a capture stamp (spec 7c.7 b, R4-C3), from the robot→room RT edge's history ring: the slot
@@ -991,6 +1013,16 @@ Eigen::Vector3f CountableFitter::centroid_room(const rc::MaskIngestor::MaskSlice
 // The probability that this mask's TOP is censored by the image border. trunc_frac is the fraction of silhouette pixels ON the
 // border, and the slice does not say which border, so any contact is read as "the top may be cut": the observation is then
 // "H ≥ the visible top", not "H = the visible top". Contact itself is the fact (0 ⇒ none), not a tuned level.
+bool CountableFitter::observe_height(CountableInstance& inst, rc::countable::VerticalSpan& span, const std::vector<Eigen::Vector3f>& points, float rho) const
+{
+    if (not rc::countable::learns_own_height(span)) return false;
+    std::vector<float> zs;
+    zs.reserve(points.size());
+    for (const auto& p : points) zs.push_back(p.z());
+    return rc::countable::observe_own_height(inst.own_height, span, std::move(zs), rc::kZedYoloBoundaryStdM, cfg_.ai2_sigma_base_m, rho,
+                                             1.0f - top_censor(inst.last_trunc_frac), std::int64_t(inst.last_mask_timestamp_ms));
+}
+
 float CountableFitter::top_censor(const float trunc_frac) { return trunc_frac > 0.0f ? 1.0f : 0.0f; }
 
 // The per-frame EGO-MOTION variances the update stages as fresh (ρ = 0) latents — the model of the smear (u_cam / u_L; chain_cov_*
@@ -1220,7 +1252,13 @@ bool CountableFitter::ensure_instance(const DSR::Node& node, std::uint64_t room_
     if (auto v = G_->get_attrib_by_name<height_m_att>(node); v.has_value()) init_state.countable_height = v.value();
     // A hanging class's height_m is its body's EXTENT, not its top: start from the class's top prior; the RT origin (the
     // underside) refines it below.
-    if (cfg_.birth_span().hangs()) init_state.countable_height = cfg_.ai2_prior_height_m;
+    float own_height = cfg_.birth_span().extent_m;                      // the class's; a class that learns it takes the node's own
+    if (cfg_.birth_span().hangs())
+    {
+        if (rc::countable::learns_own_height(cfg_.birth_span()) and std::isfinite(init_state.countable_height) and init_state.countable_height > 0.0f)
+            own_height = init_state.countable_height;
+        init_state.countable_height = cfg_.ai2_prior_height_m;
+    }
 
     std::pair<float, float> rests_base{0.0f, 0.0f};   // OF1: a resting node's base (mean, var) read off its RT edge, else the floor
     // Read RT pose from room→bed edge
@@ -1235,7 +1273,7 @@ bool CountableFitter::ensure_instance(const DSR::Node& node, std::uint64_t room_
                 // A hanging class's node carries its BODY: origin = the underside, height_m = the extent, so its top
                 // H = z + height_m (floor-anchored: origin z = 0 and height_m IS H, unchanged).
                 if (const auto span = cfg_.birth_span(); span.hangs())
-                    init_state.countable_height = (tvec.size() >= 3 ? tvec[2] : 0.0f) + span.extent_m;
+                    init_state.countable_height = (tvec.size() >= 3 ? tvec[2] : 0.0f) + own_height;
                 // OF1 Task 8: a RESTING node carries its body too: origin z = its base b̄ (the support top), height_m = H − b̄, so
                 // H = z + height_m and the instance's base is seeded from that z (Task 6 review (b)), with the RT z variance the
                 // edge publishes (rt_var_z = σ_b², scaled by rt_cov_scale on the way out) when it carries one. Restaged before the
@@ -1264,6 +1302,7 @@ bool CountableFitter::ensure_instance(const DSR::Node& node, std::uint64_t room_
             if (const auto ds = rc::parse_data_solid(a.value()); ds.has_value())
             {
                 rc::seed_from_data_solid(init_state, rests_base.first, cfg_.birth_span().rests_on(), ds);
+                if (rc::countable::learns_own_height(cfg_.birth_span()) and ds->height > 0.0f) own_height = ds->height;
                 std::print("[{}] seeded from its own data_solid (not the projected RT): cx={:.3f} cy={:.3f}\n", node.name(), init_state.cx,
                            init_state.cy);
             }
@@ -1321,6 +1360,7 @@ bool CountableFitter::ensure_instance(const DSR::Node& node, std::uint64_t room_
         CountableBeliefParams p0 = inst.ai2_belief.params();
         auto span0 = cfg_.birth_span();
         if (span0.rests_on()) { span0.base_m = rests_base.first; span0.base_var = rests_base.second; }   // OF1 Task 8 (see above)
+        if (rc::countable::learns_own_height(span0)) span0.extent_m = own_height;   // 12-28: as this object was last written; the spread is the class's
         p0.set_span(span0);
         inst.ai2_belief.set_params(p0);
     }
@@ -1534,26 +1574,10 @@ WallRef CountableFitter::nearest_wall(const Eigen::Vector2f& q) const
 // a wall keeps most of its support, while a detection at or past the boundary has none. No hard cutoff.
 float CountableFitter::interior_support(const Eigen::Vector2f& q) const
 {
-    const std::size_t n = room_polygon_.size();
-    if (not have_room_geometry_ or n < 3) return 1.0f;   // no room model ⇒ the room asserts nothing
-    bool inside = false;
-    for (std::size_t i = 0, j = n - 1; i < n; j = i++)
-    {
-        const Eigen::Vector2f& a = room_polygon_[i];
-        const Eigen::Vector2f& b = room_polygon_[j];
-        if ((a.y() > q.y()) != (b.y() > q.y()) and
-            q.x() < (b.x() - a.x()) * (q.y() - a.y()) / (b.y() - a.y() + 1e-12f) + a.x())
-            inside = not inside;
-    }
-    if (not inside) return 0.0f;                          // outside the layout: the room explains it, not a bed
-    const auto w = nearest_wall(q);
-    if (not w.ok) return 1.0f;
-    const float d = (q - w.p).norm();                     // distance in from the boundary
-    // Reuse the flush factor's own scale: within AI2WallReachM of the boundary you are effectively AT the wall
-    // (that is precisely what that constant means), so no new knob. A real bed's mask centroid sits well
-    // beyond it — a front-only view is ~a depth in — and keeps ~full support.
-    const float reach = std::max(1e-3f, cfg_.ai2_wall_reach_m);
-    return 1.0f - std::exp(-(d * d) / (2.0f * reach * reach));
+    // Reuse the flush factor's own scale: within AI2WallReachM of the boundary you are effectively AT the wall (that is what that
+    // constant means), so no new knob. A class that hangs flush on a wall belongs there (rc::wall_birth_support, 12-29).
+    if (not have_room_geometry_) return 1.0f;
+    return rc::wall_birth_support(room_polygon_, q, cfg_.ai2_wall_reach_m, rc::wall_mount(cfg_));
 }
 
 // ─── Inference ────────────────────────────────────────────────────────────────────────────────────
@@ -1724,7 +1748,11 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
         // The class's belief parameters: ONE builder (countable_belief_params.h), shared with the tests (UB1). The vertical span is the
         // INSTANCE's (OF1): seeded at its birth (CountableConfig::birth_span) and carried forward, never re-read from the config.
         CountableBeliefParams p = rc::countable_belief_params(cfg_, have_room_geometry_, beam_config_);
-        p.set_span(inst.ai2_belief.params().span());
+        {
+            auto span = inst.ai2_belief.params().span();
+            observe_height(inst, span, birth_cloud, 1.0f);   // 12-28: the first look at a hanging object's own height, before its seed is placed
+            p.set_span(span);
+        }
         inst.ai2_belief = CountableBelief(s0, p);
         const bool mode_say = not birth_mode_logodds.isZero(0.0f);
         if (cfg_.support_block.has_value())
@@ -2315,6 +2343,13 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
             inst.noise_scale.set_prior_mean(rc::fe::class_hyperprior_mean(others));
             inst.noise_scale.forget(double(not frame.points.empty() ? frame.rho_cam[0] : frame.rho_L[0]));
             frame.noise_scale = cfg_.noise_scale_in_r ? static_cast<float>(inst.noise_scale.lambda()) : 1.0f;
+        }
+        // 12-28: a hanging object's own height, learned from the same look and staged before the update that reads it (one picture, one look:
+        // the picture the object was born from is already in).
+        if (auto span = inst.ai2_belief.params().span(); observe_height(inst, span, frame.points, frame.rho_cam[2]))
+        {
+            if (inst.replay) inst.replay->own_height(span.extent_m, span.extent_var);
+            inst.ai2_belief.set_own_height(span.extent_m, span.extent_var);
         }
         // Divergence safety net: see update_guarded above (snapshot, update, step-bound reject).
         if (update_guarded(frame))

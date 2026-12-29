@@ -1,0 +1,139 @@
+# bathroom_vanity.concept.toml — STAGED by tools/class_gen/assemble_manifest.py from a skeleton drafted by claude-opus-5-5 and sourced numbers.
+# Every number carries its why/source. 'FLAG:' marks a family hyperprior or an uncited convention.
+# OWNER-SET (not derived): none
+# Skeleton drafted by: claude-opus-5-5. Its rationale: one solid box, the drafted parts have no sourced sizes; A bathroom vanity is a plumbed floor-standing cabinet fixed flush to the wall, with doors and a basin used from the front, so it has a front, is built in and needs front clearance. Its shape is a cabinet below a full-envelope countertop with the faucet rising at the back.
+
+[concept]
+name = "bathroom_vanity"
+graph_type = "object"
+subtype = "bathroom_vanity"
+agent_id = 42
+
+[model]
+shape = "solid_box"
+support = "floor_anchored"
+state = ["cx", "cy", "H", "w", "h", "yaw"]
+symmetry = "none"
+opens = "front"
+
+[model.geometry]
+support = "floor_anchored"
+z_top_m = 0.86
+extent_m = 0.86
+from = "nominal"
+why = "FLAG: class prior from model knowledge (not a measurement) H: no rows in the sources table; the model's mean 0.86 and sd 0.05, 0.999 bounds [0.7174706322077062, 1.0273708622433972] from the matched-moment log-normal (the model's stated range 0.76..0.97 is not used as a bound); claude-opus-5-5 asked for the class's typical size by its label alone; note: Freestanding or built-in rectangular bathroom vanity cabinets with countertop, single- and double-sink, from compact 18-24 in units to 72 in double vanities. Height is to the countertop surface, excluding the faucet, backsplash-mounted mirror and wall cabinets. Corner, L-shaped and wall-hung floating units with large gaps are excluded."
+
+[prior.footprint]
+kind = "gaussian"
+dims = ["w", "h"]
+mean_m = 0.9
+std_m = 0.3
+depth_mean_m = 0.53
+depth_std_m = 0.04
+from = "nominal"
+why = "width: w = skeleton quantity width: FLAG: class prior from model knowledge (not a measurement) width: no rows in the sources table; the model's mean 0.9 and sd 0.3, 0.999 bounds [0.31313900785839777, 2.3280395661522166] from the matched-moment log-normal (the model's stated range 0.45..1.83 is not used as a bound); claude-opus-5-5 asked for the class's typical size by its label alone; note: Freestanding or built-in rectangular bathroom vanity cabinets with countertop, single- and double-sink, from compact 18-24 in units to 72 in double vanities. Height is to the countertop surface, excluding the faucet, backsplash-mounted mirror and wall cabinets. Corner, L-shaped and wall-hung floating units with large gaps are excluded. || depth = skeleton quantity depth: FLAG: class prior from model knowledge (not a measurement) depth: no rows in the sources table; the model's mean 0.53 and sd 0.04, 0.999 bounds [0.41869515818093367, 0.6670940814323983] from the matched-moment log-normal (the model's stated range 0.4..0.61 is not used as a bound); claude-opus-5-5 asked for the class's typical size by its label alone; note: Freestanding or built-in rectangular bathroom vanity cabinets with countertop, single- and double-sink, from compact 18-24 in units to 72 in double vanities. Height is to the countertop surface, excluding the faucet, backsplash-mounted mirror and wall cabinets. Corner, L-shaped and wall-hung floating units with large gaps are excluded."
+
+[prior.height]
+kind = "gaussian"
+dims = ["H"]
+mean_m = 0.86
+std_m = 0.05
+band_top_m = 1.0273708622433972   # compute band at the CHOSEN 0.999 coverage level
+from = "nominal"
+why = "FLAG: class prior from model knowledge (not a measurement) H: no rows in the sources table; the model's mean 0.86 and sd 0.05, 0.999 bounds [0.7174706322077062, 1.0273708622433972] from the matched-moment log-normal (the model's stated range 0.76..0.97 is not used as a bound); claude-opus-5-5 asked for the class's typical size by its label alone; note: Freestanding or built-in rectangular bathroom vanity cabinets with countertop, single- and double-sink, from compact 18-24 in units to 72 in double vanities. Height is to the countertop surface, excluding the faucet, backsplash-mounted mirror and wall cabinets. Corner, L-shaped and wall-hung floating units with large gaps are excluded."
+
+[prior.depth_observability]
+kind = "conditional_precision"
+dim = "h"
+precision = 20000.0
+observed_band_m = 0.10
+from = "nominal"
+why = "sensor-geometry constant, the same on every box card (toilet, bed, nightstand, refrigerator): a view whose cloud spreads less than observed_band_m in depth is ONE flat face, so depth is held at the class prior until a view spans it; the band is the cloud flatness, not the object size"
+
+[prior.top]
+kind = "two_sided_anchor"
+dim = "H"
+precision = 10000.0
+margin_m = 0.02
+target = "observed_robust_top"
+from = "nominal"
+why = "box-model constant copied from toilet"
+
+[prior.attachment]
+kind = "wall_flush"
+face = "back"
+precision = 400.0
+reach_m = 0.25
+no_cross_precision = 2000.0
+class_prior = 0.97
+from = "nominal"
+why = "FLAG: uncited convention copied from toilet: precision, reach, no-cross precision; no stand-off declared (not in the skeleton). class_prior: FLAG: P(against a wall) from model knowledge of the class (not measured): claude-opus-5-5 asked by the class label alone; note: Vanities need water supply and drain lines that come out of the wall, so they are almost always installed with their back flush against a bathroom wall, often with a backsplash. Free-standing island vanities are very rare."
+
+[prior.alignment]
+kind = "room_axis"
+fold = 2
+std_deg = 3.0
+from = "nominal"
+why = "room_axis is emitted for every class: furniture stands square to the walls. The fold is the skeleton own (4 = the yaw is only fixed mod 90 degrees, so it never decides front/back; 2 = mod 180); a c2v skeleton must say 4 (validate)"
+source = "uncited convention (WD3 flag): 3 deg copied from the toilet manifest; not measured, no source read."
+
+[prior.clearance]
+kind = "facing_free_space"
+face = "front"
+gain_nats = 3.0
+from = "nominal"
+why = "FLAG: uncited convention copied from toilet: the gain; the face comes from the skeleton"
+
+[prior.permanence]
+from = "nominal"
+move_rate_per_day = 0.00014
+move_scale_m = 0.1
+move_scale_rad = 0.1
+source = "FLAG: family hyperprior built_in.permanence: uncited convention: a plumbed-in or built-in object is moved only in a renovation, about once in 20 years, and then only by about 0.1 m. Not measured, not from a source."
+
+[prior.identity]
+kind = "shape_log_evidence_ratio"
+aspect_scale = 0.15
+size_scale = 0.12
+alt_size_scale = 0.50
+height_min_m = 0.7174706322077062
+height_soft_m = 0.05
+from = "nominal"
+why = "aspect/size scales: box-model constants copied from toilet. height_min_m = the class height prior lower bound exp(mean_log - t_(nu,0.999)*scale_log), the log-space predictive bound, positive by construction (hyperprior: uniform lower bound), at the CHOSEN 0.999 coverage; height_soft_m = the height predictive sd (not copied)"
+
+[prior.class]
+kind = "label_reliability"
+p_label_true = 0.8
+from = "nominal"
+why = "FLAG: family hyperprior floor_furniture.class: uncited convention: the countable classes' default label reliability (owner 2026-11-14)"
+
+[prior.explaining_away]
+kind = "known_surface_mixture"
+source = "room.walls"
+weight = 0.25
+sigma_m = 0.05
+one_sided = true
+from = "nominal"
+why = "box-model constant copied from toilet"
+
+[sensing]
+primary = "zed.masks:bathroom vanity"
+secondary = ["lidar3d.helios", "zed.rgb"]
+peripheral = "ricoh.bearing"
+
+[shape]
+from = "nominal"
+solid = "parts"
+why = "the parts are the skeleton's, with fractions computed from the sourced means"
+layer_spread_m = [0.02, 0.02, 0.0, 0.03, 0.04, 0.0]
+layer_spread_source = "FLAG: model knowledge of the class (not measured): claude-opus-5-5 asked by the class label alone; layers: The countertop overhangs the cabinet base by about 1-2 cm on each exposed side and about 2-4 cm at the front. The toe kick is recessed about 5-8 cm at the bottom front. Door and drawer fronts and handles protrude slightly from the cabinet face. The backsplash is a thin layer at the rear."
+
+[[shape.part]]
+name = "body"
+x_f = 0.0
+y_f = 0.0
+w_f = 1.0
+h_f = 1.0
+z0_f = 0.0
+z1_f = 1.0
+why = "x_f = {centre} = 0.0; y_f = {centre} = 0.0; w_f = {width}/{width} = 1.0; h_f = {depth}/{depth} = 1.0; z0_f = {zero} = 0.0; z1_f = {full} = 1.0"

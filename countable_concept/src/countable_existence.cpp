@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "countable_fitter.h"                                    // rc::CountableFitter (instances, silhouette)
+#include "countable_birth_seed.h"                                // rc::wall_mount
 #include "countable_existence_model.h"                           // rc::countable::existence — THE model
 #include "../../common/footprint/footprint.h"                    // rc::geom::corners
 #include "../../common/dashboard/evidence_monitor.h"             // rc::EvidenceGlobals
@@ -165,7 +166,7 @@ void CountableExistence::update_and_remove(CountableFitter& fitter, bool fresh_m
         if (on_record_)
             rec.nodes.push_back({ip->existence.logodds(), ip->class_belief.logodds(), ip->ex_run, ip->label_in_occupancy, ip->label_prior_L});
     }
-    const ex::Params prm{hazard_, cfg_.tracker_gate_mahalanobis, R2, &cfg_.look_acf};
+    const ex::Params prm{hazard_, cfg_.tracker_gate_mahalanobis, R2, &cfg_.look_acf, rc::wall_mount(cfg_)};
     const auto res = ex::step(looks, st, class_cells_, prm, poly);
 
     std::vector<std::uint64_t> doomed;

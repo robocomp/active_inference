@@ -43,6 +43,7 @@ inline rc::rtcov::Se3Var published_pose_cov(const Eigen::Matrix<float, 6, 6>& Ss
     Eigen::Matrix3f T = J * Ss * J.transpose();
     T(0, 0) += chain_var.x();
     T(1, 1) += chain_var.y();
+    if (span.hangs()) T(2, 2) += base_scale * span.extent_var;    // the underside H − e: e is learned beside θ (0 for a class constant)
     if (span.rests_on()) T(2, 2) += base_scale * span.base_var;   // the support top's own variance (rc::rt_var_z), on the same scale
     rc::rtcov::Se3Var v = rc::rtcov::Se3Var::from_translation_block(T, yaw_marginal_var);
     v.xyz_yaw = J * Ss.col(5);

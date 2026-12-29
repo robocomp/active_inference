@@ -25,6 +25,7 @@
 #include <Eigen/Dense>
 
 #include "countable_existence_model.h"                     // rc::countable::existence (THE model)
+#include "countable_wall_mount.h"                          // rc::mounted_in_room
 #include "countable_class_evidence.h"                      // rc::countable::existence_p
 #include "../../common/capture_clock/capture_clock.h"      // rc::capture::LookAcf
 #include "../../common/existence_belief/existence_belief.h"
@@ -71,6 +72,7 @@ struct Params
     double gate_chi2 = 0.0;                      // the tracker's Mahalanobis gate
     float  R2 = 0.0f;                            // the tracker's detection noise, squared
     const rc::capture::LookAcf* acf = nullptr;   // the look autocorrelation (null or invalid ⇒ ρ = 0)
+    rc::WallMount mount{};                       // a class that hangs flush on a wall belongs to the room at its wall (default: not mounted)
 };
 
 // Pass 2's result per node (index-aligned with the looks).
@@ -183,7 +185,7 @@ inline std::vector<LookOut> step(std::span<const LookIn> looks, std::span<const 
         o.L = st[n].occ->logodds();
         o.own = own;
         o.absent_q = absent.q;
-        o.in_room = in_room_mass(poly, lk.mean, lk.P);
+        o.in_room = rc::mounted_in_room(in_room_mass(poly, lk.mean, lk.P), poly, lk.mean, lk.P, prm.mount);
         // the decision (owner 12-19 option 2, read 12-20): keep while the OCCUPANCY data favour the object, p_occ·in-room ≥ ½ (L ≥ 0).
         // The class factor does not enter: it has its own removal on its own evidence (apply_class_factor). With the product here a
         // newborn (L_occ 0, p_label_true 0.8) started at 0.4, on the deletion side (live 12-20: "removing sofa … L=0.3").

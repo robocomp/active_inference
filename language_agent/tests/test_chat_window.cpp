@@ -9,7 +9,10 @@
 #include <QApplication>
 #include <QDir>
 #include <QScreen>
+#include <QSettings>
+#include <QSplitter>
 #include <QTemporaryDir>
+#include <QTextBrowser>
 
 namespace
 {
@@ -76,6 +79,46 @@ int main(int argc, char** argv)
         w.show_canvas();
         QApplication::processEvents();
         assert(w.width() > left_w); ++checks;
+    }
+    // ── the saved canvas is nearly as wide as the window (live 12-28: 791 in 814): the text stays readable ───────
+    {
+        rc::chat::ChatWindow w({});
+        w.setAttribute(Qt::WA_DontShowOnScreen);
+        w.show();
+        w.show_canvas();
+        w.resize(814, 600);
+        QApplication::processEvents();
+        closed_width(w);
+    }
+    {
+        QSettings settings(QStringLiteral("RoboComp"), QStringLiteral("language_agent"));
+        settings.setValue(QStringLiteral("chat_window/canvas_width"), 791);
+        settings.setValue(QStringLiteral("chat_window/canvas_open"), true);
+        settings.sync();
+        rc::chat::ChatWindow w({});
+        w.setAttribute(Qt::WA_DontShowOnScreen);
+        w.show();
+        w.show_canvas();
+        QApplication::processEvents();
+        // a collapsed pane keeps its nominal width off screen: the splitter knows what is really shown
+        auto* split = w.findChild<QSplitter*>();
+        const int readable = w.findChild<QTextBrowser*>()->minimumWidth();
+        assert(split->sizes().front() >= readable); ++checks;
+        split->setSizes({0, w.width()});       // dragging the handle to the edge does not hide it either
+        QApplication::processEvents();
+        assert(split->sizes().front() >= readable); ++checks;
+        w.close();
+    }
+    {   // the window is narrower than the canvas it is told to hold
+        QSettings settings(QStringLiteral("RoboComp"), QStringLiteral("language_agent"));
+        settings.setValue(QStringLiteral("chat_window/canvas_width"), 1200);
+        settings.sync();
+        rc::chat::ChatWindow w({});
+        w.setAttribute(Qt::WA_DontShowOnScreen);
+        w.show();
+        w.show_canvas();
+        QApplication::processEvents();
+        assert(w.findChild<QSplitter*>()->sizes().front() >= w.findChild<QTextBrowser*>()->minimumWidth()); ++checks;
     }
     std::println("test_chat_window: {} checks passed", checks);
 }

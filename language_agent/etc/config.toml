@@ -56,6 +56,10 @@ Emergency = 500
 Verbose = false
 
 [LLM]
+# Chat backend. "ollama" (default): a local/remote model served by ollama, the keys below. "anthropic": the Claude API
+# (streaming), the anthropic_* keys at the end of this section. Credentials are NEVER in this file: env ANTHROPIC_API_KEY
+# if set, else the `ant auth login` OAuth profile (the agent runs `ant auth print-credentials` for a short-lived token).
+backend = "ollama"
 url = "http://192.168.1.35:11434"
 # qwen3-vl:8b-INSTRUCT (2026-10-12): one model for chat AND the look() camera tool. Tool choice 36/36 vs qwen3:8b
 # 31/36 on tests/check_llm_tools.py, ~0.4 s median, 7.7 GiB VRAM (qwen3:8b: 6.2). ★NOT plain "qwen3-vl:8b": that tag is
@@ -89,6 +93,12 @@ keep_alive = "30m"
 # A draw() script is a few hundred tokens (a table of what the robot can do: up to ~850, eval 2026-10-19); at 400 it
 # was cut mid-call and ollama returned nothing. 1500 ≈ 15 s of a runaway.
 num_predict = 1500
+# --- backend = "anthropic" only (url/model/num_ctx/temperature/keep_alive/num_predict above are ollama's and are ignored) ---
+# Temperature is not sent (current Claude models reject it); first_token_timeout_ms / transfer_timeout_ms above apply.
+#anthropic_model = "claude-sonnet-5-5"
+#anthropic_planner_model = ""        # empty = anthropic_model
+#anthropic_max_tokens = 4096
+#anthropic_effort = "low"            # output_config.effort
 
 [Skills]
 # Notes the model reads only when needed (use_skill): each *.md has a `description:` front matter listed in the system prompt.
@@ -140,6 +150,9 @@ look_jpeg_quality = 85
 # or one the model writes) against a snapshot of the world (src/canvas_snapshot.h). The script runs as python3 -I in a
 # systemd user scope (MemoryMax), in a network namespace when the kernel allows it, and is killed after timeout_ms.
 dir = "canvas"
+# Saved drawing scripts (the save_drawing tool and the canvas [Save] button): OUTSIDE any checkout, so every worktree
+# and the main tree share one library. show lists them by name next to canvas/stock/.
+library_dir = "~/.local/share/robocomp/canvas_library"
 timeout_ms = 10000
 # Live drawings: the camera is shown directly (no Python); a script redraws in a persistent worker (~45 ms for the
 # room layout), skipping ticks while one is in flight, so a slow script sets its own pace.
@@ -177,3 +190,20 @@ reference_turn_rps = 1.0
 slower_fraction = 0.5
 # slow_near with no radius said: the distance over which the slow-down fades.
 slow_near_radius_m = 1.0
+
+[ConceptLoop]
+# The concept-creation loop (docs/superpowers/specs/2026-12-19-concept-creation-loop-design.md). OFF in the committed file:
+# only the live test turns it on. When on, a stable unexplained cluster that retina gives a name is
+# offered as a new concept; the new agent runs on trial until the developer says it is right (2026-12-27-new-concepts-design.md).
+Enabled = false
+# How long a new agent on trial may show nothing before the chat says what is missing and offers to stop it (once).
+ConfirmTimeoutS = 180
+RunsDir = "etc/concept_runs"
+Python = "python3"
+# The checkout holding tools/class_gen (language_agent runs from <checkout>/language_agent).
+Repo = ".."
+# Its [Yolo] accepted_labels (normalised like retina does) is the vocabulary the VLM must answer from.
+RetinaConfig = "../retina/etc/config.toml"
+# A create / install driver still running after this is terminated and the stage reports failed. 3600 s: create = Gemma
+# draft + web search + up to 3 Claude review rounds + the 20-seed fit gate; install only links the agent folder and writes files (no compile).
+DriverTimeoutS = 3600

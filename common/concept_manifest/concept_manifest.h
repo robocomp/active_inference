@@ -123,6 +123,7 @@ struct Geometry
     Support support   = Support::unknown;
     float   z_top_m   = 0.0f;   // top of the body above the FLOOR (floor_anchored/leg_supported/hangs)
     float   extent_m  = 0.0f;   // vertical extent of the body
+    float   extent_std_m = 0.0f;   // hangs: the spread of that extent over the class; stated ⇒ learned per object (12-28), 0 ⇒ a constant
     From    from      = From::unknown;
     bool    valid     = false;  // false ⇒ nothing declared; the agent keeps its own defaults and says so
 
@@ -179,6 +180,7 @@ inline Geometry load_geometry(const std::string& path, std::string_view concept_
     g.support  = support_from(gets("model.geometry.support"));
     g.z_top_m  = getf("model.geometry.z_top_m",  0.0f);
     g.extent_m = getf("model.geometry.extent_m", 0.0f);
+    g.extent_std_m = getf("model.geometry.extent_std_m", 0.0f);
     g.from     = from_of(gets("model.geometry.from"));
     // `resolved` and `rests_on` are DECLARED but carry no class-level span, so they are not "valid" for span purposes — has_span()
     // is the question a caller actually has, and it is false for unknown, resolved and rests_on.

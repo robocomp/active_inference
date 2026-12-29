@@ -119,6 +119,8 @@
 // usual 2.2e-13 — nothing outside the damped path moved.
 //      ./engine_golden_test --record   (rewrite the golden file; only for a change that is MEANT to move the trajectory)
 //      ./engine_golden_test --base     (WD1 continuity: σ_φ = 0 against the W = 1 engine with the ruling's parallel term)
+// Re-recorded 2026-12-28 for the double-precision information sums (owner-approved; persistent_engine.h): max change free energy 4e-7, theta 3e-6,
+// P diagonal 3e-7. Recorded by a build with ONLY that change, so the own height of hanging objects and the given shape are held to it too.
 #include <algorithm>
 #include <cmath>
 #include <cstdint>

@@ -1,0 +1,45 @@
+{
+  "class": "crate",
+  "family": "on_furniture",
+  "mobility": "movable",
+  "model": {
+    "shape": "solid_box",
+    "support": "rests_on",
+    "symmetry": "none",
+    "opens": "none"
+  },
+  "attachment": {
+    "kind": "none",
+    "face": "none"
+  },
+  "alignment_fold": 2,
+  "clearance_face": "none",
+  "parts": [
+    {
+      "name": "body",
+      "x_f": "{centre}",
+      "y_f": "{centre}",
+      "w_f": "{crate_w}/{crate_w}",
+      "h_f": "{crate_d}/{crate_d}",
+      "z0_f": "{zero}",
+      "z1_f": "{full}"
+    }
+  ],
+  "measurements": [
+    {
+      "quantity": "crate_w",
+      "meaning": "width",
+      "used_by": [
+        "body"
+      ]
+    },
+    {
+      "quantity": "crate_d",
+      "meaning": "depth",
+      "used_by": [
+        "body"
+      ]
+    }
+  ],
+  "rationale": "synthetic test class: one box that rests on furniture"
+}

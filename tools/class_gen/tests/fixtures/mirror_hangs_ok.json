@@ -1,0 +1,45 @@
+{
+  "class": "mirror",
+  "family": "wall_mounted",
+  "mobility": "movable",
+  "model": {
+    "shape": "solid_box",
+    "support": "hangs",
+    "symmetry": "none",
+    "opens": "none"
+  },
+  "attachment": {
+    "kind": "wall_flush",
+    "face": "back"
+  },
+  "alignment_fold": 2,
+  "clearance_face": "front",
+  "parts": [
+    {
+      "name": "body",
+      "x_f": "{centre}",
+      "y_f": "{centre}",
+      "w_f": "{mirror_w}/{mirror_w}",
+      "h_f": "{mirror_d}/{mirror_d}",
+      "z0_f": "{zero}",
+      "z1_f": "{full}"
+    }
+  ],
+  "measurements": [
+    {
+      "quantity": "mirror_w",
+      "meaning": "width",
+      "used_by": [
+        "body"
+      ]
+    },
+    {
+      "quantity": "mirror_d",
+      "meaning": "depth",
+      "used_by": [
+        "body"
+      ]
+    }
+  ],
+  "rationale": "one flat body on a wall"
+}

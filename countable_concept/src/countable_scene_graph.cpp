@@ -162,12 +162,13 @@ void CountableSceneGraph::step_write_model(CountableInstance& inst, DSR::Node& n
     // oscillating fit each frame made the viewer bed jitter). The old separate 5 cm RT corner band is retired here (countable objects
     // only): it let a neighbour read a stale centre with fresh extents. The write needs the room node (the RT edge's parent); without
     // it NOTHING of the solid is written this cycle and last_solid is kept, so the whole solid goes out together once it appears.
-    const auto span = inst.ai2_belief.params().span();
+    const auto span = rc::published_span(inst);
+    const bool base_moves = span.rests_on() or rc::countable::learns_own_height(span);   // the underside is not a function of H alone
     const bool room_ok = room_id != 0 and rt_api_ and G_->get_node(room_id).has_value();
     // Fable step 1, invariant I7: a node's geometry and σ are a POSTERIOR or nothing. Until the fit has absorbed one update (converged),
     // the mean is the seed and the covariance the prior's moment about it (sofa_11 published w 0.30 with σ_w 1.73): write neither.
     const bool absorbed = inst.ai2_initialized and inst.ai2_belief.absorbed_updates() > 0;
-    const bool geometry_changed = absorbed and room_ok and rc::solid_changed(s, span.base_m, span.rests_on(), inst.last_solid, inst.pub_eps);
+    const bool geometry_changed = absorbed and room_ok and rc::solid_changed(s, span.z0(s.countable_height), base_moves, inst.last_solid, inst.pub_eps);
 
     // Geometry attributes + mesh (+ the RT pose below, after the node update): all or nothing.
     if (geometry_changed)
@@ -176,19 +177,23 @@ void CountableSceneGraph::step_write_model(CountableInstance& inst, DSR::Node& n
         G_->add_or_modify_attrib_local<depth_m_att> (node, s.h);
         // the body's extent above its origin: H floor-anchored, the class extent e hanging (origin = the underside), H − b resting
         // on a support at b (origin = the support top) — the instance's span
-        G_->add_or_modify_attrib_local<height_m_att>(node, inst.ai2_belief.params().span().height(s.countable_height));
+        G_->add_or_modify_attrib_local<height_m_att>(node, span.height(s.countable_height));
         G_->add_or_modify_attrib_local<model_generation_att>(node, ++inst.model_generation);
         write_countable_mesh(inst, node);   // mesh for the retina 3D viewer
-        inst.last_solid = rc::written_solid_of(s, span.base_m, inst.pub_eps);
+        inst.last_solid = rc::written_solid_of(s, span.z0(s.countable_height), inst.pub_eps);
     }
     // NI1 v3 R16: the DATA-ONLY solid, for the neighbours' recursions (countable_data_solid.h) — the belief's own state, not the
     // projection; written on the same resolution as the published solid, in the same node update. Without NI it equals the published.
     if (room_ok)
-        if (const auto& d = inst.model.state(); rc::solid_changed(d, span.base_m, span.rests_on(), inst.last_data_solid))
+    {
+        const auto& d = inst.model.state();
+        const auto own = inst.ai2_belief.params().span();   // the belief's own, not the one given out
+        if (rc::solid_changed(d, own.z0(d.countable_height), base_moves, inst.last_data_solid))
         {
-            G_->add_or_modify_attrib_local<data_solid_att>(node, rc::pack_data_solid(d, span));
-            inst.last_data_solid = rc::written_solid_of(d, span.base_m);
+            G_->add_or_modify_attrib_local<data_solid_att>(node, rc::pack_data_solid(d, own));
+            inst.last_data_solid = rc::written_solid_of(d, own.z0(d.countable_height));
         }
+    }
     G_->add_or_modify_attrib_local<free_energy_att>(node, free_energy);
     // Inferred shape subtype (round/square), chosen by free-energy model evidence in CountableFitter::evaluate_shape.
     // The retina reads this to render the matching mesh (disc vs box).
@@ -350,7 +355,7 @@ void CountableSceneGraph::write_rt_covariance(std::uint64_t room_id, CountableIn
     const Eigen::Matrix<float, 6, 6> Ss = rc::scaled_covariance(S, scale);
     // OF1: the instance's span (a resting body's base is its own, the support mixture's moment-matched b̄, σ_b²); the RT z is its BASE
     // (countable_pose_cov.h: 0 floor-anchored, H − e hanging, b̄ resting with σ_b² added).
-    const auto span = inst.ai2_belief.params().span();
+    const auto span = rc::published_span(inst);
     // MARGINAL yaw variance: within-mode Σ(5,5) + discrete-mode entropy p(1−p)(π/2)². A still-ambiguous near-square bed publishes an
     // honest ~45° (not the overconfident ~1° within-mode width) so the controller's uncertainty governor + epistemic planner know yaw
     // is unresolved. Collapses as evidence resolves the mode. See COUNTABLE.md.
@@ -377,7 +382,8 @@ void CountableSceneGraph::write_rt_covariance(std::uint64_t room_id, CountableIn
     if (const auto sd = rc::size_std_to_publish(cov_published, inst.size_std_published, Ss, span, own_prior_var); sd.has_value())
         if (auto node = G_->get_node(inst.node_id); node.has_value())
         {
-            G_->add_or_modify_attrib_local<size_std_m_att>(node.value(), *sd);
+            G_->add_or_modify_attrib_local<size_std_m_att>(node.value(), not inst.pub_kept ? *sd
+                : rc::given_size_std(*sd, inst.model.state(), rc::published_state(inst), span));   // about the size given out
             G_->update_node(node.value());
         }
 }
@@ -424,7 +430,7 @@ std::vector<float> CountableSceneGraph::make_countable_mesh(const CountableState
 
 void CountableSceneGraph::write_countable_mesh(CountableInstance& inst, DSR::Node& node)
 {
-    const std::vector<float> verts = make_countable_mesh(rc::published_state(inst), inst.ai2_belief.params().span());
+    const std::vector<float> verts = make_countable_mesh(rc::published_state(inst), rc::published_span(inst));
     G_->add_or_modify_attrib_local<mesh_vertices_att>(node, verts);
 }
 
@@ -440,7 +446,7 @@ void CountableSceneGraph::write_rt_pose(std::uint64_t room_id, CountableInstance
 
     const auto& s = rc::published_state(inst);   // NI1 v2: the projected pose (R12), else the data-only one
     // a RESTING body's origin z is its base b̄ (OF1), a hanging one's its underside, else the floor
-    const auto span = inst.ai2_belief.params().span();
+    const auto span = rc::published_span(inst);
     const float z = span.z0(s.countable_height);
 
     auto room_opt = G_->get_node(room_id);
