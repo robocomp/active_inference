@@ -92,7 +92,6 @@ public:
 
 private:
     std::vector<cv::Point> get_tray_mask_polygon(const cv::Size& image_size) const;
-    std::string normalize_yolo_label(const std::string& label) const;
     bool is_accepted_yolo_label(const std::string& label) const;
     // Label-normalize + accepted-label filter + same-label dedup + target-mask erode. Shared by the zed path
     // (which then ALSO applies self-body / tray-phantom suppression) and the ricoh strip path (which does not —

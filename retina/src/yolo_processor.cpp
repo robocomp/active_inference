@@ -1,4 +1,5 @@
 #include "yolo_processor.h"
+#include "label_names.h"
 #include "detection_dedup.h"
 
 #include <algorithm>
@@ -17,7 +18,7 @@ void YoloProcessor::configure(const Config& config)
 {
     config_ = config;
     for (auto& label : config_.accepted_labels)
-        label = normalize_yolo_label(label);
+        label = rc::normalized_label(label);
     std::sort(config_.accepted_labels.begin(), config_.accepted_labels.end());
     config_.accepted_labels.erase(std::unique(config_.accepted_labels.begin(), config_.accepted_labels.end()),
                                   config_.accepted_labels.end());
@@ -240,22 +241,6 @@ std::vector<cv::Point> YoloProcessor::get_tray_mask_polygon(const cv::Size& imag
     return polygon;
 }
 
-std::string YoloProcessor::normalize_yolo_label(const std::string& label) const
-{
-    std::string normalized = label;
-    std::transform(normalized.begin(), normalized.end(), normalized.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    // "coffee table" / "range hood" are names in the open-vocabulary household export
-    // (tools/export_yoloe_household.py); consumers key on "table" and "hood".
-    if (normalized == "dining table" or normalized == "coffee table")
-        return "table";
-    if (normalized == "range hood")
-        return "hood";
-    if (normalized == "tv")
-        return "monitor";
-    return normalized;
-}
-
 bool YoloProcessor::is_accepted_yolo_label(const std::string& label) const
 {
     if (config_.accepted_labels.empty())
@@ -270,7 +255,7 @@ void YoloProcessor::normalize_filter_and_erode(std::vector<SegDetection>& detect
     for (auto& detection : detections)
     {
         detection.raw_label = detection.label;
-        detection.label = normalize_yolo_label(detection.label);
+        detection.label = rc::normalized_label(detection.label);
     }
 
     // Second-best recovery: before dropping a detection whose TOP class is not whitelisted, check its
@@ -281,7 +266,7 @@ void YoloProcessor::normalize_filter_and_erode(std::vector<SegDetection>& detect
         {
             if (is_accepted_yolo_label(d.label) or d.second_class_id < 0)
                 continue;
-            const std::string second = normalize_yolo_label(d.second_label);
+            const std::string second = rc::normalized_label(d.second_label);
             if (is_accepted_yolo_label(second)
                 and (d.confidence - d.second_confidence) <= config_.second_best_margin)
             {
