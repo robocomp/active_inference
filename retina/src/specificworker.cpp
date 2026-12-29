@@ -215,6 +215,7 @@ void SpecificWorker::initialize()
     {
         rc::human_pose::YoloHumanProcessor::Config pose_config;
         pose_config.orientation_hz = params.HUMAN_ORIENTATION_HZ;
+        pose_config.reject_contradicted = params.HUMAN_REJECT_CONTRADICTED;
         pose_config.model_path    = params.HUMAN_POSE_MODEL_PATH;
         pose_config.conf_thresh   = params.HUMAN_POSE_CONF_THRESH;
         pose_config.iou_thresh    = params.HUMAN_POSE_IOU_THRESH;

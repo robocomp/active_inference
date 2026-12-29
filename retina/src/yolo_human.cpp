@@ -310,8 +310,7 @@ struct YoloHumanProcessor::Orientation {
     bool start(const cv::Mat &frame,std::uint64_t stamp) {
         if (job.valid()) {
             if (job.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready) return false;
-            job.get(); // discard timed-out capture
-            clockwise=!clockwise;
+            job.get(); // discard timed-out capture; keep direction so latency does not trigger a wrong-way miss
         }
         if (last && stamp>=last && stamp-last<interval) return false;
         last=stamp;
@@ -368,12 +367,15 @@ std::vector<PoseDetection> YoloHumanProcessor::detect_poses(const cv::Mat& rgb_f
     }
     auto fresh = detector_->detect(rgb_frame, /*is_rgb=*/false);
     if (orientation_) {
+        const auto upright=fresh.size();
         bool rotated=false;
         try { if (scheduled) rotated=orientation_->collect(fresh); }
         catch (const std::exception &e) {
             std::println(stderr,"[YoloHuman] rotation failed: {}",e.what());
         }
-        orientation_->tracks.merge(fresh,now_ms,rotated,config_.iou_thresh);
+        orientation_->tracks.merge(fresh,now_ms,rotated,config_.iou_thresh,
+                                   config_.suppress_split_fragments ? upright : 0,
+                                   config_.reject_contradicted ? upright : 0);
     }
     if (!fresh.empty())
     {

@@ -146,6 +146,9 @@ public:
         // decimated frame that momentarily misses the person doesn't blank the overlay (anti-flicker).
         std::uint64_t hold_ms = 500;
         int orientation_hz = 0;
+        bool suppress_split_fragments = true;
+        // Withhold an upright skeleton that a stronger rotated one contradicted. False: publish it as before.
+        bool reject_contradicted = true;
     };
 
     YoloHumanProcessor() = default;

@@ -121,6 +121,7 @@ struct RetinaParams
     // inference-bound; the hold above still bridges any resulting gaps.
     int         HUMAN_POSE_DECIMATION   = 1;               // HumanPose.decimation
     int         HUMAN_ORIENTATION_HZ    = 0;
+    bool        HUMAN_REJECT_CONTRADICTED = true;           // HumanPose.reject_contradicted
     bool HUMAN_DINO = true;
     // Per-joint confidence floor below which a keypoint is dropped (NaN) from the skeleton node.
     float       SKELETON_KP_CONF_MIN    = 0.30f;

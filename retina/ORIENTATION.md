@@ -19,6 +19,23 @@ The viewer may hold a pose across misses. A processed frame with no detections
 publishes an empty observation. Downstream posture and identity shadow settings
 are independent. No new posture is automatically promoted.
 
+### Contradicted upright skeletons
+
+The rotated pass covers only some captures. In between, the upright detector can
+return a weak, wrong skeleton for a person lying on their side. Both used to be
+published on one track, so the person appeared to jump.
+
+`reject_contradicted` in `[HumanPose]` is on by default. When both passes see one
+horizontal body in the same capture, with nearly equal boxes, and the stronger
+rotated skeleton places a shoulder or hip elsewhere, that upright reading is
+withheld while it keeps repeating. Nothing is published for the capture. A stored
+pose is compared and never replayed. The rule ends when the box moves, the joints
+agree, another lying person touches the box, or 400 ms pass without a new
+contradiction. The person keeps their track ID. The box, joint and time limits
+are the ones already used for split fragments. Set the key to `false` for the
+earlier behaviour. See the
+[side-lying repeat](../docs/experiments/attentive-robot/results/2026-12-29-side-lying-repeat.md).
+
 ## Regression check
 
 From the repository root with the local ONNX Runtime installation, run

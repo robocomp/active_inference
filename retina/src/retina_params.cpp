@@ -258,6 +258,8 @@ RetinaParams load_retina_params(const ConfigLoader& configLoader)
     cfgr.opt("HumanPose.dino", params.HUMAN_DINO, "Masked DINOv3 crops for shadow identity scoring");
     cfgr.opt("HumanPose.orientation_hz", params.HUMAN_ORIENTATION_HZ,
              "Auxiliary quarter-turn detector frequency in Hz, zero for upright only");
+    cfgr.opt("HumanPose.reject_contradicted", params.HUMAN_REJECT_CONTRADICTED,
+             "Withhold an upright skeleton that a stronger rotated one contradicted. False publishes it as before");
     cfgr.opt("HumanPose.decimation", params.HUMAN_POSE_DECIMATION,
             "HumanPose.decimation");
     cfgr.opt<float, double>("HumanPose.kp_conf_min", params.SKELETON_KP_CONF_MIN,
