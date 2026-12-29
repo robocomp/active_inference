@@ -409,7 +409,7 @@ float SpecificWorker::support_z_for(float cx, float cy, float z_min) const
 }
 
 std::vector<rc::SpecialistExplainer> SpecificWorker::build_explainers(
-    const Eigen::Vector2f& robot_xy, const std::vector<rc::SpecialistSdf>& objects) const
+    const Eigen::Vector2f& robot_xy, const std::vector<rc::SpecialistSdf>& objects, bool walls) const
 {
     std::vector<rc::SpecialistExplainer> ex;
     const auto& C = cfg_.cluster;
@@ -441,6 +441,7 @@ std::vector<rc::SpecialistExplainer> SpecificWorker::build_explainers(
     ex.push_back([rr2, robot_xy](const Eigen::Vector3f& p) { return (p.head<2>() - robot_xy).squaredNorm() < rr2; });
     // 3: ROOM WALLS — the room_concept delimiting polygon. A return outside the room, or within wall_margin of
     //    a wall edge, is explained by the room's wall model.
+    if (not walls) return ex;   // the shadow comparison brings its own
     const auto poly = read_room_polygon();
     const float wm = C.wall_margin_m;
     if (poly.size() >= 3)
@@ -950,11 +951,12 @@ void SpecificWorker::compute()
         // must avoid the whole object footprint regardless of what sits on it, and a per-cm z-ceiling on the
         // box top spuriously kept the entire tabletop whenever the fitted height was a few cm short.
         const float fitm = cfg_.cluster.explain_fit_margin_m;       // under-fit slack (< planner clearance)
-        const rc::OccupancyGrid::CellExplained cell_explained =
-            [&explainers, this, fitm](float x, float y, float zlo, float zhi) -> float
+        const auto explained_with = [this, fitm](const std::vector<rc::SpecialistExplainer>& hard) -> rc::OccupancyGrid::CellExplained
+        {
+            return [&hard, this, fitm](float x, float y, float zlo, float zhi) -> float
             {
                 const Eigen::Vector3f p(x, y, 0.5f * (zlo + zhi));
-                for (const auto& ex : explainers) if (ex(p)) return 1.0f;          // hard: floor/ceiling/robot/walls
+                for (const auto& ex : hard) if (ex(p)) return 1.0f;          // hard: floor/ceiling/robot/walls
                 // NOTE: the floor competes for evidence ONCE, at integration time (the per-return mixture
                 // responsibility in OccGridParams::floor_responsibility), and the log-odds then accumulate over
                 // time. Do NOT also apply that responsibility here. A cell that crossed occ_set in spite of the
@@ -975,6 +977,8 @@ void SpecificWorker::compute()
                 }
                 return pe;
             };
+        };
+        const rc::OccupancyGrid::CellExplained cell_explained = explained_with(explainers);
         // ★NO C-SPACE INFLATION (2026-08-20). inflate_radius_m (0.25 m, half a robot width) existed to
         // pre-clear the published component HULLS for the controller's planner. The controller now takes
         // the occupancy grid directly and applies the robot's true footprint itself, so inflating here
@@ -987,6 +991,11 @@ void SpecificWorker::compute()
         log_releases();                          // ...and WHY each cell removed this cycle was removed
         log_births();                            // ...and WHAT CREATED each cell that appeared
         dump_residual_cells(cell_explained);     // ...and WHERE they are, which a histogram cannot say
+        if (cfg_.wall_shadow and cfg_.grid_cell_dump_every_n > 0 and grid_diag_cycle_ % cfg_.grid_cell_dump_every_n == 0)
+        {
+            const auto no_walls = build_explainers(robot_xy, specialists, false);
+            shadow_wall_cells(cell_explained, explained_with(no_walls));
+        }
         static int gc = 0;
         if ((gc++ % 20) == 0)
         {
@@ -1221,6 +1230,7 @@ void SpecificWorker::integrate_zed_into_grid()
     // return is the longest ray the camera casts — precisely the one carrying the most free-space evidence. With
     // ZedInfraClears the classification becomes a mark_mask instead: the point is still raytraced, only its
     // endpoint is forbidden to assert occupancy. Same classifier, same marking, strictly more clearing.
+    if (cfg_.wall_shadow) shadow_zed_walls(pts, cam_origin, infra);
     std::vector<std::uint8_t> mark_mask;
     const std::vector<std::uint8_t>* mask_ptr = nullptr;
     if (cfg_.grid_zed_infra_clears)
@@ -1553,6 +1563,82 @@ std::pair<float, float> SpecificWorker::compute_pose_sigma() const
     // anisotropy the range-dependent term already dominates.
     const float var_pos = 0.5f * (std::max(0.0f, vxx) + std::max(0.0f, vyy));
     return {std::sqrt(var_pos), std::sqrt(std::max(0.0f, vth))};
+}
+
+// ── the wall by probability, in the shadow (spec 2026-12-29-wall-explanation, step 1) ────────────────────────────────
+
+rc::WallModel SpecificWorker::read_wall_model() const
+{
+    rc::WallModel w;
+    w.outline = read_room_polygon();
+    if (const auto room = room_node_id_ != 0 ? G->get_node(room_node_id_) : std::nullopt; room.has_value())
+        if (const auto c = G->get_attrib_by_name<delimiting_polygon_cov_att>(room.value()); c.has_value()) w.edge_cov = c->get();
+    const auto [sp, st] = compute_pose_sigma();
+    w.robot = robot_xy_; w.var_pos = sp * sp; w.var_theta = st * st;
+    return w;
+}
+
+void SpecificWorker::shadow_zed_walls(const std::vector<Eigen::Vector3f>& pts, const Eigen::Vector3f& cam, rc::ResidualClusterer::DepthInfraParams infra)
+{
+    const auto wall = read_wall_model();
+    if (not wall.usable()) return;
+    const auto now = rc::ResidualClusterer::infrastructure_mask(pts, cam, wall.outline, infra);
+    const auto rest = rc::ResidualClusterer::infrastructure_mask(pts, cam, {}, infra);   // floor and ceiling alone
+    const float cell = 0.05f;
+    for (std::size_t i = 0; i < pts.size(); ++i)
+    {
+        if (now[i] or not rest[i]) continue;                       // kept already, or not the walls' doing
+        const Eigen::Vector2f p = pts[i].head<2>();
+        if (not rc::ResidualClusterer::point_in_polygon(wall.outline, p)) continue;
+        const float r = (p - cam.head<2>()).norm(), s = infra.sigma0_m + infra.sigma_quad * r * r;
+        if (wall.probability(p, s * s) > 0.5f) continue;
+        auto& c = shadow_zed_[{static_cast<int>(std::floor(p.x() / cell)), static_cast<int>(std::floor(p.y() / cell))}];
+        ++c.hits; c.z = std::max(c.z, pts[i].z());
+    }
+}
+
+void SpecificWorker::shadow_wall_cells(const rc::OccupancyGrid::CellExplained& now, const rc::OccupancyGrid::CellExplained& without_walls)
+{
+    static std::ofstream f;
+    if (not f.is_open())
+    {
+        open_diag_csv(f, "etc/wall_shadow.csv");
+        if (not f.is_open()) return;
+        f << "cycle,room,source,x,y,z,hits,ships_now,p_wall,dist_wall_m,sigma_m\n";
+    }
+    const auto wall = read_wall_model();
+    static bool said = false;
+    if (not wall.usable())
+    {
+        if (not said) { said = true; std::println("[wall-shadow] the outline carries no usable covariance ({} vertices, {} values): the margin stands", wall.outline.size(), wall.edge_cov.size()); }
+        return;
+    }
+    const float cell = grid_.cell_size();
+    const float var = cfg_.cluster.explain_sensor_sigma_m * cfg_.cluster.explain_sensor_sigma_m + cell * cell / 12.0f;
+    const rc::OccupancyGrid::CellExplained by_model = [&](float x, float y, float zlo, float zhi) -> float
+    {
+        const Eigen::Vector2f p(x, y);
+        if (not rc::ResidualClusterer::point_in_polygon(wall.outline, p)) return 1.0f;
+        return std::max(wall.probability(p, var), without_walls(x, y, zlo, zhi));
+    };
+    const auto old_cells = grid_.residual_cell_centres_xyz(now), new_cells = grid_.residual_cell_centres_xyz(by_model);
+    const auto keys = [](const std::vector<float>& v) { std::set<std::pair<float, float>> k; for (std::size_t i = 0; i + 2 < v.size(); i += 3) k.emplace(v[i], v[i + 1]); return k; };
+    const auto ko = keys(old_cells), kn = keys(new_cells);
+    int more = 0, fewer = 0;
+    const auto line = [&](const char* source, float x, float y, float z, int hits, bool ships)
+    {
+        const auto w = wall.at({x, y});
+        f << grid_diag_cycle_ << ',' << room_node_id_ << ',' << source << ',' << x << ',' << y << ',' << z << ',' << hits << ',' << (ships ? 1 : 0) << ','
+          << wall.probability({x, y}, var) << ',' << w.d << ',' << std::sqrt(w.var + var) << '\n';
+    };
+    for (std::size_t i = 0; i + 2 < new_cells.size(); i += 3)
+        if (not ko.contains({new_cells[i], new_cells[i + 1]})) { ++more; line("grid", new_cells[i], new_cells[i + 1], new_cells[i + 2], 0, false); }
+    for (std::size_t i = 0; i + 2 < old_cells.size(); i += 3)
+        if (not kn.contains({old_cells[i], old_cells[i + 1]})) { ++fewer; line("grid", old_cells[i], old_cells[i + 1], old_cells[i + 2], 0, true); }
+    for (const auto& [k, c] : shadow_zed_) line("zed", (k.first + 0.5f) * 0.05f, (k.second + 0.5f) * 0.05f, c.z, c.hits, false);
+    std::println("[wall-shadow] cycle {}: {} cells more, {} fewer than the margin; {} cells the ZED would mark; reach data: P/A {:.2f} 1/m", grid_diag_cycle_, more, fewer, shadow_zed_.size(), wall.density());
+    shadow_zed_.clear();
+    f.flush();
 }
 
 void SpecificWorker::dump_residual_cells(const rc::OccupancyGrid::CellExplained& explained)

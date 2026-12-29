@@ -36,6 +36,8 @@
 
 #include "../../common/agent_presence_coordinator/agent_presence_coordinator.h"
 #include "../../common/instance_tracker/instance_tracker.h"
+#include <map>
+#include "wall_explanation.h"
 #include "residual_config.h"
 #include "residual_clusterer.h"
 #include "residual_occupancy_grid.h"   // PHASE-0 REBUILD: occupancy-grid safety layer
@@ -190,9 +192,16 @@ private:
     // Build the unified EXPLAINER list = room floor/ceiling/walls (from room_concept) + robot + the object
     // SDFs. The residual is every LiDAR return NO explainer accounts for — no geometric-threshold masks.
     std::vector<rc::SpecialistExplainer> build_explainers(const Eigen::Vector2f& robot_xy,
-                                                          const std::vector<rc::SpecialistSdf>& objects) const;
+                                                          const std::vector<rc::SpecialistSdf>& objects, bool walls = true) const;
     // Room delimiting polygon (room frame) for the clusterer's wall/outside reject; empty if unavailable.
     std::vector<Eigen::Vector2f> read_room_polygon() const;
+    /// The room's outline with its uncertainty and the robot's (wall_explanation.h), for the shadow comparison.
+    rc::WallModel read_wall_model() const;
+    /// What the probabilistic wall would change, without changing it: the ZED points it would let mark, and the cells it would ship.
+    void shadow_zed_walls(const std::vector<Eigen::Vector3f>& pts, const Eigen::Vector3f& cam, rc::ResidualClusterer::DepthInfraParams infra);
+    void shadow_wall_cells(const rc::OccupancyGrid::CellExplained& now, const rc::OccupancyGrid::CellExplained& without_walls);
+    struct ShadowCell { int hits = 0; float z = 0.0f; };
+    std::map<std::pair<int, int>, ShadowCell> shadow_zed_;   // cells (5 cm) the ZED would mark, since the last dump
     // DISSOLVE-on-explained-interior (the fission policy): retire an instance whose footprint centre a
     // specialist now explains (e.g. a table modelled inside a table+chairs blob) so the next cycle's
     // residual re-cluster rebuilds the survivors fresh.

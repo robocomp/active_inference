@@ -138,6 +138,7 @@ FloorSlope = 0.04             # REVERTED 0.10→0.04: the 0.10 band-aid was for 
 CeilZ = 1.80
 RobotRadiusM = 0.45
 WallMarginM = 0.35            # room delimiting-polygon wall model tolerance
+WallShadow = false            # also judge walls by probability and log the disagreements (spec 2026-12-29-wall-explanation); publishes nothing
 ExplainMarginM = 0.05         # object-surface claim tolerance (≈sensor noise; tight so on-table survives)
 # Object collapse is a SOFT marginalisation, not a margin: explained-probability = Φ(−sdf/σ_tot), where σ_tot is
 # the object's OWN published position covariance (rt_covariance, which already includes the localisation-chain

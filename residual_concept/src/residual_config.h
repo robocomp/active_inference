@@ -186,6 +186,9 @@ struct ResidualConfig
     // A height histogram cannot distinguish an unclaimed WALL from an unmodelled WARDROBE, and those need
     // opposite fixes; this writes each cell's distance to the room polygon and to the nearest object footprint.
     int   grid_cell_dump_every_n = 600;
+    // Spec 2026-12-29-wall-explanation: judge walls by wall_explanation.h too and write where it disagrees with WallMarginM
+    // (etc/wall_shadow.csv, on the cell dump's cycles). Nothing published changes.
+    bool  wall_shadow = false;
     // Robust infrastructure subtraction for the dense ZED cloud: floor/ceiling/wall removed with a band that
     // grows as the ZED's own depth noise (σ0 + q·range²), so a calibration offset / far-range blur can't leak.
     ResidualClusterer::DepthInfraParams zed_infra;
