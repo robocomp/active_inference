@@ -33,7 +33,7 @@ B=/home/pbustos/robocomp/components/active_inference
 # ★CONCEPT_WT, not WT (2026-11-14): the tour scripts EXPORT WT (= the fleet's rt-build worktree), which silently
 # overrode this default — objects_live1 ran with NO concept agent ("NO BINARY … skipped") and nobody saw them.
 WT=${CONCEPT_WT:-/home/pbustos/robocomp/components/active_inference.worktrees/phase0}
-CONCEPT_AGENTS=${CONCEPT_AGENTS:-"chair_concept table_concept bottle_concept hood_concept refrigerator_concept cabinet_concept nightstand_concept bed_concept toilet_concept bathtub_concept bathroom_vanity_concept mirror_concept"}
+CONCEPT_AGENTS=${CONCEPT_AGENTS:-"chair_concept table_concept bottle_concept hood_concept refrigerator_concept cabinet_concept nightstand_concept bed_concept toilet_concept bathtub_concept bathroom_vanity_concept mirror_concept potted_plant_concept"}
 COUNTABLE_AGENTS=${COUNTABLE_AGENTS-"hood_concept refrigerator_concept table_concept"}   # WD3 fix round 2 + TB1: default countable (see above)
 ALL="$CONCEPT_AGENTS"; [ -n "$LTOM" ] && ALL="$ALL ltom_agent"
 comm_of() { echo "${1:0:15}"; }   # the kernel's process name is the first 15 characters (pgrep/pkill -x match it)
