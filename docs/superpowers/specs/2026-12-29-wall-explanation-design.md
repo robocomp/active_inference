@@ -1,6 +1,6 @@
 # The wall explains a point by probability, not by a distance
 
-Status: DRAFT for the owner, 2026-12-29. Nothing is built. Component: `residual_concept`.
+Status: CLOSED 2026-12-29, step 1 FAILED its pass rule, the switch stays OFF (result at the end). Approved by the owner the same day. Component: `residual_concept`.
 
 ## Why
 
@@ -98,3 +98,18 @@ here.
 - `pi = 0.5`.
 - The ZED marking changes together with the read-out. Alone, the read-out would show only what the LiDAR marks.
 - Existing margin keys stay, used only when the covariance is missing or the switch is off.
+
+## Result of step 1 (tour ncWall1, 2026-12-29, 3/3 legs, 4 room visits)
+
+FAILED: groups of changed cells that last more than one dump lie on bare wall. The switch stays off and the line is closed.
+
+- **ZED marks (the larger part).** 235 lasting groups, 9582 cells; 60 % of the cells are more than 0.25 m from every listed object. They follow the
+  bare walls of all three rooms, both sides of the free-standing wall at x = -4.3 included, for up to 14 of 45 dumps. 44 % of the per-dump marks
+  are a single return, so the read-out is stricter than the grid would be; a wall-long group is still on bare wall by the rule fixed beforehand.
+- **LiDAR grid cells.** 84 lasting groups, 1269 cells. Most lie on real things that today's margin hides: the charger, the bathroom plant, the
+  bedroom plant, the TV stand, the desk, a radiator (65 cells in 45 of 45 dumps). One group, 61 cells for up to 12 of 39 dumps, runs along the
+  bathroom's bare wall at y = 9.15. One, in 45 of 45 dumps, is the closed door DOOR_0. A strip on the west wall (x = -8.2, y 1.4 to 3.1) was not identified.
+- Distances use footprints of the world file, some entered by hand (cabinets, wardrobe, plants), so the shares are approximate; the verdict does
+  not depend on them.
+
+Data: `crossing/ncWall1_p1/keep/` (`wall_shadow.csv`, `wall_groups.py`, `wall_groups.csv`, `wall_groups.png`).
