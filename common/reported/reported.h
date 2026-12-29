@@ -7,6 +7,7 @@
 #include <array>
 #include <charconv>
 #include <cmath>
+#include <cstdint>
 #include <optional>
 #include <span>
 #include <string>
@@ -35,6 +36,7 @@ inline Family family_of(Predicate p)
 }
 
 struct Report { Predicate predicate = Predicate::gone; std::string target; };
+struct OpenReport { std::uint64_t stamp = 0; Report report; double nats = 0.0; };   // as LTOM publishes it (report_nodes.h)
 
 inline const char* predicate_name(Predicate p)
 {

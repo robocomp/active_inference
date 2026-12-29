@@ -6,37 +6,26 @@
 //   places       places whose masks are this agent's although retina gives them another class's label
 //   about_mine   the answers about an object this agent holds or will hold there
 // An answer acts by its PLACE, not by the object's name: names are given again after a restart.
-#include <cmath>
-#include <cstdint>
-#include <optional>
 #include <span>
 #include <string>
 #include <vector>
 
 #include "countable_tracker_cycle.h"   // trk::Denial
+#include "../../common/reported/class_answers.h"
 #include "label_claim.h"               // rc::ClaimedPlace, rc::place_track
 
 namespace rc::countable::reports
 {
-struct ClassReport { std::uint64_t stamp = 0; rc::reported::ClassClaim claim; bool is = true; double nats = 0.0; };
+using rc::reported::ClassReport;
+using rc::reported::class_report;
 struct ClassView { std::vector<trk::Denial> denials; std::vector<rc::ClaimedPlace> places; std::vector<ClassReport> about_mine; };
 
-/// nullopt: not an answer about a class, or one without a place or a finite weight.
-inline std::optional<ClassReport> class_report(rc::reported::Predicate p, std::string_view target, double nats, std::uint64_t stamp)
-{
-    using rc::reported::Predicate;
-    if ((p != Predicate::is_a and p != Predicate::is_not) or not std::isfinite(nats)) return std::nullopt;
-    auto c = rc::reported::decode_class(target);
-    if (not c or not c->place) return std::nullopt;
-    return ClassReport{stamp, std::move(*c), p == Predicate::is_a, nats};
-}
-
+/// The answers are settled first: a newer one at the same place corrects the older ones (class_answers.h).
 inline ClassView view_of(std::span<const ClassReport> open, const std::string& own_class)
 {
     ClassView v;
-    for (const auto& r : open)
+    for (const auto& r : rc::reported::settled({open.begin(), open.end()}))
     {
-        if (not r.claim.place) continue;
         const std::string held_as = rc::reported::class_of_node(r.claim.object);
         const bool said_mine = r.claim.cls == own_class, was_mine = held_as == own_class;
         if (not said_mine and not (r.is and was_mine)) continue;            // about two other classes, or a denial of another one

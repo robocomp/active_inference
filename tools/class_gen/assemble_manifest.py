@@ -241,10 +241,10 @@ def build_manifest(sk: dict, nums: dict[str, dict], family_prior: dict, provenan
     const = f'why = "box-model constant copied from {TEMPLATE_CLASS}"'
     flagged_conv = "FLAG: uncited convention copied from toilet"
     o = []
-    o.append(f"# {cls}.concept.toml — STAGED by tools/class_gen/assemble_manifest.py from a skeleton drafted by {_drafted_by(provenance)} and sourced numbers.\n"
+    o.append(f"# {cls}.concept.toml — STAGED from a skeleton drafted by {_drafted_by(provenance)} and sourced numbers.\n"
              f"# Every number carries its why/source. 'FLAG:' marks a family hyperprior or an uncited convention.\n"
              f"# OWNER-SET (not derived): {', '.join(q for q, d in nums.items() if d['from'] == 'owner') or 'none'}\n"
-             f"# Skeleton drafted by: {_drafted_by(provenance)}. Its rationale: {sk['rationale']}\n")
+             f"# Skeleton drafted by: {_drafted_by(provenance)}.\n")
     o.append(f'[concept]\nname = "{cls}"\ngraph_type = "object"\nsubtype = "{cls}"\nagent_id = @AGENT_ID@\n')
     mdl = sk["model"]
     o.append(f'[model]\nshape = "{mdl["shape"]}"\nsupport = "{support}"\nstate = ["cx", "cy", "H", "w", "h", "yaw"]\n'
@@ -404,7 +404,16 @@ def review(sk, nums, parts, agent_id, provenance=None, class_prior=None) -> str:
     L.append("\n## Parts (fractions of the envelope, from the sourced means)\n")
     for p in parts:
         L.append(f"- {p['name']}: " + ", ".join(f"{f} = {p['expr'][f]} = {v:.4f}" for f, v in p["value"].items()))
-    L.append("\n## Not generated / copied from toilet (owner to review)\n"
+    ls = layer_spread(class_prior)
+    L.append("\n## Layer spread\n\n" + (f"- [shape].layer_spread_m: model knowledge, not measured: {ls[0]}. {ls[1]}\n" if ls else
+                                       "- No [shape].layer_spread_m: the card is refused without it.\n"))
+    return "\n".join(L) + "\n"
+
+
+def notes(sk) -> str:
+    """For the developer, kept on this machine: the draft's own words (they may repeat what the picture shows) and the files of this project."""
+    return (f"# NOTES — staged class `{sk['class']}`, not sent to the reviewer\n\n## The draft's rationale\n\n{sk['rationale']}\n"
+             "\n## Not generated / copied from toilet (owner to review)\n"
              "- No wall stand-off in the manifest (the skeleton has none), the attachment, clearance and alignment numbers are "
              "uncited conventions copied from toilet.\n"
              "- [prior.permanence], [prior.class]: family hyperprior, uncited conventions.\n"
@@ -413,10 +422,7 @@ def review(sk, nums, parts, agent_id, provenance=None, class_prior=None) -> str:
              "COUNTABLE_AGENTS). etc/object_priors.toml is NOT staged: no code reads it (grep: no reader in countable_concept or the launcher). "
              "Keys tied to the manifest (footprint, height, birth, select band, identity height) are "
              "rewritten, marked 'FROM MANIFEST'. Toilet-tuned keys (SizeScale, AI2WallReachM, BirthMinSepM, ...) are kept and "
-             "marked 'COPIED FROM TOILET' on the line above.\n"
-             + (f"- [shape].layer_spread_m: model knowledge, not measured: {ls[0]}. {ls[1]}\n" if (ls := layer_spread(class_prior)) else
-                "- No [shape].layer_spread_m: install_concept.py refuses the card without it.\n"))
-    return "\n".join(L) + "\n"
+             "marked 'COPIED FROM TOILET' on the line above.\n")
 
 
 def assemble(skeleton, sources_tsv, out_dir, proto_dims=(), agent_id=None, provenance=None, owner_dir=None,
@@ -460,6 +466,7 @@ def assemble(skeleton, sources_tsv, out_dir, proto_dims=(), agent_id=None, prove
     refusal = {"webots_refusal": {"proto_dims_m": list(proto_dims)} if proto_dims else "not run"}
     (out / "numbers.json").write_text(json.dumps({**refusal, **nums}, indent=2, default=str) + "\n", encoding="utf-8")
     (out / "REVIEW.md").write_text(review(sk, nums, parts, agent_id, provenance, class_prior), encoding="utf-8")
+    (out / "NOTES.md").write_text(notes(sk), encoding="utf-8")
     return manifest
 
 

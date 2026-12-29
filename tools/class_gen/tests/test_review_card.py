@@ -6,8 +6,11 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import assemble_manifest as am  # noqa: E402
 import review_card as rc  # noqa: E402
 
+SKELETON = Path(__file__).parent / "fixtures" / "gemma_toilet_ok.json"
+SOURCES = Path(__file__).parent / "fixtures" / "toilet_roundtrip.tsv"
 FORBIDDEN = ("/home", "pbustos", "robocomp", "SECRET_CONFIG", "SECRET_OTHER")
 
 
@@ -47,6 +50,20 @@ def test_payload_is_card_and_sources_only(tmp_path):
     for bad in FORBIDDEN:
         assert bad not in p
     assert str(tmp_path) not in p
+
+
+def test_a_real_card_sends_no_rationale_and_no_local_file(tmp_path):
+    """The rationale may repeat what the picture shows, and the notes on what was not generated name files of this project."""
+    sk = json.loads(SKELETON.read_text())
+    sk["rationale"] = "RATIONALE beside a blue towel"
+    am.assemble(sk, SOURCES, tmp_path / "out", agent_id=99)
+    c = FakeClient({"approve": True, "objections": []})
+    rc.review(tmp_path / "out", SOURCES, client=c)
+    p = c.kw["messages"][0]["content"]
+    for bad in ("RATIONALE", "blue towel", "concept_agents.sh", "config.toml", "object_priors", "tools/", ".py", "countable_concept"):
+        assert bad not in p, bad
+    notes = (tmp_path / "out" / "NOTES.md").read_text(encoding="utf-8")   # kept here, for the developer
+    assert "RATIONALE beside a blue towel" in notes and "concept_agents.sh" in notes
 
 
 def test_parses_objections(tmp_path):

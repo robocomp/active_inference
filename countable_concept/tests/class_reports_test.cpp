@@ -38,6 +38,32 @@ int main()
     // "yes, it is a sofa": no denial and no claim, whoever held it before; the sofa agent still folds it
     CHECK((of({said(Predicate::is_a, "sofa_1#sofa" + kPlace)}, "sofa") == Counts{0, 0, 1}));
     CHECK((of({said(Predicate::is_a, "sofa_1#sofa" + kPlace)}, "armchair") == Counts{0, 0, 0}));
+    // corrected after the hand-over: "sofa_1 is an armchair", then of the object it became "armchair_1 is a sofa", drawn a little apart.
+    // The newer answer holds: the sofa agent may hold it again, the armchair agent may not. In whatever order the reports come.
+    const std::string kDrawnAgain = "#room_1#-2.40#3.45#0.90#0.95#0.85", kElsewhere = "#room_1#1.2#0.5#0#0.95#0.85";
+    const auto first = said(Predicate::is_a, "sofa_1#armchair" + kPlace, 5), back = said(Predicate::is_a, "armchair_1#sofa" + kDrawnAgain, 9);
+    for (const auto& open : {std::vector{first, back}, std::vector{back, first}})
+    {
+        CHECK(rep::view_of(open, "sofa").denials.empty() and rep::view_of(open, "sofa").places.size() == 1);
+        CHECK(rep::view_of(open, "sofa").places[0].label == "armchair");
+        CHECK((of(open, "armchair") == Counts{1, 0, 1}));
+    }
+    // corrected to a third class: neither of the first two may hold it, and what retina calls either of them there is the third's
+    const std::vector third{first, said(Predicate::is_a, "armchair_1#bed" + kDrawnAgain, 9)};
+    CHECK(of(third, "sofa").denied == 1 and of(third, "armchair").denied == 1);
+    CHECK(rep::view_of(third, "bed").places.size() == 2 and of(third, "bed").denied == 0);
+    // "it is not an armchair" takes the first answer back: the armchair agent may not hold it, the sofa agent may
+    const std::vector taken_back{first, said(Predicate::is_not, "armchair_1#armchair" + kDrawnAgain, 9)};
+    CHECK((of(taken_back, "sofa") == Counts{0, 0, 0}) and (of(taken_back, "armchair") == Counts{1, 0, 1}));
+    // "it is not a sofa", then "armchair_1 is a sofa"
+    CHECK(of({said(Predicate::is_not, "sofa_1#sofa" + kPlace, 5), back}, "sofa").denied == 0);
+    // not corrections: an older answer, another place, another room, a newer answer that agrees, one about a thing of another class there
+    CHECK(of({said(Predicate::is_a, "sofa_1#armchair" + kPlace, 9), said(Predicate::is_a, "armchair_1#sofa" + kDrawnAgain, 5)}, "sofa").denied == 1);
+    CHECK(of({first, said(Predicate::is_a, "armchair_1#sofa" + kElsewhere, 9)}, "sofa").denied == 1);
+    CHECK(of({first, said(Predicate::is_a, "armchair_1#sofa#room_2#-2.40#3.45#0.90#0.95#0.85", 9)}, "sofa").denied == 1);
+    CHECK((of({first, said(Predicate::is_a, "armchair_1#armchair" + kDrawnAgain, 9)}, "armchair") == Counts{0, 1, 2}));
+    CHECK(of({first, said(Predicate::is_a, "chair_4#bed" + kDrawnAgain, 9)}, "sofa").denied == 1
+          and of({first, said(Predicate::is_a, "chair_4#bed" + kDrawnAgain, 9)}, "armchair").places == 1);
     // the report withdrawn: nothing is left of it
     CHECK((of({}, "sofa") == Counts{0, 0, 0}) and (of({}, "armchair") == Counts{0, 0, 0}));
     // without a place nothing can be denied, claimed or found again; other answers are not about a class

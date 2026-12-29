@@ -6,13 +6,14 @@
 #include <Eigen/Core>
 
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "cabinet_belief.h"                    // rc::SceneObjectBox
 #include "../../common/exclusion/claims.h"     // rc::exclusion::Claim
-#include "../../common/reported/reported.h"
+#include "../../common/reported/class_answers.h"
 
 namespace rc::denied_places
 {
@@ -20,17 +21,26 @@ namespace rc::denied_places
 struct Storeys { float base_top = 0.90f, wall_bottom = 1.45f, ceiling = 2.6f; };
 
 /// The box this answer takes in `room`; nullopt when it takes nothing from a cabinet there.
-inline std::optional<rc::SceneObjectBox> taken(const rc::reported::Report& r, std::string_view room, const Storeys& s)
+inline std::optional<rc::SceneObjectBox> taken(const rc::reported::ClassReport& r, std::string_view room, const Storeys& s)
 {
-    using rc::reported::Predicate;
-    if (r.predicate != Predicate::is_a and r.predicate != Predicate::is_not) return std::nullopt;
-    const auto c = rc::reported::decode_class(r.target);
-    if (not c or not c->place or c->place->room != room or rc::reported::class_of_node(c->object) != "cabinet") return std::nullopt;
-    const bool still_cabinet = (r.predicate == Predicate::is_a) == (c->cls == "cabinet");
-    if (still_cabinet) return std::nullopt;
-    const bool hangs = c->object.ends_with("_up");
-    return rc::SceneObjectBox{.cx = c->place->x, .cy = c->place->y, .yaw = c->place->yaw, .w = c->place->w, .d = c->place->d,
+    const auto& c = r.claim;
+    if (not c.place or c.place->room != room or rc::reported::class_of_node(c.object) != "cabinet") return std::nullopt;
+    if (r.is == (c.cls == "cabinet")) return std::nullopt;                // still a cabinet
+    const bool hangs = c.object.ends_with("_up");
+    return rc::SceneObjectBox{.cx = c.place->x, .cy = c.place->y, .yaw = c.place->yaw, .w = c.place->w, .d = c.place->d,
                               .z0 = hangs ? s.base_top : 0.0f, .z1 = hangs ? s.ceiling : s.wall_bottom};
+}
+
+/// The places the open answers take in `room`, a newer answer at a place correcting the older ones (class_answers.h).
+inline std::vector<rc::SceneObjectBox> taken_places(std::span<const rc::reported::OpenReport> open, std::string_view room, const Storeys& s)
+{
+    std::vector<rc::reported::ClassReport> about_class;
+    for (const auto& r : open)
+        if (auto c = rc::reported::class_report(r.report.predicate, r.report.target, r.nats, r.stamp)) about_class.push_back(std::move(*c));
+    std::vector<rc::SceneObjectBox> out;
+    for (const auto& r : rc::reported::settled(std::move(about_class)))
+        if (const auto b = taken(r, room, s)) out.push_back(*b);
+    return out;
 }
 
 inline rc::exclusion::Claim claim_of(const rc::SceneObjectBox& b)

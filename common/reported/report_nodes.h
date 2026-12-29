@@ -13,8 +13,6 @@
 
 namespace rc::reported
 {
-struct OpenReport { std::uint64_t stamp = 0; Report report; double nats = 0.0; };
-
 /// Oldest first. A scored report (it has an outcome) is no longer open.
 inline std::vector<OpenReport> open_reports(DSR::DSRGraph& G)
 {

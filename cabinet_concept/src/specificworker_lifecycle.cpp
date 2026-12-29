@@ -297,11 +297,9 @@ void SpecificWorker::poll_denied_places()
     denied_places_room_ = *room;
     denied_places_polled_ms_ = now_ms;
     const std::size_t before = denied_places_.size();
-    denied_places_.clear();
     const std::string name = rc::room::name_of(*G, *room);
     const rc::denied_places::Storeys s{cfg_.base_z1_m, cfg_.wall_z0_m, cfg_.ceiling_height_m};
-    for (const auto& r : rc::reported::open_reports(*G))
-        if (const auto b = rc::denied_places::taken(r.report, name, s)) denied_places_.push_back(*b);
+    denied_places_ = rc::denied_places::taken_places(rc::reported::open_reports(*G), name, s);
     if (denied_places_.size() != before)
         std::print("cabinet_concept: [answer] {} places in {} are something else, as I was told\n", denied_places_.size(), name);
 }

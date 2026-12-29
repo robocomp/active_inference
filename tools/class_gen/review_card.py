@@ -1,7 +1,7 @@
 """Claude review of a staged concept card: structure, sources, numbers. A doubt about the typical size is kept but does not block.
 
 Sends ONLY the card (<cls>.concept.toml), numbers.json, REVIEW.md and the sources TSV, each labelled by basename.
-etc/config.toml, other files and absolute paths never leave the machine.
+NOTES.md (the draft's rationale, this project's files), etc/config.toml, other files and absolute paths never leave the machine.
 """
 import argparse
 import json
@@ -41,8 +41,7 @@ OWNER RULING (12-19): when a class has fewer cited sources than the card needs, 
 "class prior from model knowledge" in the card) is an accepted basis. Its lack of citations alone is not an objection; still judge
 whether its numbers are physically sane for the class (a doubt about the typical size is step size).
 OWNER RULING (2026-12-27): [shape].layer_spread_m may also come from model knowledge, flagged. And when REVIEW.md says the parts were
-replaced by one solid box, that is the rule for parts without sourced sizes: do not object to the single box, to the parts the
-rationale names, or to the box filling an open volume. Judge the envelope and anything else that is physically wrong for the class.
+replaced by one solid box, that is the rule for parts without sourced sizes: do not object to the single box or to the box filling an open volume. Judge the envelope and anything else that is physically wrong for the class.
 The files follow."""
 
 @dataclass
