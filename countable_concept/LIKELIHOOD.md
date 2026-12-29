@@ -331,6 +331,25 @@ P(one | d, n*) > ½  ⇒  d belongs to n*: it is assigned (a hit for §4, a fram
 Live, tourEU against tourET (same route): births 74 → 37, bursts under 1 s 29 → 2, no detection given to a wrong object (177 table
 detections ungradable). Part of the drop is variation between tours: tourER had 38 births without it (`2026-12-26-one-question-live`).
 
+#### 3.4.2 The room's say in a birth (`rc::wall_birth_support`)
+
+Each look's birth evidence is multiplied by what the room says of the detection's centre, at signed distance δ from the nearest wall
+(inside positive), with r = `AI2WallReachM`:
+
+```
+free(δ)    = 1 − exp(−δ² / 2r²)  inside,  0 outside                                   every class
+mounted(δ) = exp(−(δ − μ)² / 2v),  μ = standoff + ¾h̄,  v = h̄²/48 + σ_h² + σ_wall² + σ_look²
+factor     = 1 − (1 − free)(1 − p_flush · mounted)                                     a class that HANGS and attaches to a wall
+```
+
+A hanging, wall-attached body's seen points lie between half its depth (a side, the underside) and its front face, hence μ and h̄²/48.
+Until 12-29 every class had `free` alone: a mirror's centre 1.1 cm inside the wall line kept 0.001 of its evidence and was never born
+(ncMirror2, about 4700 looks); now 0.885. A deep body (the hood) seen ON the wall line is still the wall's.
+
+§4's P(in room) has the same form for such a class: in ← 1 − (1 − in)(1 − p_flush · exp(−(δ_c − standoff − ½h̄)² / 2(¼σ_h² + σ_wall² + nᵀPn))),
+δ_c the belief centre's distance: a mirror's centre is centimetres off a line known to centimetres, so its side of the line says nothing.
+Tested in `wall_birth_support_test`; not yet run live.
+
 ## 4. Existence — LIVE
 
 Code: `src/countable_existence.cpp`, `countable_existence_step.h`.

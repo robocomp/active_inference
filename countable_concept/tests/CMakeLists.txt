@@ -1184,3 +1184,11 @@ add_executable(own_height_test own_height_test.cpp)
 target_include_directories(own_height_test PRIVATE ../src)
 target_link_libraries(own_height_test PRIVATE Eigen3::Eigen)
 add_test(NAME own_height_test COMMAND own_height_test)
+
+# 12-29: the room's say in a birth; a class that hangs flush on a wall belongs at the wall. Run: LANG=es_ES.UTF-8 ./wall_birth_support_test
+add_executable(wall_birth_support_test wall_birth_support_test.cpp)
+target_include_directories(wall_birth_support_test PRIVATE ../src ../../common ../../common/media_transport)
+target_compile_options(wall_birth_support_test PRIVATE -O2)
+target_link_libraries(wall_birth_support_test PRIVATE Eigen3::Eigen)
+add_test(NAME wall_birth_support_test COMMAND wall_birth_support_test)
+set_tests_properties(wall_birth_support_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")

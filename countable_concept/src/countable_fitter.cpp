@@ -1574,26 +1574,10 @@ WallRef CountableFitter::nearest_wall(const Eigen::Vector2f& q) const
 // a wall keeps most of its support, while a detection at or past the boundary has none. No hard cutoff.
 float CountableFitter::interior_support(const Eigen::Vector2f& q) const
 {
-    const std::size_t n = room_polygon_.size();
-    if (not have_room_geometry_ or n < 3) return 1.0f;   // no room model ⇒ the room asserts nothing
-    bool inside = false;
-    for (std::size_t i = 0, j = n - 1; i < n; j = i++)
-    {
-        const Eigen::Vector2f& a = room_polygon_[i];
-        const Eigen::Vector2f& b = room_polygon_[j];
-        if ((a.y() > q.y()) != (b.y() > q.y()) and
-            q.x() < (b.x() - a.x()) * (q.y() - a.y()) / (b.y() - a.y() + 1e-12f) + a.x())
-            inside = not inside;
-    }
-    if (not inside) return 0.0f;                          // outside the layout: the room explains it, not a bed
-    const auto w = nearest_wall(q);
-    if (not w.ok) return 1.0f;
-    const float d = (q - w.p).norm();                     // distance in from the boundary
-    // Reuse the flush factor's own scale: within AI2WallReachM of the boundary you are effectively AT the wall
-    // (that is precisely what that constant means), so no new knob. A real bed's mask centroid sits well
-    // beyond it — a front-only view is ~a depth in — and keeps ~full support.
-    const float reach = std::max(1e-3f, cfg_.ai2_wall_reach_m);
-    return 1.0f - std::exp(-(d * d) / (2.0f * reach * reach));
+    // Reuse the flush factor's own scale: within AI2WallReachM of the boundary you are effectively AT the wall (that is what that
+    // constant means), so no new knob. A class that hangs flush on a wall belongs there (rc::wall_birth_support, 12-29).
+    if (not have_room_geometry_) return 1.0f;
+    return rc::wall_birth_support(room_polygon_, q, cfg_.ai2_wall_reach_m, rc::wall_mount(cfg_));
 }
 
 // ─── Inference ────────────────────────────────────────────────────────────────────────────────────

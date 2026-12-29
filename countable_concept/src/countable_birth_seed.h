@@ -23,6 +23,7 @@
 #include "countable_config.h"
 #include "countable_vertical_span.h"
 #include "countable_room_walls.h"
+#include "countable_wall_mount.h"
 #include "countable_containment.h"
 #include <array>
 #include "../../common/ai_belief/parts_geometry.h"
@@ -612,6 +613,14 @@ inline CloudPlacement cloud_distance_placement(const WallSeed& ws, const Countab
 inline float placement_prior(const CountableConfig& cfg)
 {
     return std::clamp(cfg.placement_p_against_wall.value_or(cfg.ai2_wall_flush_prior), 0.0f, 1.0f);
+}
+// The class as countable_wall_mount.h reads it: mounted only when its card says it hangs AND attaches to a wall.
+inline WallMount wall_mount(const CountableConfig& cfg)
+{
+    if (not (cfg.birth_span().hangs() and birth_on_wall(cfg))) return {};
+    const bool own = cfg.ai2_prior_depth_m > 0.0f;
+    return {placement_prior(cfg), own ? cfg.ai2_prior_depth_m : cfg.ai2_prior_footprint_m, own ? cfg.ai2_prior_depth_std : cfg.ai2_prior_footprint_std,
+            cfg.wall_standoff_m, cfg.ai2_common_mode_pos_std, kRoomCornerSigmaStandInM};
 }
 inline std::optional<Eigen::Matrix2f> seed_birth(CountableBeliefState& s0, const std::vector<Eigen::Vector3f>& pts, float z_lo,
                                                  float z_hi, const CountableConfig& cfg, bool have_room_geometry,
