@@ -172,6 +172,10 @@ MessageSizeMax = "20004800"
 endpoint = "doorcontrol:tcp -h localhost -p 10017"
 match_max_m = 1.0
 
+[SimLight]
+# switch_lamp: the bedside lamps on / off (webots-bridge LightControl, tools/sim_light.py). Sim only, like sim_door; "" disables it.
+endpoint = "lightcontrol:tcp -h localhost -p 10018"
+
 [Questions]
 # Changed object (spec 2026-11-15-changed-object): ask the person about a moved object, or report it. Report when a
 # wrong "I assume you moved it" costs less in expectation than a question: (1 - P)*CostWrong < CostAsk, where P is the

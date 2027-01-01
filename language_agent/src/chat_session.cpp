@@ -246,6 +246,12 @@ void ChatSession::start()
     {
         if (e == QProcess::FailedToStart) on_sim_door_done(-1);   // the other errors end in finished() too
     });
+    QObject::connect(&sim_light_proc_, &QProcess::finished, &ctx_,
+                     [this](int code, QProcess::ExitStatus status) { on_sim_light_done(status == QProcess::NormalExit ? code : -1); });
+    QObject::connect(&sim_light_proc_, &QProcess::errorOccurred, &ctx_, [this](QProcess::ProcessError e)
+    {
+        if (e == QProcess::FailedToStart) on_sim_light_done(-1);
+    });
     QObject::connect(&gpu_proc_, &QProcess::errorOccurred, &ctx_, [this](QProcess::ProcessError e)
     {
         if (e != QProcess::FailedToStart) return;   // the other errors end in finished() too
@@ -770,6 +776,15 @@ QJsonArray ChatSession::tools_json() const
                         {"door", QJsonObject{{"type", "string"}, {"enum", doors},
                                              {"description", "a door of the current room, or 'nearest'"}}}},
             QJsonArray{"action", "door"}));
+    if (sim_light_available())
+        tools.append(tool_def("switch_lamp",
+            "Switch the bedside lamps (the lamps on the nightstands, in the bedroom) on or off. Works from any room; the "
+            "robot does not move.",
+            QJsonObject{{"action", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"on", "off"}}}},
+                        {"lamp", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"left", "right", "both"}},
+                                             {"description", "left / right as seen from the foot of the bed; both when "
+                                                             "the person does not say which"}}}},
+            QJsonArray{"action", "lamp"}));
     tools.append(tool_def("stop", "Stop the robot immediately and abandon what it is doing.", QJsonObject{}, {}));
     tools.append(tool_def("cancel_passage", "Abandon the door crossing in progress (the robot stays where it is).",
                           QJsonObject{}, {}));
@@ -1455,6 +1470,7 @@ QString ChatSession::answer_query(const QString& name, const QJsonObject& args)
     if (name == "agent_control") return do_agent_control(args);
     if (name == "go_around_object") return do_go_around(args);
     if (name == "sim_door") return do_sim_door(args);
+    if (name == "switch_lamp") return do_switch_lamp(args);
     QString out;
     if (name == "use_skill")
     {
@@ -2773,6 +2789,51 @@ void ChatSession::on_sim_door_done(int code)
     log_.write("sim_door_done", QJsonObject{{"what", sim_door_what_}, {"result", r}, {"exit", code}});
     window_->append_system(QStringLiteral("simulator — %1: %2").arg(sim_door_what_, msg));
     push_history({{"role", "tool"}, {"tool_name", "sim_door"}, {"content", sim_door_what_ + ": " + msg}});
+}
+
+// ── switch_lamp: the bedside lamps (tools/sim_light.py, the bridge's LightControl) ──────────────────────────────
+
+bool ChatSession::sim_light_available() const
+{
+    if (cfg_.sim_light_endpoint.empty()) return false;
+    const auto robots = G_->get_nodes_by_type("robot");
+    return not robots.empty() and G_->get_attrib_by_name<robot_gt_x_att>(robots.front()).has_value();
+}
+
+QString ChatSession::do_switch_lamp(const QJsonObject& args)
+{
+    const QString action = args.value("action").toString().trimmed().toLower();
+    QString lamp = args.value("lamp").toString().trimmed().toLower();
+    if (lamp.isEmpty()) lamp = "both";
+    const auto refuse = [&](const QString& why)
+    {
+        log_.write("switch_lamp", QJsonObject{{"args", args}, {"ok", false}, {"reason", why}});
+        return QStringLiteral("REJECTED: ") + why;
+    };
+    if (not sim_light_available()) return refuse("there is no lamp I can switch here");
+    if (sim_light_proc_.state() != QProcess::NotRunning) return refuse("still waiting about the " + sim_light_what_);
+    if (action != "on" and action != "off") return refuse("action must be on or off");
+    if (lamp != "left" and lamp != "right" and lamp != "both") return refuse("lamp must be left, right or both");
+    sim_light_what_ = (lamp == "both" ? QStringLiteral("both lamps ") : lamp + " lamp ") + action;
+    sim_light_proc_.setProgram(QStringLiteral("python3"));
+    sim_light_proc_.setArguments({q(cfg_.sim_light_script), action, lamp, q(cfg_.sim_light_endpoint)});
+    sim_light_proc_.start();
+    log_.write("switch_lamp", QJsonObject{{"args", args}, {"ok", true}});
+    return QStringLiteral("OK: asked for %1. The chat tells the person when it is done; do not say it is done.").arg(sim_light_what_);
+}
+
+void ChatSession::on_sim_light_done(int code)
+{
+    const QJsonObject r = QJsonDocument::fromJson(sim_light_proc_.readAllStandardOutput().trimmed()).object();
+    QString msg;
+    if (r.value("ok").toBool()) msg = QStringLiteral("done");
+    else if (r.contains("error")) msg = QStringLiteral("not done: ") + r.value("error").toString();
+    else
+        msg = QStringLiteral("not done: the helper failed (exit %1): %2")
+                  .arg(code).arg(QString::fromUtf8(sim_light_proc_.readAllStandardError()).trimmed().right(200));
+    log_.write("switch_lamp_done", QJsonObject{{"what", sim_light_what_}, {"result", r}, {"exit", code}});
+    window_->append_system(QStringLiteral("%1: %2").arg(sim_light_what_, msg));
+    push_history({{"role", "tool"}, {"tool_name", "switch_lamp"}, {"content", sim_light_what_ + ": " + msg}});
 }
 
 // ─── the side canvas (canvas_runner.h / canvas_snapshot.h / canvas_panel.h) ──────────────────────────────────────
