@@ -523,6 +523,10 @@ private:
     QString sim_door_what_;      ///< "open door_1" — what the in-flight request is for
     QProcess sim_light_proc_;    ///< the sim_light.py request in flight (never waited on in the GUI thread)
     QString sim_light_what_;     ///< "left lamp off"
+    /// The tool round that switched a lamp, open until the simulator answers (at most ~5 s, tools/sim_light.py): asked
+    /// before that, the model said "I have switched it off" of a switch that then failed (live 2027-01-01).
+    struct LampRound { bool had_words = false; bool image = false; };
+    std::optional<LampRound> lamp_round_;
     std::uint64_t user_turn_ = 0;          ///< messages typed by the person: a yes must come in a later one
     QString last_user_text_;               ///< the person's last message: Mission::request of what it leads to
 

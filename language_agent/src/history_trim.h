@@ -14,6 +14,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QString>
 
 namespace rc::chat
 {
@@ -35,6 +36,22 @@ inline std::size_t estimate_tokens(const QJsonObject& m)
 inline void drop_leading_tools(std::deque<QJsonObject>& h)
 {
     while (not h.empty() and h.front().value("role").toString() == "tool") h.pop_front();
+}
+
+/// An async tool has answered: its outcome takes the place of the "asked for it" result the call got when it started (the
+/// newest `tool` result starting with `started`). One result per call: with the outcome appended as a second tool message
+/// gemma4:12b answered the NEXT request in words, as done, with no call (live 2027-01-01: 0/6; in place 6/6).
+/// Returns false, and adds nothing, when that result is no longer in the history.
+inline bool settle_tool_result(std::deque<QJsonObject>& h, const QString& tool, const QString& started, const QString& outcome)
+{
+    const auto it = std::find_if(h.rbegin(), h.rend(), [&](const QJsonObject& m)
+    {
+        return m.value("role").toString() == "tool" and m.value("tool_name").toString() == tool and
+               m.value("content").toString().startsWith(started);
+    });
+    if (it == h.rend()) return false;
+    it->insert("content", outcome);
+    return true;
 }
 
 /// When h.size() > max: drop from the front down to trim_to (<= 0 or >= max ⇒ max/2), never leaving a leading tool

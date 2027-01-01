@@ -568,6 +568,16 @@ def history_after_move(user_text, dist, turn, cmd):
             {"role": "tool", "tool_name": "robot_status", "content": f"The command '{cmd}' ended: completed. done: {cmd}"}]
 
 
+def history_after_lamp(user_text, action, lamp):
+    """A lamp was switched: ONE tool result, its outcome (history_trim.h settle_tool_result). With "asked for" and the
+    outcome as two tool messages the next lamp request was answered in words, with no call (live 2027-01-01, 0/6)."""
+    what = ("both lamps " if lamp == "both" else f"{lamp} lamp ") + action
+    return [{"role": "user", "content": user_text},
+            {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "switch_lamp",
+                                                                              "arguments": {"action": action, "lamp": lamp}}}]},
+            {"role": "tool", "tool_name": "switch_lamp", "content": f"{what}: done"}]
+
+
 def draw_script_runs(a):
     """The model's draw(script=...) actually draws: run it through canvas/bootstrap.py (as language_agent does) against
     test_canvas_stock.py's synthetic snapshot."""
@@ -918,6 +928,12 @@ CASES = [
      lambda n, a, c: n == "switch_lamp" and a.get("action") == "on" and a.get("lamp") == "both"),
     ("apaga las luces de las mesillas (es)", [], "none", "apaga las luces de las mesillas",
      lambda n, a, c: n == "switch_lamp" and a.get("action") == "off" and a.get("lamp") == "both"),
+    ("apaga las luces de las mesillas (es, after a lamp)", history_after_lamp("turn off the left bedside lamp", "off", "left"),
+     "none", "apaga las luces de las mesillas",
+     lambda n, a, c: n == "switch_lamp" and a.get("action") == "off" and a.get("lamp") == "both"),
+    ("turn it on again (after a lamp)", history_after_lamp("turn off the left bedside lamp", "off", "left"),
+     "none", "turn it on again",
+     lambda n, a, c: n == "switch_lamp" and a.get("action") == "on" and a.get("lamp") == "left"),
     ("go through door 1 (cross, not sim_door)", [], "none", "go through door 1",
      lambda n, a, c: n == "cross_door"),
     # live 2026-10-19: "stop agent chair concept" went to the robot-stop fast path (now gated off: command_gate.h)

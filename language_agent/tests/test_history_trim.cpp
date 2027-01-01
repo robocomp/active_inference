@@ -74,5 +74,13 @@ int main()
         m["images"] = QJsonArray{QString(500000, 'A')};
         ok(estimate_tokens(m) < 600, "image ~400 tokens");
     }
+    {   // an async tool's outcome takes the place of its "asked for" result: one tool message per call
+        const auto tool = [](const char* name, const char* text) { return QJsonObject{{"role", "tool"}, {"tool_name", name}, {"content", text}}; };
+        std::deque<QJsonObject> h{msg("user", 0), tool("switch_lamp", "OK: asked for left lamp off."), tool("switch_lamp", "REJECTED: busy"), msg("user", 1)};
+        ok(settle_tool_result(h, "switch_lamp", "OK: asked for ", "left lamp off: done"), "settled");
+        ok(h.size() == 4 and h[1].value("content").toString() == "left lamp off: done", "the outcome is in place, nothing added");
+        ok(h[2].value("content").toString() == "REJECTED: busy", "a refusal is left alone");
+        ok(not settle_tool_result(h, "switch_lamp", "OK: asked for ", "again") and h.size() == 4, "nothing in flight: nothing added");
+    }
     std::println("test_history_trim: {} checks OK", checks);
 }
