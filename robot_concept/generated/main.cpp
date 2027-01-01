@@ -348,6 +348,11 @@ int robot_concept::run(int argc, char* argv[])
 		a.quit();
 	#endif
 
+	// Unsubscribing does not stop a message already on its way: close the adapters and wait for the calls in
+	// progress, or one reaches the worker while it is being destroyed ("pure virtual method called").
+	communicator()->shutdown();
+	communicator()->waitForShutdown();
+
 	status = EXIT_SUCCESS;
 	delete worker;
 	return status;
