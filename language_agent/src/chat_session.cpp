@@ -14,6 +14,7 @@
 #include <print>
 #include <random>
 #include <ranges>
+#include <utility>
 #include <vector>
 
 #include <QDateTime>
@@ -135,6 +136,7 @@ void ChatSession::start()
         },
         .on_new = [this]()
         {
+            lamp_round_.reset();         // the lamp still switches; the new conversation is not told
             planner_.reset();            // before cancel(): its error callback then has no job to answer
             pending_mission_.reset();
             fix_key_.clear();            // a failure's fix, and the robot events still queued, belong to the
@@ -620,7 +622,7 @@ void ChatSession::on_user_text(const QString& text)
     // 3. the model.
     // ★ Busy (the person's previous message, or a robot event's turn): HOLD it, never drop it. drain_wakes answers
     //   it as soon as the model is free, before any robot event.
-    if (llm_->busy() or planner_.has_value() or not held_.empty())
+    if (llm_->busy() or planner_.has_value() or lamp_round_.has_value() or not held_.empty())
     {
         held_.hold(text.toStdString());
         wake_turn_ = wake_in_flight;
@@ -1340,6 +1342,12 @@ void ChatSession::ask_model(bool followup, bool offer_tools)
                 planner_->image = image;
                 window_->set_busy(true);
                 QTimer::singleShot(0, &ctx_, [this]() { run_planner(); });
+                return;
+            }
+            if (sim_light_proc_.state() != QProcess::NotRunning)   // on_sim_light_done goes on, with the outcome
+            {
+                lamp_round_ = LampRound{.had_words = not content.isEmpty(), .image = image};
+                window_->set_busy(true);
                 return;
             }
             after_tool_round(not content.isEmpty(), image);
@@ -2287,7 +2295,7 @@ void ChatSession::track_questions()
         raised_.reset();   // LTOM closed it (answered, the link cut, or the object gone)
         reraise_due_ = false;
     }
-    const bool quiet = not llm_->busy() and not planner_.has_value() and not pending_mission_.has_value() and
+    const bool quiet = not llm_->busy() and not planner_.has_value() and not lamp_round_.has_value() and not pending_mission_.has_value() and
                        not pending_claim_.has_value() and not posted_claim_.has_value();
     if (not quiet) return;
     const auto find_q = [&](std::uint64_t stamp) { return std::ranges::find(questions_, stamp, &rc::chat::OpenQuestion::stamp); };
@@ -2793,6 +2801,8 @@ void ChatSession::on_sim_door_done(int code)
 
 // ── switch_lamp: the bedside lamps (tools/sim_light.py, the bridge's LightControl) ──────────────────────────────
 
+static const QString kLampAsked = QStringLiteral("OK: asked for ");   // how the result of a call still in flight starts
+
 bool ChatSession::sim_light_available() const
 {
     if (cfg_.sim_light_endpoint.empty()) return false;
@@ -2819,7 +2829,7 @@ QString ChatSession::do_switch_lamp(const QJsonObject& args)
     sim_light_proc_.setArguments({q(cfg_.sim_light_script), action, lamp, q(cfg_.sim_light_endpoint)});
     sim_light_proc_.start();
     log_.write("switch_lamp", QJsonObject{{"args", args}, {"ok", true}});
-    return QStringLiteral("OK: asked for %1. The chat tells the person when it is done; do not say it is done.").arg(sim_light_what_);
+    return kLampAsked + QStringLiteral("%1, no answer yet.").arg(sim_light_what_);
 }
 
 void ChatSession::on_sim_light_done(int code)
@@ -2833,7 +2843,11 @@ void ChatSession::on_sim_light_done(int code)
                   .arg(code).arg(QString::fromUtf8(sim_light_proc_.readAllStandardError()).trimmed().right(200));
     log_.write("switch_lamp_done", QJsonObject{{"what", sim_light_what_}, {"result", r}, {"exit", code}});
     window_->append_system(QStringLiteral("%1: %2").arg(sim_light_what_, msg));
-    push_history({{"role", "tool"}, {"tool_name", "switch_lamp"}, {"content", sim_light_what_ + ": " + msg}});
+    (void)settle_tool_result(history_, "switch_lamp", kLampAsked, sim_light_what_ + ": " + msg);
+    if (not lamp_round_.has_value()) return;
+    const LampRound round = *std::exchange(lamp_round_, std::nullopt);
+    window_->set_busy(false);
+    after_tool_round(round.had_words and r.value("ok").toBool(), round.image);   // a failure is always told in words
 }
 
 // ─── the side canvas (canvas_runner.h / canvas_snapshot.h / canvas_panel.h) ──────────────────────────────────────
@@ -3500,7 +3514,7 @@ void ChatSession::drain_wakes()
 {
     // ★ Never while a model request or a planner job is in flight: a wake is not the person speaking, so it must not
     //   resolve a plan (on_user_text's rule) nor interleave with a tool round.
-    auto turn = next_idle_turn(held_, wakes_, llm_->busy() or planner_.has_value());
+    auto turn = next_idle_turn(held_, wakes_, llm_->busy() or planner_.has_value() or lamp_round_.has_value());
     if (not turn.has_value()) return;
     if (turn->from_person)
     {
