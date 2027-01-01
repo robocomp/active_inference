@@ -174,6 +174,9 @@ struct SessionConfig
     // sim_door (sim_door.h): the simulator's DoorControl; "" = no sim_door tool (the real robot)
     std::string sim_door_endpoint = "doorcontrol:tcp -h localhost -p 10017";
     std::string sim_door_script = "tools/sim_door.py";
+    // switch_lamp: the simulator's LightControl; "" = no switch_lamp tool
+    std::string sim_light_endpoint = "lightcontrol:tcp -h localhost -p 10018";
+    std::string sim_light_script = "tools/sim_light.py";
     float motion_reference_speed_mps = 0.6f;   ///< [Motion] mirrors the controller's MaxAdvSpeed
     float motion_reference_turn_rps = 1.0f;    ///< [Motion] mirrors the controller's MaxRotSpeed
     float motion_slower_fraction = 0.5f;       ///< "go slower" with no number: this fraction of the reference
@@ -295,6 +298,10 @@ private:
     void load_robot_body();   ///< the controller's body (body_model.h) into body_half_width_ / robot_height_m_ / body_note_, cached on success
     QString do_can_see(const QJsonObject& args);   ///< can_see: the perception cards answer (perception_world.h, can_see.h)
     void on_sim_door_done(int code);
+    /// switch_lamp: the bedside lamps on / off → tools/sim_light.py, async; told by on_sim_light_done.
+    QString do_switch_lamp(const QJsonObject& args);
+    void on_sim_light_done(int code);
+    [[nodiscard]] bool sim_light_available() const;
     [[nodiscard]] bool sim_door_available() const;   ///< endpoint configured AND robot_gt_* on the robot node (sim)
     /// episodes / episode / outcome_stats / last_episode → the tool-result text; "" if `name` is not one of them.
     QString answer_memory(const QString& name, const QJsonObject& args) const;
@@ -514,6 +521,8 @@ private:
     bool concept_proc_timed_out_ = false;
     QProcess sim_door_proc_;     ///< the sim_door.py request in flight (never waited on in the GUI thread)
     QString sim_door_what_;      ///< "open door_1" — what the in-flight request is for
+    QProcess sim_light_proc_;    ///< the sim_light.py request in flight (never waited on in the GUI thread)
+    QString sim_light_what_;     ///< "left lamp off"
     std::uint64_t user_turn_ = 0;          ///< messages typed by the person: a yes must come in a later one
     QString last_user_text_;               ///< the person's last message: Mission::request of what it leads to
 

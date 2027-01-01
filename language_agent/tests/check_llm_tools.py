@@ -142,6 +142,12 @@ def tools():
           {"action": {"type": "string", "enum": ["open", "close"]},
            "door": {"type": "string", "enum": ["door_0", "door_1", "nearest"],
                     "description": "a door of the current room, or 'nearest'"}}, ["action", "door"]),
+        t("switch_lamp", "Switch the bedside lamps (the lamps on the nightstands, in the bedroom) on or off. Works from any "
+          "room; the robot does not move.",
+          {"action": {"type": "string", "enum": ["on", "off"]},
+           "lamp": {"type": "string", "enum": ["left", "right", "both"],
+                    "description": "left / right as seen from the foot of the bed; both when the person does not say "
+                                   "which"}}, ["action", "lamp"]),
         t("stop", "Stop the robot immediately and abandon what it is doing.", {}, []),
         t("cancel_passage", "Abandon the door crossing in progress (the robot stays where it is).", {}, []),
         t("move_relative", "Move the robot a short distance relative to where it is now: first turn in place by "
@@ -906,6 +912,12 @@ CASES = [
      lambda n, a, c: n == "sim_door" and a.get("action") == "close" and a.get("door") in ("door_0", "nearest")),
     ("cierra la puerta 0 (es)", [], "none", "cierra la puerta 0",
      lambda n, a, c: n == "sim_door" and a.get("action") == "close" and a.get("door") == "door_0"),
+    ("turn off the left bedside lamp", [], "none", "turn off the left bedside lamp",
+     lambda n, a, c: n == "switch_lamp" and a.get("action") == "off" and a.get("lamp") == "left"),
+    ("turn on the nightstand lamps", [], "none", "turn on the nightstand lamps",
+     lambda n, a, c: n == "switch_lamp" and a.get("action") == "on" and a.get("lamp") == "both"),
+    ("apaga las luces de las mesillas (es)", [], "none", "apaga las luces de las mesillas",
+     lambda n, a, c: n == "switch_lamp" and a.get("action") == "off" and a.get("lamp") == "both"),
     ("go through door 1 (cross, not sim_door)", [], "none", "go through door 1",
      lambda n, a, c: n == "cross_door"),
     # live 2026-10-19: "stop agent chair concept" went to the robot-stop fast path (now gated off: command_gate.h)
@@ -1055,7 +1067,7 @@ def cpp_tool_text(name):
     return text, props
 
 
-def mirror_check(names=("human_claim", "track_person")):
+def mirror_check(names=("human_claim", "track_person", "switch_lamp")):
     """The tools this file mirrors by hand must say what the agent sends, and the request must use the agent's num_ctx and
     model (etc/config.toml [LLM]): otherwise the LLM cases test a different prompt than the agent sends."""
     bad = []

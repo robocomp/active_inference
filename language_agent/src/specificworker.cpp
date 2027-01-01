@@ -199,6 +199,9 @@ rc::chat::SessionConfig SpecificWorker::load_session_config(const ConfigLoader& 
     c.sim_door_endpoint = r.s("SimDoor.endpoint", c.sim_door_endpoint,
             "sim_door: the simulator's DoorControl proxy (\"\" = no sim_door tool; it also needs robot_gt_* on the robot node)");
     c.sim_door_script = r.s("SimDoor.script", c.sim_door_script, "sim_door: the helper that talks to DoorControl");
+    c.sim_light_endpoint = r.s("SimLight.endpoint", c.sim_light_endpoint,
+            "switch_lamp: the simulator's LightControl proxy (\"\" = no switch_lamp tool; it also needs robot_gt_* on the robot node)");
+    c.sim_light_script = r.s("SimLight.script", c.sim_light_script, "switch_lamp: the helper that talks to LightControl");
     c.sim_door_match_max_m = r.d("SimDoor.match_max_m", c.sim_door_match_max_m,
             "sim_door: the nearest Webots door farther than this from our door is refused (m)");
     auto& cl = c.concept_cfg;

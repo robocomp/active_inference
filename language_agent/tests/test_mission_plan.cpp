@@ -351,7 +351,7 @@ int main()
                               "route_to", "can_see", "imagine_view", "imagine", "agents", "sensors", "graph_summary", "inspect", "use_skill", "episodes",
                               "episode", "outcome_stats", "last_episode", "show", "draw", "table", "hide_canvas"})
             CHECK(allowed_in_wake(t));
-        for (const char* t : {"cross_door", "approach_object", "go_around_object", "move_relative", "sim_door",
+        for (const char* t : {"cross_door", "approach_object", "go_around_object", "move_relative", "sim_door", "switch_lamp",
                               "agent_control", "save_drawing", "track_person", "some_future_tool", ""})
             CHECK(not allowed_in_wake(t));
         CHECK(kWakeRefusal.starts_with("REFUSED: during a robot event only plan_mission/stop/cancel_passage may act"));

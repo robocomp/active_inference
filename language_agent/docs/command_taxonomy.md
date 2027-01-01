@@ -33,6 +33,7 @@ are in `docs/tool_schema_template.json`.
 | Tool | Does | Arguments (required **bold**) | Completion / failure | Interruptible |
 |---|---|---|---|---|
 | `cross_door` | approach, open if shut, go through a door of the current room | **door** (enum of live doors + nearest) | controller status lines (`intention_state`), "THROUGH … passage DONE" / refusal text | yes: `stop`, `cancel_passage` |
+| `switch_lamp` (sim only) | bedside lamps on/off | **action** on/off, **lamp** left/right/both | immediate text | n/a (instant) |
 | `sim_door` (sim only) | simulator opens/closes a door | **action** open/close, **door** | immediate text | n/a (instant) |
 | `stop` | halt, abandon current action | — | immediate | — |
 | `cancel_passage` | abandon a door crossing | — | immediate | — |
