@@ -44,14 +44,18 @@ inline void hand_over_to_nvblox(const std::string& config_file)
 {
     ConfigLoader config;
     config.load(config_file);
-    if (not config.get<bool>("ResidualConcept.UseNvblox"))
+    bool use_nvblox = true;                                // the settings file may be an older one without these two keys
+    std::string nvblox_config = "etc/config_webots.toml";
+    rc::ConfigLoaderUtils::load_optional(config, "ResidualConcept.UseNvblox", use_nvblox);
+    rc::ConfigLoaderUtils::load_optional(config, "ResidualConcept.NvbloxConfig", nvblox_config);
+    if (not use_nvblox)
     {
         std::println("residual_concept: UseNvblox = false, this program makes the map");
         return;
     }
     std::error_code ec;
     const auto exe = std::filesystem::canonical("/proc/self/exe", ec);
-    const auto p = nvblox_program(exe, config.get<std::string>("ResidualConcept.NvbloxConfig"));
+    const auto p = nvblox_program(exe, nvblox_config);
     if (not p.has_value())
     {
         std::println(stderr, "★★ residual_concept: UseNvblox = true but residual_nvblox is not built beside {} — this program makes the map", exe.string());
