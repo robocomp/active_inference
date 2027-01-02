@@ -1288,7 +1288,7 @@ std::optional<RememberedHole> RoomEviction::remembered_hole(const DSR::Node &liv
     }
 
     // The pose does not resolve: the name is the only key left (how eviction / the seed wrote the face).
-    if (const auto f = mem_->get_node_info(prefix + live_door.name()); f.has_value())
+    if (const auto f = mem_->get_node(prefix + live_door.name()); f.has_value())
         if (const auto p = passage_of_face(f->id()); p.has_value())
             return RememberedHole{p.value(), f.value(), 0.};
     return {};
