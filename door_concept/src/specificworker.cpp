@@ -4635,7 +4635,7 @@ void SpecificWorker::step_restore_from_notes()
     //  would restore a crossed door as uncrossed for good: the restore WAITS for it (polled every cycle) and says so, once per room.
     std::optional<rc::topo::Topology> topo;
     std::string topo_missing;
-    if (const auto t = G->get_node_info("ltsm_topology"); not t.has_value())
+    if (const auto t = G->get_node("ltsm_topology"); not t.has_value())
         topo_missing = "no ltsm_topology node";
     else if (const auto j = G->get_attrib_by_name<ltsm_topology_att>(t.value()); not j.has_value())
         topo_missing = "ltsm_topology has no topology attribute";

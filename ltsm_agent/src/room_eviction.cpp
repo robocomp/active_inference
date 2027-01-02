@@ -643,7 +643,7 @@ Outcome RoomEviction::evict(const Candidate &cand)
     // copy below rewrites anything). Only meaningful for a re-entry.
     std::optional<Mat::RTMat> remembered_seam;
     if (new_room_was_remembered)
-        if (const auto old_live = live_->get_node_info(cand.old_room_id); old_live.has_value())
+        if (const auto old_live = live_->get_node(cand.old_room_id); old_live.has_value())
             if (const auto tn = remembered(new_live_node.value()); tn.has_value())
                 if (const auto to = remembered(old_live.value()); to.has_value())
                     for (const auto &dw : passages())
