@@ -287,14 +287,9 @@ void SpecificWorker::initialize()
 	if (G)
 		camera_masks_ = std::make_unique<rc::ControllerCameraMasks>(G, params.camera_node_name);
 
-	// DSR graph update signals — QUEUED connections only. NEVER Qt::DirectConnection:
-	// DSR emits update_node_signal/update_edge_signal from the raw FastDDS reader threads,
-	// and a DirectConnection runs the slot ON that reader thread, corrupting the heap
-	// under peer graph churn (symptom: smashed AgentInfo heartbeat — get_agent_id on a
-	// garbage DSRGraph — once required peers come online). A plain (default/Auto →
-	// Queued) connection marshals the slot to the main thread and is safe: verified with
-	// 5/5 clean startups under live peers on 2026-06-23, after the DirectConnection
-	// version crashed every time. (See [[dsr-graphviewer-crash-fixes]].)
+	// DSR graph update signals — QUEUED connections only, never Qt::DirectConnection.
+	// DSR emits these from raw FastDDS reader threads; DirectConnection runs the slot on
+	// the reader thread and corrupts the heap under peer graph churn.
 	connect(G.get(), &DSR::DSRGraph::update_node_signal, this,
 	        &SpecificWorker::modify_node_slot, Qt::QueuedConnection);
 	connect(G.get(), &DSR::DSRGraph::update_edge_signal, this,
@@ -334,14 +329,7 @@ void SpecificWorker::initialize()
 			session_.mission().set_mode(rc::DriveMode::Target);
 			session_.mission().set_click_target(Eigen::Vector2f{static_cast<float>(point.x()),
 			                                                    static_cast<float>(point.y())});
-			// ★CLICKING A POINT IS A "GO", SO IT MUST ARM THE BASE OUTPUT — the same thing Run does.
-			// Stop disarms the output (set_output_enabled(false)) and until now ONLY Run re-armed it, so
-			// after any Stop or mission abort a clicked target planned a route, computed 0.33 m/s of
-			// commanded speed, and drove precisely nowhere: out_ticks stayed 0 and the commander sat
-			// silent. The wedge detector then reported the discrepancy honestly and the ESCAPE could not
-			// move either, because escape commands go through the same disarmed commander. Two switches
-			// had to be on — driving_enabled_ and output_enabled_ — and clicking set only one, which made
-			// driving_enabled_ a lie.
+			// Clicking a point is a go: re-arm base output (Stop disarms it) and clear pause.
 			paused_ = false;
 			motion_commander_.set_output_enabled(true);
 			driving_enabled_ = true;
@@ -378,11 +366,7 @@ void SpecificWorker::initialize()
 				session_.mission().save(missions_path_);
 		});
 	};
-	// ── THE REST OF THE EDITOR ───────────────────────────────────────────────────────────────────
-	// Until now the only edit an existing tour accepted was a DRAG. There was no way to add a waypoint
-	// or drop one, so fixing a route that clipped a corner meant re-recording the whole thing —
-	// start_recording() clears the buffer and add_point() refuses outside Recording. Same persistence
-	// rule as dragging: the edit is saved the moment it is made.
+	// Persist waypoint insertions and removals immediately, matching drag edits.
 	gui.on_waypoint_inserted = [this](float x, float y)
 	{
 		enqueue_command([this, x, y]()
@@ -447,11 +431,8 @@ void SpecificWorker::initialize()
 	};
 	gui.mission.on_plain_l = [this](float L)
 	{
-		// Through the command queue like every other GUI intent: the slider is moved on the Qt thread and
-		// the value is picked up by the control thread on its next cycle. Unlike the route-optimiser dial
-		// this replaced, that IS the next cycle — L is a live feedback gain, not a route property.
-		// ★The floor is the tracker's own (plain_tracker.cpp clamps to 0.05); this one only keeps a
-		// stray value from reaching it, and the run context stamps whatever was in force.
+		// Marshal GUI slider updates to the control thread; L takes effect on the next cycle.
+		// Clamp matches plain_tracker.cpp's 0.05 floor.
 		enqueue_command([this, L]() { path_controller_.params.plain_L = std::clamp(L, 0.05f, 5.0f); });
 	};
 	gui.mission.on_smooth = [this]()
@@ -500,13 +481,8 @@ void SpecificWorker::initialize()
 			// look like a dead robot. It also clears a stale pause, so Run is unambiguously "go".
 			paused_ = false;
 			motion_commander_.set_output_enabled(true);
-			// ★CLEAR THE DRIVEN TRACE HERE, BEFORE THE MODE BRANCH. It used to be cleared only after a
-			// mission actually started, which meant AFFORDANCE mode — the branch below, which returns
-			// early — never cleared it at all. The trace is the one overlay that ACCUMULATES (every
-			// other item list is rebuilt each frame), so run after run it kept every metre the robot had
-			// ever driven until it hit the 4000-segment cap, and by then the window was a solid mat of
-			// old paths with the current one somewhere inside it. A trace belongs to the run that drew
-			// it; a new run starts on a clean canvas whatever the mode.
+			// Clear the driven trace before the mode branch so every run starts on a clean canvas
+			// regardless of mode (including affordance mode, which returns early below).
 			display_.clear_robot_trajectory();
 			if (not rc::uses_mission(session_.mission().mode()))
 			{
@@ -557,13 +533,8 @@ void SpecificWorker::initialize()
 		enqueue_command([this]() { abort_all("user"); });
 	};
 
-	// ★ONE BUFFER. The viewer and the control path (path_controller_ above) read the same registered
-	// room cloud. They were split while the control path held its scan back a frame and the overlay
-	// should not pay that lag; the hold is gone, so the split would now only cost a second transform.
-	// ── REMOTE RUN/STOP (2026-10-09): a file another process (an operator script, an assistant) can drop
-	// into this agent's directory to press the same buttons. `remote_cmd.txt`, one word per line: `run` or
-	// `stop`. Read and DELETED every 300 ms, so a command fires exactly once; each is echoed to the log.
-	// Run uses whatever drive mode is selected in the window, exactly like the button.
+	// Remote command file: `remote_cmd.txt` in the agent directory, read and deleted every 300 ms so
+	// each command fires once (echoed to the log). `run` uses the currently selected drive mode.
 	remote_run_  = gui.mission.on_run;
 	remote_stop_ = gui.mission.on_stop;
 	{
@@ -575,9 +546,8 @@ void SpecificWorker::initialize()
 			const QString all = QString::fromUtf8(f.readAll());
 			f.close();
 			f.remove();
-			// A MISSION SCRIPT (mission_text.h): `mission ["title"]` at column 0 and indented steps below it — the whole
-			// file is one mission, run by the interpreter with no LLM in the loop (doc amendment 3). A single line
-			// `mission <text>` is still the one-command grammar below.
+			// Mission script (mission_text.h): `mission ["title"]` at column 0 with indented steps below it.
+			// A single line `mission <text>` uses the single-command grammar below.
 			if (all.startsWith("mission") and all.contains(QRegularExpression("\n +\\S")))
 			{
 				auto m = rc::mission::parse_text(all.toStdString());
@@ -608,13 +578,12 @@ void SpecificWorker::initialize()
 					enqueue_command([this, cmd = c.toStdString()]() { run_mission_command(cmd, "remote"); });
 				else if (c.startsWith("mission "))
 					enqueue_command([this, cmd = c.mid(8).trimmed().toStdString()]() { run_mission_command(cmd, "remote"); });
-				// EXPLORATION TOUR (exploration_drive.h, spec 2026-11-05): `explore_tour on` / `explore_tour off`.
+				// Exploration tour (exploration_drive.h): `explore_tour on` / `explore_tour off`.
 				else if (c == "explore_tour on" or c == "explore_tour off")
 					enqueue_command([this, on = (c == "explore_tour on")]() { set_explore_tour(on); });
 				else if (c == "uncross")
 					enqueue_command([this]() { run_mission_command("uncross", "remote"); });
-				// MEASUREMENT (Task 7, tools/measure_policy_inputs.md): `probe <v> <w> <s>` holds the base open-loop
-				// (measure_deadband.py); `zdump <n>` writes the next n raw sweeps to lidar_z_dump.csv (floor_band.py).
+				// Measurement commands: `probe <v> <w> <s>` holds the base open-loop; `zdump <n>` writes n sweeps to lidar_z_dump.csv.
 				else if (c.startsWith("probe "))
 					enqueue_command([this, cmd = c.toStdString()]() { start_base_probe(cmd); });
 				else if (c.startsWith("zdump "))
@@ -633,21 +602,13 @@ void SpecificWorker::initialize()
 		t->start(300);
 	}
 	display_.initialize(obstacle_tracker_.lidar_buffer(), std::move(gui));
-	// The Stick <-> Loose slider must open on the L the tracker is actually running (load_params ran
-	// long before this). Its predecessor opened at a hard-coded midpoint that disagreed with the config.
+	// Initialise the Stick <-> Loose slider to the configured plain_L (after load_params).
 	display_.set_plain_l(path_controller_.params.plain_L);
 	session_.mission().set_csv_path(params.mission_csv_path);
 	session_.mission().set_run_dir(params.mission_run_dir);
-	// Keep the per-cycle tracker diagnostics with the run they describe. Written live to a fixed path
-	// and truncated by the next run, so without this a comparison destroys its own baseline.
+	// Archive per-run diagnostics and world snapshots before the next run truncates/overwrites them.
 	session_.mission().archive_on_stop("tracker_diag.csv");
 	session_.mission().archive_on_stop("band_diag.csv");
-	// ★2026-08-05 — THE WORLD SNAPSHOT MUST BE ARCHIVED PER RUN TOO. route_world.txt is what
-	// tools/route_bench and tools/tracker_sim replay, and it is REWRITTEN AT EVERY ROUTE BUILD. Two sim
-	// results taken on different days therefore described DIFFERENT ROUTES while appearing comparable —
-	// a 94.7 mm reference measured on a 72.7 m world was compared against 266.9 mm on a 74.8 m world and
-	// read as a regression. Archiving it under the run stamp makes every offline number reproducible
-	// against the exact route it came from, and lets an old run be re-benched after a code change.
 	session_.mission().archive_on_stop("route_world.txt");
 	session_.mission().load(missions_path_);
 	refresh_mission_list();
@@ -669,23 +630,10 @@ void SpecificWorker::initialize()
 	control_running_.store(true, std::memory_order_release);
 	control_thread_ = std::thread(&SpecificWorker::control_loop, this);
 
-	// ── WHAT THIS AGENT IS ACTUALLY RUNNING ────────────────────────────────────────────────────
-	//
-	// ★PUBLISHED AT THE END OF initialize(), NOT WHERE THE CONFIG IS PARSED. This agent's own keys
-	// are settled much earlier, but the SHARED presence unit reads its sixteen [Presence.*]/[Owns.*]
-	// keys when the coordinator is configured, further down this same function. Publishing before
-	// that armed the unread sweep on a registry those sixteen had not reached yet, and named every
-	// one of them "in the file, read by nothing" - confident false positives from the one check whose
-	// whole value is that it does not cry wolf. The rule is general: publish when the LAST reader has
-	// run, which is the end of startup, not the end of parsing.
-	//
-	// Prints only the DELTAS - values differing from the code default, plus every A/B arm even at its
-	// default - and writes the full table to etc/config_effective.csv, this run's own record of which
-	// arm it was. Config is read once at startup, so a file's mtime never says which run used it.
-	//
-	// declare_complete() CLAIMS that every config key this agent reads goes through a Reader, and it
-	// ARMS the unread sweep; check_registry_complete.sh controller is the grep that keeps the claim
-	// honest. Re-run it whenever a config read is added.
+	// Publish effective config at the end of initialize(), after every reader (including
+	// presence_coordinator_) has run, so the unread-key sweep sees all registered keys.
+	// Prints deltas from defaults and writes the full table to etc/config_effective.csv.
+	// Re-run `check_registry_complete.sh controller` whenever a config read is added.
 	rc::cfg::exempt_generated_prefixes();
 	rc::cfg::registry().declare_complete("controller");
 	rc::cfg::Reader(configLoader, "controller").publish("etc/config_effective.csv");
@@ -753,18 +701,7 @@ void SpecificWorker::compute()
 		display_.update_affordance_efe(efe);
 	}
 
-	// Running J, plotted below the EFE panel. summary() is the SAME accumulator the run is graded on at
-	// ★THE L-ADAPTATION PLOT IS GONE, and with it this 2 Hz throttle. It showed cross_rms against
-	// rot_per_m, both from MissionRunner::summary(), which is zero unless a MISSION is running — so it
-	// drew flat zeros through every clicked target and every affordance drive. The panel now traces the
-	// COMMANDED velocities instead, fed straight from the motion commander's output loop (see
-	// set_dependencies above), which needs no throttle here and no summary() call: that call copied and
-	// sorted the clearance vector on every invocation, which is why this was throttled in the first place.
-
-	// Camera + YOLO masks for the affordance panel. Self-throttled internally (it recomposes at ~6 Hz),
-	// so this call is cheap at the control rate; it is skipped entirely while the panel is closed
-	// because the only consumer of the composed image is that window, and composing a frame nobody is
-	// looking at would spend a full-frame paint per cycle on nothing.
+	// Camera + YOLO masks for the affordance panel (self-throttled to ~6 Hz; skipped while panel is closed).
 	if (camera_masks_ and display_.affordance_panel_visible())
 	{
 		// The projection needs both frame names and cannot know them before the graph has loaded.
@@ -791,7 +728,7 @@ void SpecificWorker::compute()
 	{ RC_STAGE("compute.sync_world_state"); world_ok = sync_world_state(now_ms); }
 	if (!world_ok)
 	{
-		session_.policy_interrupt();   // review I1
+		session_.policy_interrupt();
 		// No world this cycle: a relative motion must not coast on its last command.
 		if (relative_motion_.active()) motion_commander_.stop_robot();
 		if (base_probe_.active()) { base_probe_.cancel(); motion_commander_.stop_robot(); std::println("[probe] cancelled: no world"); }
@@ -818,7 +755,7 @@ void SpecificWorker::compute()
 	update_selected_affordance_label();
 	if (!step.has_value())
 	{
-		session_.policy_interrupt();   // review I1
+		session_.policy_interrupt();
 		return;
 	}
 
@@ -832,7 +769,7 @@ void SpecificWorker::compute()
 		                  paused_ ? std::string("PAUSED — press Pause again to resume (the route is kept)")
 		                          : std::string("driving is off — Run not pressed, or Stop / abort / a finished mission "
 		                                        "disabled it; press Run or click a target"));
-		session_.policy_interrupt();   // review I1: the policy did not drive this cycle
+		session_.policy_interrupt();   // policy did not drive this cycle
 		if (!stop_sent_when_halted_)
 		{
 			// ★PAUSE MUST NOT CLEAR THE PATH. path_controller_.stop() wipes path_room_, which is
@@ -852,18 +789,11 @@ void SpecificWorker::compute()
 	const bool plan_ok = [&]{ RC_STAGE("compute.ensure_current_plan"); return ensure_current_plan(*step); }();
 	if (!plan_ok)
 	{
-		session_.policy_interrupt();   // review I1: a hold — the policy did not drive this cycle
+		session_.policy_interrupt();   // hold: policy did not drive this cycle
 		// No route held too long ⇒ tell the producer (the early return below never reaches execute_plan).
 		session_.report_unreachable_if_no_route(affordance_manager_, [this]() { return current_time_ms(); });
-		// ★THE DISPLAY MUST BE UPDATED HERE TOO, and its absence is why a hold looked like a frozen
-		// viewer. compute() used to return on this path without touching it, so the canvas kept the
-		// last frame from before the hold — for as long as the hold lasted, which for a failed repair
-		// or an unbuildable route is indefinitely. The one state where you most need to see where the
-		// robot is and what is around it was the one state that stopped drawing.
+		// Update the display and report the hold reason on `!plan_ok` so the canvas stays live during holds.
 		update_custom_widget(step->robot_pose);
-		// ★AND SAY WHY, throttled. "It stopped" is not a diagnosis and this path had none: three
-		// different causes — an escape owning the base, a route that will not build, a repair that
-		// failed — all presented identically, as silence.
 		{
 			const auto &why = session_.hold_reason();
 			const auto now_ms = current_time_ms();
@@ -928,15 +858,7 @@ void SpecificWorker::log_compute_perf(FPSCounter &counter, ControllerDisplay *di
 	counter.period = 1000;
 	const float fps = counter.get_frequency();
 	const float cpu = std::max(0.f, counter.get_cpu_use());
-	// std::println rather than qInfo. ★HISTORICAL NOTE, CORRECTED 2026-08-03: this used to say the
-	// generated handler installed a NO-OP that swallowed every qInfo when Component.Debug.Verbose is
-	// false. That was true then and is NOT true now — genericworker.cpp's handler suppresses qDebug ONLY
-	// and forwards QtInfoMsg/Warning/Critical/Fatal, so qInfo reaches the terminal either way. Kept as
-	// println because it costs nothing and stays off the Qt path, not because qInfo is broken.
-	//
-	// MEAN period alone hid the problem: the loop's median is ~105 ms against a 100 ms target and looks
-	// healthy, while the tail runs past a second. So report the WORST period in the window as well — that is
-	// the number that corresponds to what you feel as a stall.
+	// Report worst period alongside mean because mean hides tail stalls; std::println stays off the Qt path.
 	std::println("[CTRL] fps={:.1f} cpu={:.0f}% period mean {:.1f} ms  WORST {:.1f} ms",
 	             fps, cpu, counter.get_period(), worst_compute_period_ms_);
 	// Same numbers into the window title — visible while driving, unlike stdout.
@@ -1053,7 +975,7 @@ void SpecificWorker::load_params()
 		affordance_manager_.set_selection_params(static_cast<float>(aff_lambda_cost),
 		                                         static_cast<float>(aff_switch_margin));
 		affordance_manager_.set_room_gain_scale(static_cast<float>(aff_room_gain_scale));
-		// Task E: the door passage weighs its step against the door's epistemic look with the SAME λ and margin.
+		// Door passage weighs its step against the door's epistemic look with the same λ and margin.
 		session_.door_passage().set_efe(static_cast<float>(aff_lambda_cost), static_cast<float>(aff_switch_margin));
 	}
 	cfgr.opt_cast<double>("Controller.MaxAdvSpeed", params.max_adv_speed_mps,
@@ -1133,7 +1055,7 @@ void SpecificWorker::load_params()
 	cfgr.opt_cast<double>("Policy.ReleaseRiskMax", params.policy_release_risk_max, "a Release only below this P(contact)");
 	cfgr.opt_cast<double>("Policy.ProgressScaleM", params.policy_progress_scale_m, "metres of progress worth one nat over one horizon");
 	cfgr.opt_cast<double>("Policy.HorizonS", params.policy_horizon_s, "candidate hold time (s) before the brake tail");
-	// RETIRED 2026-12-17 (owner ruling, tourEDw_p2): the control-rate hold is gone; an old config's key is tolerated and ignored.
+	// Retired config key: tolerated and ignored (control period is priced as rollout latency).
 	if (cfgr.maybe<double>("Policy.MinControlHz", "RETIRED 2026-12-17: the control-rate hold is gone; the measured period is priced as rollout latency").has_value())
 		std::println("[cfg] Policy.MinControlHz is RETIRED (owner ruling 2026-12-17) and ignored: the control period is priced as rollout latency, never gated");
 	cfgr.opt_cast<double>("ExploreTour.MaxRoomS", params.explore_max_room_s, "FLAGGED (decision 5): the exploration drive leaves a room not yet promoted after this many seconds — every such leave is logged as max-time");
@@ -1309,12 +1231,6 @@ void SpecificWorker::load_params()
          "so no --loop result was ever transferable. tools/tracker_sim inherits that warning.)");
 	cfgr.opt_cast<double>("Controller.ContinuityRotFactor", params.continuity_rot_factor,
          "");
-	// ★EIGHT ASSIGNMENTS WERE HERE AND EVERY ONE OF THEM WAS WRITE-ONLY (removed 2026-09-09 with the
-	// sampler that had been their only reader): lambda_continuity, continuity_rot_factor,
-	// goal_clearance_relax_dist, goal_obstacle_margin, goal_clearance_min_ratio and the three
-	// straight_speed_*. They kept loading from config, clamping, and landing in a struct field nobody
-	// read — which is the failure mode this file warns about elsewhere: a knob that looks live in the
-	// config, the log and the code, and cannot move the robot. Their config keys are gone too.
 	path_controller_.params.min_adv_cmd = 0.f;
 	// ── WHICH CONTROLLER DRIVES ──
 	// Neither remaining tracker does its own avoidance: PLAIN follows the fitted curve and PD follows
@@ -1350,11 +1266,7 @@ void SpecificWorker::load_params()
 	// move per cycle, so a localisation jump cannot be converted straight into a steering command.
 	cfgr.opt_cast<double>("Controller.CarrotRateLimitFactor", path_controller_.params.carrot_rate_limit_factor,
          "How far the carrot may move IN THE ROOM FRAME in one control cycle, as a multiple of the distance the robot itself could have travelled (max_adv *…");
-	// Carrot lookahead. It was never config-exposed and ran on the 2.0 m default, but MEASURED on this
-	// apartment the route only supports ~1 m: clip_carrot_to_reachable binds on 75% of cycles and the
-	// achieved carrot_dist has p50 1.06 m. So the clip — not this number — was setting the lookahead,
-	// every cycle, through a test that flips as curvature and the live ESDF shift. Asking for a
-	// lookahead the geometry can actually give leaves the clip rarely binding.
+	// Carrot lookahead distance (m).
 	cfgr.opt_cast<double>("Controller.CarrotLookahead", path_controller_.params.carrot_lookahead,
          "Carrot / path following");
 	// How close a lidar return must be for a room-frame MODEL point (furniture, room polygon) to be
@@ -1369,11 +1281,7 @@ void SpecificWorker::load_params()
 		std::ranges::transform(mode, mode.begin(), [](unsigned char c) { return std::tolower(c); });
 		const bool pd = (mode == "pd" or mode == "pursuit" or mode == "tracker");
 		const bool plain = not pd;
-		// WARN on an unrecognised value rather than silently falling back. This switch's entire purpose
-		// is that one printed line settles which arm ran; a typo ("PD-tracker", a trailing space) would
-		// otherwise produce a confident "mode = PLAIN" and a mislabelled lap.
-		// ★"mppi" IS NOW UNRECOGNISED, and warning about it is the point: the sampler was deleted
-		// 2026-09-09, so a config still asking for it must not be silently given a different law.
+		// Warn on unrecognised values rather than silently falling back (`mppi` is no longer supported).
 		if (not pd and mode != "plain")
 			std::println("[control] ⚠ unrecognised Controller.ControlMode '{}' — falling back to PLAIN. "
 			             "Valid: plain (the route-following tracker) | pd (aliases: pursuit, tracker). "
@@ -1392,9 +1300,7 @@ void SpecificWorker::load_params()
 		if (pd)
 			std::println("[control] mode = PD carrot tracker (avoidance delegated to the band)");
 	}
-	// Say which way the robot will be driven, at startup, unconditionally. Two attempts at diagnosing
-	// "it still does the old thing" were spent reasoning about whether a flag had arrived; one printed
-	// line settles it.
+	// Log effective route and band modes unconditionally at startup.
 	std::println("[route] mode = {}   (RouteContinuous={}, spacing={:.2f} m, smoothing={:.2f} m, "
 	             "PathHorizonWaypoints={}, LambdaContinuity={:.1f}, SmoothPlannedPath={})",
 	             params.route_continuous ? "CONTINUOUS (one C2 curve, arc-length)" : "WAYPOINTS (per-leg)",
@@ -1580,25 +1486,16 @@ void SpecificWorker::control_loop()
 		service_chat_inbox();
 		service_journal();   // the episodic journal: step transitions, command ends, drive mode → em_journal
 
-		// Reflect mission/drive state EVERY iteration (~20 ms), independent of compute(). Selecting a mode
-		// or pressing Stop changes what the panel must show, and both leave the pipeline with nothing to
-		// plan — so pushing from compute()'s tail meant the UI only caught up on the next cycle that
-		// happened to have a target. That is why the mission list stayed shaded until Run, and why Stop
-		// left the button reading "Stop".
-		// A tour that finished on its own is not a reason to keep driving: drop back to halted so the
-		// button reads "Run" again and the robot is not left armed with nothing to do.
+		// Push mission/drive state every control-loop iteration (~20 ms) independent of compute() so mode
+		// switches and Stop update the UI immediately even when nothing is being planned.
+		// Drop back to halted when a tour finishes on its own so the robot is not left armed idle.
 		if (session_.mission().consume_completed())
 			driving_enabled_ = false;
 		push_mission_view();
 
-		// 2) Lidar decode off the GUI thread. LiDAR comes ONLY from the zero-copy media
-		//    plane (robot_concept no longer publishes the laser_* node to DSR). The shared
-		//    reader brings up its subscribers lazily and dedups by timestamp.
-		// ★ THE ROOM IS RE-RESOLVED BEFORE THE POLL, NOT ONLY INSIDE compute() (2026-10-12, eviction ON). The
-		//   tracker rejects every sweep while graph_state has no room, and compute() — the only other place the
-		//   room is re-read — does not run while the stream is stalled. When ltsm deleted the room just left
-		//   before this agent had followed `current`, that closed a loop: no room ⇒ sweeps rejected ⇒ stall ⇒ no
-		//   compute() ⇒ no room, for ever (live try15: robot halted in the doorway, 175 s and counting).
+		// 2) Lidar decode off the GUI thread (media plane only; lazy descriptor-driven subscribers).
+		// Re-resolve the room before polling LiDAR: the tracker rejects sweeps when graph_state has no room,
+		// and compute() does not run while stalled, so relying on compute() to follow a room switch deadlocks.
 		{ RC_STAGE("ctl.refresh_graph_state"); world_model_.refresh_graph_state(); }
 		{ RC_STAGE("ctl.poll_lidar_media"); last_lidar_poll_ = poll_lidar_media(); }
 		const bool fresh_lidar = (last_lidar_poll_ == LidarPoll::Fresh);
@@ -1608,46 +1505,25 @@ void SpecificWorker::control_loop()
 			lidar_ever_received_ = true;
 		}
 
-		// ── STREAM WATCHDOG — publish the stall, do not just go quiet ─────────────────────────
-		// ★ Every part of this was already here except the trigger: last_lidar_rx_,
-		// lidar_ever_received_, lidar_stalled_ and params.lidar_stall_timeout_ms were all declared
-		// and documented, and NOTHING read them. So a stalled stream surfaced only as a robot that
-		// stopped moving. Measured 2026-08-18: the controller sat for 65 s with the affordance
-		// Offered and room_concept reporting `media fresh=100 served=100` on the SAME topic, and the
-		// only clue was a throttled [ctrl-idle] line whose `fresh_lidar=false` also fires on ~half of
-		// all healthy cycles (20 Hz loop, ~9.4 Hz sensor). Unmissable is the point of this block.
+		// ── Stream watchdog: detect and publish LiDAR stalls outside the pipeline gate ─────────
 		if (lidar_ever_received_)
 		{
 			const auto now = std::chrono::steady_clock::now();
 			const auto age_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
 			                        now - last_lidar_rx_).count();
 			const bool stalled = age_ms > params.lidar_stall_timeout_ms;
-			// ★TELL THE CANVAS EVERY PASS, not just on the transition. This block runs OUTSIDE the
-			// data-driven pipeline gate below, which is the only reason the message can reach a view
-			// that is frozen precisely because that gate is closed. The age is republished each pass
-			// so the banner counts up rather than reporting the instant it was first noticed.
+			// Republish stall state and age every pass outside the pipeline gate so the canvas banner stays live.
 			display_.set_lidar_stall(stalled, static_cast<float>(age_ms) / 1000.f);
 			const auto wall_ms = static_cast<std::int64_t>(
 			    std::chrono::duration_cast<std::chrono::milliseconds>(
 			        std::chrono::system_clock::now().time_since_epoch()).count());
 
-			// ── THE HALT IS HELD FOR AS LONG AS THE STALL, NOT ASSERTED ONCE ─────────────────
-			// ★A ONE-SHOT STOP IS NOT A HALT. It used to be issued only on the TRANSITION into
-			// stalled, which leaves the robot stopped only if nothing commands it afterwards. That
-			// is not guaranteed: fresh_lidar is false on about half of all HEALTHY cycles at a
-			// 20 Hz loop against a ~9.4 Hz sensor, so a stream that is degraded rather than dead
-			// delivers the occasional scan, the pipeline triggers on it, and the robot drives on
-			// again between scans that are already too old to plan from. The stop must therefore
-			// be RE-ASSERTED every pass the stall is still true.
-			// ★It is safe to repeat: stop_robot() latches a stop for the output thread and is
-			// idempotent — stop_command_latched_ makes the second and later calls cost nothing on
-			// the wire, and the commander then goes quiet after its zero burst.
-			// ★And it is placed BEFORE the transition branch so it runs on the first stalled pass
-			// too, not one cycle later.
+			// Re-assert stop_robot() every pass while stalled (idempotent) before the transition branch so
+			// a degraded intermittent stream cannot slip commands through between late scans.
 			if (stalled)
 			{
 				motion_commander_.stop_robot();
-				session_.policy_interrupt();   // review I1: the LiDAR-stall hold interrupts the policy's plan
+				session_.policy_interrupt();   // LiDAR-stall hold interrupts the policy's plan
 				// Try to bring the stream back. Bounded and spaced; see recover_lidar_media().
 				recover_lidar_media();
 			}
@@ -1688,23 +1564,9 @@ void SpecificWorker::control_loop()
 			}
 		}
 
-		// 3) Heavy pipeline (planning + tracking + command emission), guarded by the LiDAR
-		//    stream watchdog: if the stream stalls, hold the robot in a local emergency
-		//    state and wait for recovery rather than planning on stale perception.
-		// ── WHAT TRIGGERS A DECISION: A FRESH SCAN ────────────────────────────────────────────
-		// The rate is the sensor's (20 Hz, same as the DSR RT update) and the decision is aligned to the
-		// data it is made from. The alternative — a GUI-thread timer opening a gate every Period.Compute
-		// and using whichever scan happened to survive — was measured at p50 103 ms of lidar age at the
-		// decision with sd 17 ms (the beat between two unrelated rates), i.e. a full extra scan period of
-		// dead time in a loop that is already delay-limited. It was removed 2026-08-04 along with its
-		// ControlDataDriven flag; on_operating_loop now only WAKES this thread (control_operating_ is the
-		// CV predicate below), it no longer gates the pipeline.
-		// ★BOOTSTRAP. poll_lidar_media() returns false while graph_state().robot_name is empty, and that
-		// name is filled by sync_world_state() — which runs INSIDE the pipeline. Gating the pipeline on
-		// fresh lidar alone is therefore a deadlock: no scan without the graph, no graph without a cycle.
-		// Until the world state is ready the loop runs on its own poll tick, exactly as the timer path
-		// did; once ready the sensor takes over the cadence. Costs one branch and removes a hang that
-		// only appears on a cold start, which is the worst kind to leave in.
+		// 3) Pipeline triggered by fresh LiDAR scans (on_operating_loop only wakes this thread).
+		// Bootstrap: poll_lidar_media() needs graph_state().robot_name, which sync_world_state() fills
+		// inside compute(), so run on the poll tick until world_ready to avoid a cold-start deadlock.
 		const bool world_ready = world_model_.graph_state().ready();
 		bool pipeline_ran = false;   // compute() ran this pass (the WHY verdict below)
 		const bool trigger = operating_latched_.load(std::memory_order_acquire)
@@ -1837,7 +1699,7 @@ void SpecificWorker::finish_why_cycle(std::uint64_t steady_ms)
 	                                                 last_site));
 	const auto why_out = why_tracker_.update(verdict, steady_ms);
 	session_.set_focus_plan_step(leaf);
-	stall_clock_.observe(verdict.cause, leaf, verdict.detail, steady_ms);   // CD2: read by MissionHost::poll
+	stall_clock_.observe(verdict.cause, leaf, verdict.detail, steady_ms);   // read by MissionHost::poll
 	if (not why_out.log_line.empty())
 		std::println("{}", why_out.log_line);
 	if (why_out.changed)
@@ -2027,7 +1889,7 @@ SpecificWorker::MissionResult SpecificWorker::dispatch_mission_command(const std
 	}
 	if (t == "stop")
 	{
-		if (explore_drive_.has_value()) set_explore_tour(false);   // the operator's stop ends the exploration tour too (review I1)
+		if (explore_drive_.has_value()) set_explore_tour(false);   // operator Stop ends the exploration tour too
 		session_.door_passage().stop();
 		session_.approach_order().stop();
 		abort_all(source);
@@ -2056,9 +1918,7 @@ SpecificWorker::MissionResult SpecificWorker::dispatch_mission_command(const std
 		std::optional<std::string> door;
 		if (what == "door")
 		{
-			// "the door" names a door only when the room has ONE (2026-10-12). Room 1 of tworooms-piso has two (DOOR_1
-			// and DOOR_0 in an inner wall); picking the nearest sent the robot to whichever it had wandered closer to.
-			// With several, refuse and list them — the person (or the chat) says which.
+			// `cross door` resolves only when the current room has a single door; otherwise refuse and list them.
 			const auto &gs = world_model_.graph_state();
 			const auto room = G->get_node(gs.room_name);
 			const auto doors = room.has_value() ? rc::world::doors_of_room(*G, room->id()) : std::vector<std::string>{};
@@ -2082,7 +1942,7 @@ SpecificWorker::MissionResult SpecificWorker::dispatch_mission_command(const std
 		if (door.has_value())
 		{
 			cancel_mission("superseded", /*hold=*/false);
-			// A single command: close the door behind and hand the base back to the affordances (2026-10-18, user).
+			// Single-command cross: close the door behind and hand the base back to affordances.
 			return start_door_passage(*door, rc::DoorPassage::Step::Close, source, /*then_affordances=*/true);
 		}
 	}
@@ -2118,9 +1978,8 @@ SpecificWorker::MissionResult SpecificWorker::start_door_close(const std::string
 	session_.approach_order().stop();
 	session_.mission().set_mode(rc::DriveMode::Command);
 	session_.set_command_explore(false);   // the close affordance is the order now
-	// ★ CLOSE ON THE WAY (spec 2026-11-02): with the next step's goal known the robot does NOT drive to door_concept's close
-	//   standpoint. The passage claims the close while the robot follows its route to the next goal (a point target, as go_to),
-	//   and door_concept serves it once the robot is clear of the swing.
+	// Chained close: when the next goal is known, claim `close` while driving toward `next` instead of
+	// driving to door_concept's close standpoint.
 	session_.door_passage().start_close(door, next);
 	if (next.has_value())
 	{
@@ -2139,7 +1998,7 @@ SpecificWorker::MissionResult SpecificWorker::start_door_passage(const std::stri
                                                                  const char *source, bool then_affordances)
 {
 	const char *kind = stop_after == rc::DoorPassage::Step::Open ? "open" : "cross";
-	// ★ Live fix 3: a door NOT in the graph that door_concept REMEMBERS (it offers aff_door_look_<door>) starts with the look.
+	// If the door node is absent from the graph but door_concept offers its look affordance, start with Look.
 	const bool look_first = not G->has_node(door) and rc::DoorPassage::look_available(*G, door);
 	if (not G->has_node(door) and not look_first)
 	{
@@ -2198,8 +2057,7 @@ SpecificWorker::MissionResult SpecificWorker::start_relative_motion(const std::s
 	std::string why;
 	if (not pose.has_value()) why = "the robot's pose in the room is not known";
 	else if (not grid.has_world() or room.size() < 3) why = "there is no map of the room yet to check the way is clear";
-	// ★ Task 8: with the local policy driving, a relative move NEVER re-arms the base — the operator's Stop always wins (the
-	//   probe's rule, Task 7 review): a disarmed / paused base refuses the move with the reason.
+	// Relative moves never re-arm a disarmed or paused base; operator Stop always wins.
 	else if (not motion_commander_.output_enabled() or not driving_enabled_ or paused_)
 		why = paused_ ? "the base is paused — press Pause again to resume first"
 		              : "the base is disarmed (Stop) — press Run first; a move order never re-arms it";
@@ -2224,9 +2082,6 @@ SpecificWorker::MissionResult SpecificWorker::start_relative_motion(const std::s
 	session_.mission().set_mode(rc::DriveMode::Target);
 	session_.mission().set_click_target(std::nullopt);
 	clear_manual_target();
-	// ★A RELATIVE MOVE IS A "GO", like a click: it arms the base output (Stop disarmed it). Small moves are sent
-	// by language_agent without a confirmation card, so this is what lets "advance a bit" work after a stop.
-	// ★ Task 8: NOT with the local policy driving (refused above when disarmed) — there is nothing to arm here then.
 	hibernationTick();
 	const auto v = relative_motion_.view();
 	std::println("[{}] mission '{}' -> RELATIVE MOTION #{} '{}' from ({:.2f},{:.2f}) yaw {:.0f} deg", source, t, v.id,
@@ -2246,8 +2101,7 @@ void SpecificWorker::abort_all(const char *source)
 	cancel_mission("stopped_by_user", /*hold=*/false);
 	cancel_relative_motion("stopped");
 	if (base_probe_.active()) { base_probe_.cancel(); std::println("[probe] cancelled: stopped"); }
-	// The affordance being executed is ABANDONED, so say so: a claim left standing kept aff_door_1_cross Executing
-	// with nobody driving it, and the next `cross door_1` found nothing eligible (live 2026-10-18).
+	// Release any standing execution claim so the affordance returns to Offered for subsequent commands.
 	if (G and affordance_manager_.release_execution_claim(G))
 		std::println("[mission] STOP: released the affordance execution claim");
 	session_.mission().stop(source, current_time_ms());
@@ -2255,7 +2109,7 @@ void SpecificWorker::abort_all(const char *source)
 	session_.mission().set_click_target(std::nullopt);
 	clear_manual_target();
 	session_.abort(path_controller_, motion_commander_);
-	session_.operator_clear_turn_sign_fault();   // Task 3d fix round 2: Stop is the operator's explicit acknowledgement
+	session_.operator_clear_turn_sign_fault();   // Stop is the operator's explicit acknowledgement
 	display_.clear_robot_trajectory();
 	driving_enabled_ = false;
 	paused_ = false;
@@ -2279,11 +2133,9 @@ void SpecificWorker::service_chat_inbox()
 	if (const auto cmd = chat_inbox_.poll(*G, wall_ms); cmd.has_value())
 	{
 		using K = rc::ChatInbox::Tracked::Kind;
-		// ★ AN ORDER FROM CHAT PUTS THE CONTROLLER IN MISSION MODE (2026-10-18, user): the panel's combo follows the
-		//   mode, so it shows who is in charge. Set BEFORE the order runs, so a go_to step can still take Target.
+		// Set Mission mode before running a chat order so the panel reflects control (a go_to step can still switch to Target).
 		session_.mission().set_mode(rc::DriveMode::Command);
-		// ★ ONE NODE, TWO PAYLOADS (doc §7.5 decision 1): `{` = a grounded mission (mission_json.h), anything else = the
-		//   single-command grammar below.
+		// Payload dispatch: `{` starts a JSON grounded mission; anything else uses the single-command grammar.
 		if (cmd->text.starts_with('{'))
 		{
 			std::println("[chat] mission (stamp {}, {} bytes)", cmd->stamp_ms, cmd->text.size());
@@ -2348,7 +2200,7 @@ bool SpecificWorker::step_relative_motion(std::uint64_t now_ms)
 	{
 		session_.note_why(rc::why::Cause::NoPose, "move order holding: no robot pose to close the loop on");
 		motion_commander_.stop_robot();   // no pose ⇒ no closed loop ⇒ hold
-		session_.policy_interrupt();      // review fix 2.1: a hold interrupts the policy's plan
+		session_.policy_interrupt();      // hold interrupts the policy's plan
 		return true;
 	}
 	session_.update_display(pose, display_, obstacle_tracker_.display_obstacle_polygons(),
@@ -2358,23 +2210,22 @@ bool SpecificWorker::step_relative_motion(std::uint64_t now_ms)
 		session_.note_why(rc::why::Cause::Halted, paused_ ? std::string("PAUSED during a move order")
 		                                                  : std::string("driving is off during a move order — press Run"));
 		motion_commander_.stop_robot();
-		session_.policy_interrupt();      // review fix 2.1
+		session_.policy_interrupt();
 		update_custom_widget(*pose);
 		return true;
 	}
-	// ★ Task 8: with the local policy driving, the step is a GOAL for it (RelativeMotion::policy_goal) — its control law and
-	//   its own lookahead free tests are off; the policy judges contact. Completion stays RelativeMotion's own tolerance.
+	// Hand the relative-motion step to the local policy as a goal; completion uses RelativeMotion's tolerances.
 	{
 		const auto g = relative_motion_.policy_goal();
 		if (g.has_value())
 		{
 			const float yaw = rc::policy::to_policy_pose({g->pos, g->theta}).yaw;   // the ONE conversion (goal_adapter.h)
 			const auto &rp = relative_motion_.params;
-			const auto spec = g->turn ? rc::policy::heading_goal(g->pos, yaw, rp.yaw_tol_rad, rp.pos_tol_m)   /* a turn HOLDS its position (fix A) */
+			const auto spec = g->turn ? rc::policy::heading_goal(g->pos, yaw, rp.yaw_tol_rad, rp.pos_tol_m)   /* a turn holds its position */
 			                          : rc::policy::place_goal(g->pos, yaw, rp.pos_tol_m, rp.yaw_tol_rad);
 			const auto rv = relative_motion_.view();
 			const auto tick = session_.policy_tick(spec, std::format("move #{}", rv.id), *pose, obstacle_tracker_, motion_commander_, now_ms);
-			// F1: a Stuck is a hold; the move fails only on the Unreachable verdict (trapped field or reachability belief)
+			// Stuck is a hold; fail the move only on Unreachable.
 			const bool failed = tick.verdict == ControllerSession::PolicyVerdict::Unreachable;
 			relative_motion_.policy_step(pose->pos, pose->theta, now_ms,
 			                             failed ? std::optional<std::string>("the local policy cannot continue: " + tick.why) : std::nullopt);
@@ -2393,14 +2244,14 @@ bool SpecificWorker::step_relative_motion(std::uint64_t now_ms)
 	}
 }
 
-// ── BASE PROBE (controller_base_probe.h, Task 7) ───────────────────────────────────────────────────────────────────
+// ── Base probe (controller_base_probe.h) ───────────────────────────────────────────────────────────────────────────
 // Refused unless the pose is known and every pose of the predicted sweep is free on the planner's own grid (the
 // relative motion's predicate). Accepted, it takes the base exactly as a move order does.
 void SpecificWorker::start_base_probe(const std::string &text)
 {
 	const auto spec = rc::BaseProbe::parse(text);
 	if (not spec.has_value()) { std::println("[probe] refused: {}", spec.error()); return; }
-	// ★ NEVER RE-ARMS (review fix round 1): the operator's Stop always wins over a measuring script.
+	// Never re-arms a disarmed or paused base: operator Stop always wins over a probe.
 	if (const auto no = rc::BaseProbe::refusal(motion_commander_.output_enabled(), driving_enabled_, paused_); no.has_value())
 	{
 		std::println("[probe] refused: {}", *no);
@@ -2472,10 +2323,9 @@ bool SpecificWorker::step_base_probe(std::uint64_t now_ms)
 	return true;
 }
 
-// ── LA1 fix round 1: THE ENTRY LOOK ──────────────────────────────────────────────────────────────────────────────────────────
-// (controller_session.cpp "LA1: THE ROOM LOOK" has where it sits and why.) Owed -> Running (one RelativeMotion turn per planned leg)
-// -> Done. Ends when ControllerSession::room_entry_next says so, when a turn is refused or ends other than Done (yield), or on a room
-// switch. Called at the callers' poll rates (mission 10 Hz, drive 5 Hz); the turn itself runs every control cycle in compute().
+// ── Entry look ───────────────────────────────────────────────────────────────────────────────────────────────────────────────
+// Owed -> Running (one RelativeMotion turn per planned leg) -> Done. Ends when room_entry_next returns nullopt,
+// when a turn is cancelled/superseded, or on a room switch. Polled by mission (10 Hz) and drive (5 Hz); turns step in compute().
 void SpecificWorker::owe_entry_look(const char *who)
 {
 	const auto &gs = world_model_.graph_state();
@@ -2488,7 +2338,7 @@ void SpecificWorker::owe_entry_look(const char *who)
 bool SpecificWorker::step_entry_look(const char *who)
 {
 	const auto &gs = world_model_.graph_state();
-	// m3: a room switch while a look turn runs (a withdrawn crossing, a relocalisation flip) ends it — the turn is cancelled, not orphaned
+	// Cancel any in-flight look turn if the room changes underneath it.
 	if (entry_look_.room_id != gs.room_id)
 	{
 		if (entry_look_.state == EntryLookState::Running) cancel_entry_look("the room changed under the look");
@@ -2512,7 +2362,7 @@ bool SpecificWorker::step_entry_look(const char *who)
 			return finish(std::format("yielded: its turn was {} ({})", v.id != entry_look_.motion_id ? "superseded" : "cancelled", v.last_event));
 		const bool done = v.phase == P::Done;
 		session_.room_entry_ended(entry_look_.order, done);
-		// fix round 2: a FAILED turn (the policy could not continue, timed out) blocks that direction from here — not the look
+		// A failed turn blocks only that direction from here so the remaining directions can still be tried.
 		if (not done)
 			std::println("[room-look] {}: entry look turn {:.0f} deg failed ({}) — that direction is blocked from here; trying the others", who,
 			             entry_look_.order * 180.0 / std::numbers::pi, v.last_event);
