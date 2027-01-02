@@ -1,6 +1,6 @@
 // Build (from room_concept/):
 //   g++ -std=c++23 -O2 -Isrc -I/usr/include/eigen3 tools/layout_explorer_selftest.cpp src/layout_explorer.cpp \
-//       src/wall_map.cpp src/wall_segmenter.cpp ../common/status_stream/status_stream.cpp -o /tmp/les && /tmp/les
+//       src/wall_map*.cpp src/wall_segmenter.cpp ../common/status_stream/status_stream.cpp -o /tmp/les && /tmp/les
 //
 // THE PORT MUST CHOOSE WHAT THE BENCH CHOSE. src/layout_explorer.{h,cpp} moved the offline explorer of
 // tools/wall_slam_selftest.cpp (run_explore, EIG branch) into a live unit. This test builds a real WallMap

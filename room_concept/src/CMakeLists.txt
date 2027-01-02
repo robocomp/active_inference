@@ -313,7 +313,7 @@ set_target_properties(motion_calib PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_C
 
 # ── boxed_in_handoff_test ─────────────────────────────────────────────────────
 # Task X: the boxed-in handoff carries the candidate's own gain (nats). Standalone, EXCLUDE_FROM_ALL:
-#   g++ -std=c++23 -O2 -Isrc -I/usr/include/eigen3 tools/boxed_in_handoff_test.cpp src/layout_explorer.cpp src/wall_map.cpp src/wall_segmenter.cpp
+#   g++ -std=c++23 -O2 -Isrc -I/usr/include/eigen3 tools/boxed_in_handoff_test.cpp src/layout_explorer.cpp src/wall_map*.cpp src/wall_segmenter.cpp
 add_executable(boxed_in_handoff_test EXCLUDE_FROM_ALL ../tools/boxed_in_handoff_test.cpp)
 target_include_directories(boxed_in_handoff_test PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../src)
 target_link_libraries(boxed_in_handoff_test ${LIBS})
