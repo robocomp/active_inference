@@ -1,9 +1,9 @@
 # chair_concept/etc/countable.toml — the chair as a CLASS of the countable_concept binary (shared-engine K2b, 2026-11-25).
 #
 # Generated from bed_concept/etc/config.toml (the countable binary's current config contract), with the chair's class values.
-# The legacy chair_concept agent keeps etc/config.toml and its own binary, untouched; concept_agents.sh launches THIS
-# config with chair_concept/countable/chair_concept (a link to countable_concept/bin/countable_concept) unless
-# LEGACY_AGENTS names chair_concept. Class knowledge (the parts, the seat_top proportion, stand-off, permanence, layer
+# concept_agents.sh launches this
+# config with chair_concept/countable/chair_concept (a link to countable_concept/bin/countable_concept).
+# Class knowledge (the parts, the seat_top proportion, stand-off, permanence, layer
 # spread) is the manifest's, common/concept_manifest/chair.concept.toml, with its sources; the [Model] size keys below
 # restate the same dining-chair sources. Comments below that say "chair" were written for the chair and renamed; the values
 # marked K2b are this class's.

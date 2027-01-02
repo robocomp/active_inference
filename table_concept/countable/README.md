@@ -1,8 +1,7 @@
 # The countable table — default since TB1 (2026-12-08)
 
 `table_concept/countable/table_concept` (a link to `countable_concept`, run with `table_concept/etc/countable.toml`) is the
-table `concept_agents.sh` starts by default, like the hood and the refrigerator. `LEGACY_AGENTS=table_concept` is the way back
-to the legacy table (`bin/table_concept` + `etc/config.toml`).
+table program. The older one was retired on 2027-01-02 (`docs/code-history/retired-programs.md`).
 
 History: it was CUT from shared-engine part 1 (owner ruling 2026-11-26) after K2c live on TABLE_1 (1.80 x 0.80 m): table_2
 d² 263, depth +0.77 m, centre +0.505 m along the short axis, a removal + rebirth duplicate. The diagnosis

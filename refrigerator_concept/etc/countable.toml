@@ -1,9 +1,9 @@
 # refrigerator_concept/etc/countable.toml — the refrigerator as a CLASS of the countable_concept binary (shared-engine K1, 2026-11-25).
 #
 # Generated from bed_concept/etc/config.toml (the countable binary's current config contract), with the refrigerator's class values.
-# The legacy refrigerator_concept agent keeps etc/config.toml and its own binary, untouched; concept_agents.sh launches THIS
-# config with refrigerator_concept/countable/refrigerator_concept (a link to countable_concept/bin/countable_concept) unless
-# LEGACY_AGENTS names refrigerator_concept. Class knowledge (sizes, stand-off, permanence, layer spread, support) is the
+# concept_agents.sh launches this
+# config with refrigerator_concept/countable/refrigerator_concept (a link to countable_concept/bin/countable_concept).
+# Class knowledge (sizes, stand-off, permanence, layer spread, support) is the
 # manifest's, common/concept_manifest/refrigerator.concept.toml, with its sources; the [Model] size keys below restate it.
 # Comments below that say "refrigerator" were written for the bed and renamed; the values marked K1 are this class's.
 

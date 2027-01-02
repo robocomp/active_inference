@@ -1,9 +1,9 @@
 # table_concept/etc/countable.toml — the table as a CLASS of the countable_concept binary (shared-engine K2c, 2026-11-26).
 #
 # Generated from chair_concept/etc/countable.toml (K2b, itself from bed_concept/etc/config.toml: the countable binary's config
-# contract), with the table's class values. The legacy table_concept agent keeps etc/config.toml and its own binary, untouched;
-# concept_agents.sh launches THIS config with table_concept/countable/table_concept (a link to countable_concept/bin/countable_concept)
-# unless LEGACY_AGENTS names table_concept. Class knowledge (the top and legs, the top_under proportion, symmetry c2v, permanence,
+# contract), with the table's class values. concept_agents.sh launches this
+# config with table_concept/countable/table_concept (a link to countable_concept/bin/countable_concept).
+# Class knowledge (the top and legs, the top_under proportion, symmetry c2v, permanence,
 # layer spread) is the manifest's, common/concept_manifest/table.concept.toml, with its sources; the [Model] size keys below restate
 # the same sources. Comments below that say "table" were written for the bed/chair and renamed; the values marked K2c are this
 # class's.
