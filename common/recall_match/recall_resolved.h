@@ -25,11 +25,18 @@ inline constexpr std::string_view kRecallResolvedName = "ltom_offers_resolved"; 
 /// reading as ltom's own graph_sightings: an owner that is gone OR Degraded is absent). A node with no state yet counts as live.
 inline bool ltom_alive(DSR::DSRGraph& G)
 {
+    const auto live = [](const auto& st) { return not st.has_value() or (st.value() != "Degraded" and st.value() != "Waiting"); };
+    // The ltom seen last is asked first, by name: every agent asks this each cycle, and the scan copies every agent node. A live one
+    // settles it ("is there ANY live ltom"); anything else falls through to the scan.
+    static thread_local std::string last_seen;
+    if (not last_seen.empty())
+        if (const auto id = G.get_id_from_name(last_seen); id.has_value() and live(G.get_attrib_by_name<agent_presence_state_att>(*id))
+                                                           and G.get_name_from_id(*id) == last_seen)   // still there after the read
+            return true;
     for (const auto& n : G.get_nodes_by_type("agent"))
     {
         if (not n.name().starts_with("ltom_agent")) continue;
-        const auto st = G.get_attrib_by_name<agent_presence_state_att>(n);
-        if (not st.has_value() or (st.value() != "Degraded" and st.value() != "Waiting")) return true;
+        if (live(G.get_attrib_by_name<agent_presence_state_att>(n))) { last_seen = n.name(); return true; }
     }
     return false;
 }
@@ -40,8 +47,8 @@ inline bool recall_state_known(DSR::DSRGraph& G, std::uint64_t room_id)
 {
     if (not ltom_alive(G)) return true;
     if (room_id == 0) return false;
-    const auto marker = G.get_node(std::string(kRecallResolvedName));
-    return marker.has_value() and G.get_edge(room_id, marker->id(), "RT").has_value();
+    const auto marker = G.get_id_from_name(std::string(kRecallResolvedName));
+    return marker.has_value() and G.get_edge(room_id, *marker, "RT").has_value();
 }
 
 /// May a birth in the agent's `latched` room go ahead now? A birth waits ONLY where its offers will be read, i.e. latched == current

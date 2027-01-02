@@ -73,6 +73,7 @@
 #include "door_leaf_visibility.h"   // rc::door::crossing_logodds (Task D2)
 #include "../../common/graph_provenance/creation_stamp.h"   // rc::provenance::now_ms — the recorded cycle's wall clock
 
+#include <opencv2/core/utility.hpp>   // cv::setNumThreads
 #include <limits>   // numeric_limits<int>::max — the disabled tracker death counter
 #include <QTimer>
 #include <QSettings>   // persist the standalone dashboard window geometry
@@ -370,6 +371,10 @@ void SpecificWorker::initialize()
     if (cfg_.anchor_frame_record and not anchor_frames_.open("etc/anchor_frames.bin"))
         std::print("door_concept: [anchor] could NOT open etc/anchor_frames.bin — the anchor's frame record is off this run\n");
     GenericWorker::initialize();
+
+    // OpenCV's helper threads spin while they wait for work, and here they only get single small images (one crop, one frame's colour
+    // conversion): measured 2027-01-02, 11-16 % of an object agent's CPU was that waiting. One thread, as the calls run inline then.
+    cv::setNumThreads(1);
  
     // Ignore payload attributes in local graph updates to avoid unnecessary copying and processing of potentially large data
     G->set_ignored_attributes<cam_rgb_att, cam_depth_att, laser_X_att, laser_Y_att, laser_Z_att>();

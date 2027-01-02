@@ -34,6 +34,7 @@
 #include "countable_frame_fe.h"     // GF1: existence surprise, information gained (STABLE)
 #include "countable_card.h"   // make_card(): this agent's perception card
 #include "../../common/perception_card/card_io.h"   // write_card_file
+#include <opencv2/core/utility.hpp>   // cv::setNumThreads
 #include <filesystem>
 
 #include "../../common/config_report/config_read.h"   // rc::cfg::Reader (SHARED)
@@ -185,6 +186,10 @@ void SpecificWorker::initialize()
 {
     std::print("{}: initialize()\n", log_name());
     GenericWorker::initialize();
+
+    // OpenCV's helper threads spin while they wait for work, and here they only get single small images (one crop, one frame's colour
+    // conversion): measured 2027-01-02, 11-16 % of an object agent's CPU was that waiting. One thread, as the calls run inline then.
+    cv::setNumThreads(1);
 
     // One-shot belief self-check (pure Eigen; recovers a synthetic bed pose+size from a box+clutter cloud,
     // plus the appearance FRONT door-mode resolver + reported-σ_yaw entropy).
