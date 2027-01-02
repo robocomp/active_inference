@@ -426,3 +426,23 @@ Original line 604:
         /// per-correction sums sin / (1 - cos) of it. See rc::calib::Episode::lever_s.
 ```
 
+
+---
+
+# Contradicting comments corrected (from commit `7da09da1`)
+
+Line 172 (at `7da09da1`):
+
+```cpp
+        /// Multiplies forward (and lateral) wheel displacement.
+```
+
+Line 380 (at `7da09da1`):
+
+```cpp
+            // OFFER it -- do not assume it will be taken. The intake owns the admission policy and
+            // the estimator; this class only BUILDS episodes from whatever the robot happened to do.
+            // Source is Passive because this path is ordinary driving; a manoeuvre offers through the
+            // same door with a different tag, which changes the reporting and nothing else.
+```
+

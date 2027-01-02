@@ -713,3 +713,17 @@ Original line 939:
         /// true walls out (the tilted-prior lesson, measured a second time).
 ```
 
+
+---
+
+# Contradicting comments corrected (from commit `7da09da1`)
+
+Line 615 (at `7da09da1`):
+
+```cpp
+        /// Honest uncertainty of θ0: the worst class disagreement among CONFIRMED order walls
+        /// (≥500 points), or the OBB prior's 15° while nothing is confirmed. The strict-Manhattan
+        /// gate and the class cost widen by this, so an unconfirmed tilted θ0 cannot lock out
+        /// true walls.
+```
+

@@ -20,8 +20,8 @@
 /**
  * door_concept — Active Inference agent for door instance detection and maintenance.
  *
- * Owns the generative model (7-param state + compound SDF) for every door
- * node in the DSR graph.  Runs a free-energy minimisation loop, maintains a
+ * Owns the wall-frame generative model (4-param DoorBelief [s, w, h, d] + leaf-angle branch)
+ * for every door node in the DSR graph.  Runs recursive-Laplace inference, maintains a
  * binned historical sample queue, and emits epistemic action proposals to
  * mission-controller when door surfaces remain under-observed.
  *
@@ -93,7 +93,7 @@
 
 #include "door_semantic_field.h"   // rc::SemanticProbField
 #include "door_actuator.h"          // rc::DoorActuator (RoboCompDoorControl client)
-#include "door_pragmatics.h"        // rc::door::InteractionState + the three contracts
+#include "door_pragmatics.h"        // rc::door::InteractionState + pragmatic affordance contracts
 #include "anchor_frame_record.h"    // rc::door::rec::Recorder + rc::door::CameraViewHold (anchor frame record)
 #include "../../common/lidar_ingestor/concept_lidar_ingestor.h"   // rc::ConceptLidarIngestor (SHARED)
 #include "../../common/interaction_anchor/interaction_anchor.h"   // rc::interaction::Anchor (SHARED)
@@ -196,7 +196,7 @@ private:
                           const rc::EpistemicProposal& prop);
     int  nbv_obstacle_count_ = 0;   // obstacles fed to the last plan (0 ⇒ the walls never reached it)
 
-    // ── The three PRAGMATIC door affordances: approach / open / cross ─────────────────────────────
+    // ── The four pragmatic door affordances: approach / open / cross / close ───────────────────────
     // Siblings of epistemic `aff_door_N` under the same door node.
     // ⚠ Must run for EVERY live instance every cycle from compute(): skipping a cycle leaves a
     // standing offer frozen; uncomputable preconditions must report Offer::known == false instead.
@@ -253,7 +253,7 @@ private:
     [[nodiscard]] float identity_radius_m() const
     { return cfg_.tracker_detection_noise_m * std::sqrt(2.0f * cfg_.tracker_gate_mahalanobis); }
     const DoorIdentity* match_identity(const Eigen::Vector2f& xy) const;
-    void remember_live_identities();                                   // shutdown: persist the doors still alive
+    void remember_live_identities();                                   // shutdown: update in-memory table and publish door memory to ltsm
     // Place the door on the 2-D graph canvas beside its ACTUAL RT parent (a wall_* once resolved, the
     // room before that), and follow the parent when it changes. See the definition for the misleading
     // picture this closes.
@@ -491,14 +491,14 @@ private:
         float p_open_belief = 0.5f;                       // door's P(open), for visibility check
         bool  publishing = false;                         // last cycle wrote the RT edge (logs transitions)
         std::int64_t unseen_charge_ms = 0, charge_stamp_ms = 0;   // charged unseen time (anchor_unseen_charge)
-        bool  leaf_published = false;
+        bool  leaf_published = false;                     // anchor carries the leaf (logs transitions)
         // Leaf posterior from anchor rays (empty until first measured frame; room belief seeds frame 1 only).
         rc::door::LeafRunning leaf_run;
-        bool  crossing_through = false;
+        bool  crossing_through = false;                   // room switch arrived during cross — still crossing
         double view_lost_llr = 0.0;                       // visibility evidence (view_lost_llr_step)
         rc::door::AnchorLostMode lost;                    // P(beams track an alias), published while cross claimed
         int lost_logged_decile = -1;                      // logged per tenth (log quantisation, not a decision)
-        std::int64_t view_llr_stamp_ms = 0;                   // Task 12 Fix E: a room switch came during the cross — still crossing                     // Task 12 fix A: the anchor carries the leaf (logs the transitions)
+        std::int64_t view_llr_stamp_ms = 0;               // timestamp (ms) of last view_lost_llr update
         rc::door::CameraViewHold cam_hold;                // last mask frame, held kAnchorStaleMs (odometry-carried)
         bool  az_logged = false;                          // bpearl measured azimuth step logged once per anchor
     };
@@ -627,9 +627,8 @@ private:
     rc::TimeSeriesPlot*  ts_surprise_plot_ = nullptr;   // FE surprise (attention signal), own panel/scale
     rc::TimeSeriesPlot*  ts_cov_plot_   = nullptr;   // belief uncertainty U(Σ) = Σ pos+size posterior std (m)
     rc::TimeSeriesPlot*  ts_res_plot_   = nullptr;   // residual point count
-    // Bottom panel (replaces the old pose-σ time-series): the WHOLE belief — every state DOF with its
-    // posterior σ, Σ as a correlation heatmap, and the 4-mode yaw posterior. The door publishes no σ*,
-    // so the inspector drops the σ*/adequacy columns rather than show invented targets.
+    // Bottom panel: every state DOF with its posterior σ and Σ as a correlation heatmap.
+    // The door publishes no σ*, so the inspector drops the σ*/adequacy columns.
     rc::BeliefInspector* belief_inspector_ = nullptr;
     void refresh_belief_inspector();
     // Section 1: the evidence-pipeline counter strip (same struct + widget as every other concept agent).

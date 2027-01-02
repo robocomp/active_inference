@@ -714,3 +714,21 @@ Original line 2302:
         // The loop bound is the parameter budget, not a threshold.
 ```
 
+
+---
+
+# Contradicting comments corrected (from commit `7da09da1`)
+
+Line 1107 (at `7da09da1`):
+
+```cpp
+            // Stand square to it, at about 1.3 m.
+```
+
+Line 1461 (at `7da09da1`):
+
+```cpp
+        // Into the layout frame, and keep only boxes that touch the growing union so the region
+        // stays connected — a detached box would be a second apartment.
+```
+

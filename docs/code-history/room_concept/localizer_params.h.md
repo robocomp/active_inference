@@ -542,3 +542,60 @@ Original line 629:
         /// (scan_slam.h), NOT from the provisional layout. The wall map observes at that pose and never feeds it.
 ```
 
+
+---
+
+# Contradicting comments corrected (from commit `7da09da1`)
+
+Line 37 (at `7da09da1`):
+
+```cpp
+        // the boundary prior anchors ADAM to a bad pose, preventing convergence.
+```
+
+Line 138 (at `7da09da1`):
+
+```cpp
+        // ===== Online Motion Model Learning =====
+        // Continuously adapt noise parameters from post-optimisation residuals.
+        // Uses three EMA estimators:
+        //   • learned_slip_k       — replaces encoder_rot_slip_k (rot-slip model)
+        //   • learned_odom_noise_trans — replaces odom_noise_trans (translational noise fraction)
+        //   • odom_bias            — systematic odometry bias subtracted per step
+        // All updates are gated on localization quality < boundary_hessian_quality_threshold.
+                                                      // (more permissive than boundary_hessian_quality_threshold)
+```
+
+Line 246 (at `7da09da1`):
+
+```cpp
+   ///< rad/s — the base's plausible range, not a clamp
+```
+
+Line 303 (at `7da09da1`):
+
+```cpp
+        /// Take the published covariance from the GN solver's own normal equations (the newest
+        /// pose's Schur-complemented marginal) instead of a double-backward autograd Hessian folded
+        /// into a recursion.
+        /// GN only; with any other optimizer the old path runs regardless.
+```
+
+Line 315 (at `7da09da1`):
+
+```cpp
+// Master switch for corner factors in Adam loss
+```
+
+Line 352 (at `7da09da1`):
+
+```cpp
+        // whitened residual m=√(rᵀΛ_det r) exceeds corner_early_exit_sigma is rejected → Adam runs and the
+```
+
+Line 361 (at `7da09da1`):
+
+```cpp
+// # of disagreeing corners required to force Adam
+```
+

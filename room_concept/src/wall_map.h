@@ -612,10 +612,9 @@ namespace rc::wallmap
         /// thin separation AND connected-free space observed on w's outward side? (A phantom twin
         /// 0.2 m behind a boundary wall has exterior/unknown there.) Needs comp_cache_ fresh.
         bool mirror_backed(const WallLandmark& w) const;
-        /// Honest uncertainty of θ0: the worst class disagreement among CONFIRMED order walls
-        /// (≥500 points), or the OBB prior's 15° while nothing is confirmed. The strict-Manhattan
-        /// gate and the class cost widen by this, so an unconfirmed tilted θ0 cannot lock out
-        /// true walls.
+        /// Uncertainty of θ0: the median class disagreement among confirmed order walls
+        /// (≥500 points, floored at manhattan_sigma_rad), or the OBB prior's 15° while nothing is
+        /// confirmed. The strict-Manhattan gate and class cost widen by this.
         float theta0_sigma() const;
         /// Evidence a trial polygon newly explains vs the current one, in grid-log-odds nats,
         /// evaluated ONLY over the region where the two interior claims differ (bounding box of

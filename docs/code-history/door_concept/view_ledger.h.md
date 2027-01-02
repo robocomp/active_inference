@@ -348,3 +348,43 @@ Original line 674:
                 // a framed view: no later frame re-prices it.
 ```
 
+
+---
+
+# Contradicting comments corrected (from commit `7da09da1`)
+
+Line 104 (at `7da09da1`):
+
+```cpp
+/// Place-level door rate scale prior: s ~ LogNormal(0, σ_s). σ_s = ln 2: "a door's rate is known to
+/// within a factor of two". ⚑ Generic constant, not fitted.
+```
+
+Line 192 (at `7da09da1`):
+
+```cpp
+    /// One frame of a camera channel (Zed or Ricoh): q = detect_prob, m = that camera's model (f_eff and the hit constant are
+    /// derived here), hit_w = association weight of a hit (0 for a miss frame).
+    /// `confusion` (object_confusion.h): c, the rate at which modelled objects on the sightlines report a door at the place (q is then
+    /// already the door's VISIBLE share). Both hypotheses gain that cause: the frame enters as P(report | D) = q ⊕ c, P(report | N) = f ⊕ c,
+    /// so the hit constant is ln[(q ⊕ c) / (f ⊕ c)] and the miss ln[(1 − q)/(1 − f)] (c cancels in miss_llr of the two). c = 0: the old
+    /// arithmetic exactly (that branch is untouched). The aggregates and the string format are unchanged.
+    /// One frame of a camera channel. q = the door's own P(report) from this frame (no modelled object in it), cam_z = the camera's height
+    /// (room frame) for the view's cover (apply_cover). The effective sums carry the view's current cover.
+```
+
+Line 470 (at `7da09da1`):
+
+```cpp
+    /// Sk: the same views under a LOOK-ALIKE (place_belief.h's saturation). Geometry, support and the hits-only ricoh as under a door; no hole
+    /// tests; the channels that count misses with ONE unknown rate fraction u ~ U(0, 1] for the whole place (view_bern_llr), integrated by the
+    /// midpoint rule on 256 nodes (log-sum-exp). At u = 1 it is the door's own sum, so Sk never exceeds what a door-rate look-alike would give.
+```
+
+Line 519 (at `7da09da1`):
+
+```cpp
+        // "CV1 <nviews>": per view, per camera channel: raw(0/1) raw_q raw_f raw_hit_c cam_z — raw frames
+        // before any modelled object, so a reader re-prices them against its claims.
+```
+

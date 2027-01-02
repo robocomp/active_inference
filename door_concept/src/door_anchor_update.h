@@ -1,135 +1,55 @@
 /*
- * door_anchor_update.h — the door's measurement update of the INTERACTION ANCHOR, as a PURE function: the
- * opening's pose relative to the robot (predicted by odometry, common/interaction_anchor/relative_pose.h) is
- * corrected by the robot's OWN LiDAR rays and the camera's door-mask points, all in the robot frame. No room
- * frame is read here, so a room-frame door fit that is 0.45 m off (live: the robot drove into the wall beside
- * the doorway) cannot reach the crossing.
+ * door_anchor_update.h — Pure robot-frame measurement update of the interaction anchor.
+ * Corrects the odometry-predicted opening pose (common/interaction_anchor/relative_pose.h) using
+ * robot-frame LiDAR rays and camera door-mask points without reading any room frame.
  *
  * ─── FRAMES ──────────────────────────────────────────────────────────────────────────────────────────
- * Robot frame: forward = +y, side = +x (ROBOT_GEOMETRY.md). The anchor is the OPENING: its origin is the
- * opening's centre on the wall's mid-plane, its x-axis runs ALONG the wall, its y-axis is the wall normal.
- * RelPose::x = (x, y, yaw) places it in the robot frame: p_robot = R(yaw) p_anchor + (x, y). When approaching,
- * the robot is on the anchor's −y side, so its rays travel toward +y in anchor coordinates. (The depth below
- * is signed along the ray's travel, so a robot already on the +y side is handled by the same model.)
+ * Robot frame: forward = +y, side = +x (ROBOT_GEOMETRY.md). Anchor origin is the opening centre on
+ * the wall mid-plane, +x along the wall, +y the wall normal (p_robot = R(yaw) p_anchor + (x, y)).
+ * On approach the robot is on -y so rays travel toward +y; depth d is signed along ray travel so
+ * both sides use the same model.
  *
- * ─── THE GENERATIVE MODEL ─────────────────────────────────────────────────────────────────────────────
- * Each ray (origin o, endpoint e, projected to the floor plane) is judged where its LINE crosses the wall line:
- *   u = the crossing's abscissa along the wall,  d = the endpoint's signed depth past the mid-plane.
- * A ray crossing INSIDE the opening must end beyond the far face; OUTSIDE, it must end on the wall:
- *   L_through(d) = logistic((d − t/2)/σ) / R      (R = the scan's max range: a return beyond the plane is
- *                                                   equally likely anywhere out to it — makes L a DENSITY,
- *                                                   commensurable with L_wall)
- *   L_wall(d)    = N(d; −t/2, σ²)                 (a beam stops on the wall's NEAR face, the one facing it)
- *   L_leaf(d|δ)  = N(d; δ, σ²)                     (a shut leaf at depth δ ∈ [−t/2, t/2]: flush with either
- *                                                   face or between)
- *   p(ray | x, open)    = m(u) L_through(d)   + (1 − m(u)) L_wall(d),   m(u) = logistic((w/2 − |u|_τ)/τ)
- *   p(ray | x, shut, δ) = m(u) L_leaf(d | δ)  + (1 − m(u)) L_wall(d)   (the leaf closes the opening)
- *   every branch is then mixed with two CLUTTER components (ε = 0.05, the one flagged constant):
- *     p_branch(ray) = (1 − 2ε)·[the above] + ε·U(d; d_origin, −t/2) + ε/R
- *   — an OCCLUDER in front of the plane (uniform depth between the beam's origin and the near face: the leaf swung
- *   toward the robot, a person) and a BACKGROUND return anywhere in range (a second doorway in the same wall, the
- *   wall's end, glass). They bound every ray's pull: a far misfit costs at most −log ε, not a quadratic.
- *   p(rays | x)         = π Π p(ray | x, open) + (1 − π) E_δ[ Π p(ray | x, shut, δ) ],   π = 0.5, δ uniform
- * The open/shut latent AND the leaf depth δ are per FRAME (one leaf, one state, one depth for every ray) and are
- * marginalised, not decided. δ is a grid over [−t/2, t/2] at step ≤ σ/2, fine enough that the sum is the integral.
- * ★δ must be marginalised per frame, not per ray: spread per ray (N(d; 0, σ² + (t/2)²)) it charged each ray on a
- * leaf flush with the near face ~0.6 nats for the width, the opening was again pushed off the rays, and the
- * Hessian at the end was indefinite (test shut_door: the covariance fell back to the prior's).
- * ★Without the shut branch a shut door's wall returns inside the hypothesised opening could only mean "no
- * opening here", and the anchor ran off the end of the wall to where no ray landed (test shut_door: x = 4.49 m).
- * With it, a flat wall is explained equally at every lateral shift and says nothing along itself (a leaf
- * RECESSED from the near face still says a little: L_leaf and L_wall then differ, which is real evidence).
- * ★The wall term is centred on the NEAR face, not the mid-plane: centred at 0 it put the posterior's depth on
- * the face the robot sees, 5.5 cm (t/2) short of the opening's centre, on every frame.
- * σ = 0.05 m is the beam's range noise (the same value select_doorway_rays in door_phi_posterior.h uses);
- * τ = σ is the lateral blur of where a beam crosses the jamb line — a 5 cm range error at the grazing angles
- * that define a jamb is a 5 cm error along the wall. |u|_τ = sqrt(u² + τ²) is |u| with the same blur, so the
- * membership is smooth at the centre too. The mixture is the PROPER log-sum (not m·log L_t + (1−m)·log L_w):
- * a through-ray that falls just outside the hypothesised opening is explained only by m, so it PULLS the
- * opening toward it; a wall-ray just inside pushes it away. That is how the jambs constrain the anchor along
- * the wall, while the wall's rays constrain its depth and yaw — and a flat (shut) wall, whose rays look the
- * same at every lateral shift, constrains nothing along itself.
+ * ─── GENERATIVE MODEL ────────────────────────────────────────────────────────────────────────────────
+ * Each ray projected to the floor plane crosses the wall line at abscissa u with endpoint depth d:
+ *   L_through(d) = logistic((d - t/2)/σ) / R      (density over max range R, commensurable with L_wall)
+ *   L_wall(d)    = N(d; -t/2, σ²)                 (beam stops on wall NEAR face, not mid-plane)
+ *   L_leaf(d|δ)  = N(d; δ, σ²)                    (shut leaf at depth δ in [-t/2, t/2])
+ *   p(ray | x, open)    = m(u) L_through(d) + (1 - m(u)) L_wall(d),  m(u) = logistic((w/2 - |u|_τ)/τ)
+ *   p(ray | x, shut, δ) = m(u) L_leaf(d|δ)  + (1 - m(u)) L_wall(d)
+ *   p_branch(ray) = (1 - 2ε)[above] + ε U(d; d_origin, -t/2) + ε/R   (FLAGGED ε = 0.05 occluder + bg)
+ *   p(rays | x)   = π Π p(ray | x, open) + (1 - π) E_δ[ Π p(ray | x, shut, δ) ], π = 0.5, δ uniform.
+ * ⚠ Both the open/shut latent and leaf depth δ (grid step <= σ/2) MUST be marginalised per frame,
+ *   not per ray (per-ray spread breaks shut-door lateral invariance and yields indefinite Hessians).
+ * ⚠ Wall term MUST sit on the near face (-t/2), not mid-plane (0).
+ *   σ = 0.05 m (range noise), τ = σ (lateral jamb blur), |u|_τ = sqrt(u² + τ²). Proper log-sum
+ *   mixture lets near-jamb rays pull/push the opening while a flat shut wall constrains nothing laterally.
  *
- * Mask: the along-wall centroid ū of the camera's door-mask points (projected into anchor coordinates) is a
- * Student-t (ν = 3) observation of 0, the opening's centre, with σ_m = spread(u)/√min(N, 30) — the 30 caps the
- * √N gain because neighbouring mask pixels are correlated (one segmentation, one boundary error). A misplaced
- * mask loses its pull through the t's tail, not through a gate; camera_nis = ū²/σ_m² at the optimum.
+ * Mask: along-wall centroid ū of door-mask points is a Student-t (ν = 3) observation of 0 with
+ * σ_m = spread(u)/sqrt(min(N, 30)) (cap 30 accounts for correlated mask pixels).
  *
- * Free energy: F(x) = ½ (x − x̄)ᵀ P̄⁻¹ (x − x̄) − log p(rays | x) − log p(mask | x). No ray is removed from F by a
- * misfit; the frame is SUBSAMPLED to a compute budget (stratified, each kept ray weighted by the beams it stands for —
- * see THE RAY BUDGET), which estimates the whole frame's log-likelihood rather than dropping any of it.
- *   - PREDICTIVE SPREAD. Each ray's depth σ and jamb blur τ are widened by the spread the current belief P
- *     predicts for that ray (J P Jᵀ, the Kalman S = HPHᵀ + R); the mask's σ likewise. Two stages: the prior's P,
- *     then the Laplace P stage 1 converged to; then a third at the sensor's own σ (Task 7, see the loop). This is what gives the update its reach: against the sensor's 5 cm
- *     alone, wall returns from a prior 0.3 m off in depth are outliers the occluder absorbs, and a 0.45 m lateral
- *     error is beyond the jamb's pull.
- *   - OPTIMISER. Per stage, at most 5 accepted Levenberg-Marquardt steps in the prior's metric, accepted on the
- *     gain ratio, stopping when the undamped step promises < 1e-3 nats. Derivatives are finite differences of F in
- *     double precision (F is smooth by construction); the curvature used is P̄⁻¹ + [I_L]₊, the data's information
- *     projected onto its PSD part.
- *   - LAPLACE + PERSISTENT BIAS (Task 10). At the sensor's own σ: I_L from the exact finite-difference Hessian (a Gauss-
- *     Newton/Fisher one would count each jamb-adjacent wall ray as lateral information on a featureless shut wall).
- *     What the rays share — the mount (σ_c on x, y; its yaw ε about the LiDAR, a lateral term growing with range), the
- *     wall's straightness, and the misfit of the structure this model does not describe (a cluster-robust sandwich of
- *     the rays' scores) — is ONE error from frame to frame, not fresh noise: it is carried as a latent factor L beside
- *     the pose (AnchorBias), the update uses the Schmidt (consider) gain, and the published P = P_z + L Lᵀ never falls
- *     below one view's systematic error. (Task 7–9's per-frame Woodbury common mode, I_eff = (I + I_L C)⁻¹ I_L, was
- *     divided by √N over a chain: try66–69 published σ_yaw 0.1–0.2° against 2–28° errors.)
+ * Free energy: F(x) = 0.5 (x - x̄)^T P̄^-1 (x - x̄) - log p(rays | x) - log p(mask | x).
+ *   - Predictive spread: widen σ and τ by J P J^T across two stages (prior P, stage-1 Laplace P),
+ *     then converge a third LM stage at sensor σ alone before the final Laplace curvature.
+ *   - Optimiser: <= 5 accepted LM steps/stage in prior metric, stop when undamped step < 1e-3 nats;
+ *     central/corner finite differences in double precision; curvature = P̄^-1 + [I_L]_+.
+ *   - Persistent bias (AnchorBias): sensor-σ finite-difference Hessian I_L + Schmidt consider gain
+ *     with persistent mount/wall/misfit factor L so published P = P_z + L L^T never drops below one
+ *     view's systematic error.
  *
- * COST (fix round 4, -O2): ≤ ~30 ms per update on a 7,800-ray 3-D bpearl frame with the leaf configurations
- * marginalised (was 1.4–1.9 s: every ray within 2 m entered F, ~400 evaluations of F per update). Bounded by THE RAY
- * BUDGET (≤ 400 rays in F, whatever the frame size; the selection pass over the full frame is ~0.7 ms per 7,000 rays),
- * the leaf configurations (all ~130 scored once per frame, ≤ 4 in F) and the optimiser's tolerance. The harness
- * test_door_anchor_update times the crossing frames and fails above 50 ms.
+ * ─── WALL RUN & VISIBILITY TEMPERING ─────────────────────────────────────────────────────────────────
+ * Wall run [u_min, u_max] (anchor coords; unknown => aperture ± width) softly gates wall evidence:
+ *   p_branch(ray) = e(u) * [door/wall/clutter] + (1 - e(u)) / R.
+ * ⚠ Run membership is fixed ONCE per frame at the prior mean (with rays travelling toward the wall),
+ *   so run ends never act as lateral landmarks.
+ * Ray likelihood is tempered by prior p_lidar (doorway cell coverage × consistency × opening posterior)
+ * and mask likelihood by prior p_cam_geom (soft frustum membership of both jambs). Reported p_view is
+ * re-evaluated at the posterior (door_view).
  *
- * ─── THIS DOOR'S WALL ONLY (Task 7, fix 2) ────────────────────────────────────────────────────────────
- * The wall line is not infinite: the door's wall RUN spans [u_min, u_max] in anchor coordinates (the caller
- * passes it from the room polygon's wall; unknown ⇒ the aperture ± one width). A ray whose line crosses
- * OUTSIDE the run is explained by the background alone (1/R, independent of x): it carries no wall evidence.
- * Membership is soft at the run's ends (e(u) = σ((u − u_min)/τ)·σ((u_max − u)/τ), the same blur τ as the jambs):
- *   p_branch(ray) = e(u)·[the door/wall/clutter mixture above] + (1 − e(u))·(1/R).
- * ★try64: with the line infinite, a room corner 1.5 m along a SHUT door's wall made the first update slide the
- *  opening 0.9 m along the wall toward the corner (test turning_away_does_not_drag_anchor, k = 0: 0.904 m), and a
- *  gap beyond the run's end captured the opening 1.0 m away (other_wall_outside_extent_ignored).
- * Which rays belong to the run is decided ONCE per frame at the PRIOR mean (under the prior's spread), and a beam
- * travelling AWAY from the line is never on it (see Problem::run_log): a run re-evaluated at each hypothesis made
- * its ends lateral evidence and let the template slide to shed inconvenient rays.
+ * ─── DIAGNOSTIC COUNTS (posterior mean only; never feed back into pose) ──────────────────────────────
+ *   1. Short rays: d < -(3σ + t/2). ⚠ Never drop short rays from F; the occluder term handles them.
+ *   2. p_open: Beta(1, 1) posterior over tempered through/blocked counts inside |u| < w/2.
  *
- * ─── VISIBILITY: P(door in view) TEMPERS the sensor evidence (Task 7, fix 1) ────────────────────────────
- * The sensors are evidence about THIS opening only on frames where it is actually observed. At the PRIOR mean,
- * with the prior's predictive spread:
- *   LiDAR   each passed ray's crossing membership of the doorway NEIGHBOURHOOD n(u) = σ((w − |u|_τ)/τ) (the opening
- *           and half a width of wall each side, i.e. the jambs and the wall that frames them) times the run
- *           membership e(u) — the beams the geometry PREDICTS on the doorway, v_lidar = Σ n·e — and the
- *           responsibility r of the doorway's own structure (wall / through / leaf) against the clutter components,
- *           which is where a return inconsistent with the predicted depth (an occluder, a wall elsewhere) loses its
- *           vote: o_lidar = Σ n·e·r (diagnostics). p_lidar = the mean COVERAGE of the doorway's cells — the fraction
- *           of the doorway region some beam entered (crossed, hit, or travelled along): see lidar_view. It falls to
- *           0 when no sampled beam reaches the doorway (out of the sector, or every beam occluded).
- *   Camera  the soft frustum membership of BOTH jambs (azimuth within the half-FOV, range within the depth range),
- *           blurred by the jambs' predictive spread: p_cam_geom. The mask's centroid is evidence of the opening's
- *           centre only if the whole opening is in the image.
- * The ray log-likelihood is multiplied by p_lidar and the mask's by p_cam_geom (a power likelihood: the
- * tempered form of "rays | door in view" mixed with "rays | door not in view", the latter independent of x) — both
- * evaluated at the PRIOR, which is what the evidence is weighed against. When they → 0 the update reduces to the
- * prior, i.e. the odometry prediction, whose covariance grows with the motion.
- * REPORTED (fix round 4): p_view = 1 − (1 − p_lidar)(1 − p_cam), p_cam = p_cam_geom when a mask was consumed, else 0,
- * evaluated at the POSTERIOR (door_view): the pose the caller publishes is the pose whose visibility it reads.
- * The CALLER then holds the last mask frame's p_cam while that frame is younger than kAnchorStaleMs (Task 8 fix 1:
- * held_camera_view / combine_view): a cycle without a new frame is not "the camera sees nothing".
- * (The neighbourhood's half a width of wall each side is a DEFINITION of "the doorway", soft at its edges.)
- *
- * ─── THE ONLY DECISION LEVELS (deliberate, not model terms) ──────────────────────────────────────────
- *   Both are COUNTS at the posterior mean, for the log and for p_open. Neither feeds back into the pose.
- *   1. SHORT rays — endpoint d < −(3σ + t/2): ended in front of the near face beyond range noise (the same level
- *      as select_doorway_rays). ★This used to DROP the ray from F at the current pose. With a prior 0.15 m+ beyond
- *      the true near face every wall return was "short", nothing pulled the depth back, and the anchor ran 1.1 m
- *      off in depth / 1.3 m along the wall (review, fix round 1). The occluder component does the job continuously.
- *   2. p_open — rays crossing inside the span (|u| < w/2) are THROUGH if d > 3σ + t/2, BLOCKED if |d| ≤ 3σ + t/2;
- *      p_open = (n_through + 1)/(n_through + n_blocked + 2), a Beta(1,1) posterior on "rays pass".
- *
- * The caller selects the rays (the wall band in z: above the floor, below the lintel); this file uses x, y.
- * Header-only, no DSR / Qt / OpenCV of its own (relative_pose.h brings rt_twist.h).
+ * Header-only, no DSR / Qt / OpenCV (relative_pose.h brings rt_twist.h).
  */
 #pragma once
 
@@ -145,7 +65,7 @@
 
 #include <Eigen/Dense>
 
-#include "interaction_anchor/anchor_leaf.h"   // kLeafHalfThickM: the leaf model shared with the controller (Task 12)
+#include "interaction_anchor/anchor_leaf.h"   // kLeafHalfThickM: shared with controller
 #include "interaction_anchor/relative_pose.h"
 
 namespace rc::door
@@ -156,50 +76,36 @@ struct AnchorEvidence
     int n_through = 0, n_blocked = 0, n_short = 0;   // ray classes against the predicted opening
     float p_open = 0.5f;                              // (β·n_through+1)/(β·(n_through+n_blocked)+2), rays inside the span
     float camera_nis = -1.f;                          // mask centroid's normalised innovation; -1 = no mask
-    // ─── Task 7: is the door being OBSERVED this frame (see "VISIBILITY" in the header) ─────────────────────
+    // Visibility diagnostics (see header)
     float v_lidar = 0.f;                              // predicted beams on the doorway neighbourhood (Σ membership)
     float o_lidar = 0.f;                              // of those, explained by the doorway's own structure (Σ m·r)
     float p_lidar = 0.f;                              // = lidar_open · lidar_door · lidar_wall (lidar_view)
-    float lidar_open = 0.f, lidar_door = 0.f, lidar_wall = 0.f;   // its three factors (diagnostics: the replay prints them)
-    int   n_budget = 0;                               // rays that entered F (after the ray budget), for the frame record
-    float az_step = 0.f;                              // the frame's measured azimuth step (rad), for the log
+    float lidar_open = 0.f, lidar_door = 0.f, lidar_wall = 0.f;
+    int   n_budget = 0;                               // rays that entered F (after ray budget)
+    float az_step = 0.f;                              // frame's measured azimuth step (rad)
     float p_cam   = 0.f;                              // P(opening in the zed frustum) when a mask was consumed, else 0
     float p_view  = 0.f;                              // P(door in view) = 1 − (1 − p_lidar)(1 − p_cam)
-    float sig_bias_yaw = 0.f;                         // Task 10: the persistent bias's yaw σ in the published P (rad)
-    // Task D-B fix (I5): the update's two-hypothesis test of its own fit against its prior (alias_log_ratio).
-    float fit_llr = 0.f;                              // log p(fit displacement | alias) − log p(… | the opening) (alias_log_ratio)
-    float p_fit = 1.f;                                // P(the fit is the opening) — the posterior is the mixture at this weight
-    // Task 10 diagnostics (the replay prints them): the frame's model information I_L, its score-space misfit J_s, the gain.
+    float sig_bias_yaw = 0.f;                         // persistent bias yaw σ in published P (rad)
+    // Fit-vs-prior alias test (alias_log_ratio / fit_is_opening).
+    float fit_llr = 0.f;                              // log p(fit displacement | alias) − log p(… | opening)
+    float p_fit = 1.f;                                // P(fit is the opening) — mixture weight on posterior
+    // Persistent-bias diagnostics: model information I_L, score-space misfit J_s, Schmidt gain K.
     Eigen::Matrix3f info = Eigen::Matrix3f::Zero(), misfit = Eigen::Matrix3f::Zero(), gain = Eigen::Matrix3f::Zero();
-    Eigen::Vector3f info_innov = Eigen::Vector3f::Zero();   // I_L ν: the data-only optimum's pull on the prior mean
-    // ─── THE LEAF AS THIS FRAME'S RAYS SEE IT (spec 2026-10-31 anchor-leaf-from-robot-frame) ────────────────────────────
-    // The posterior over the swung-leaf configurations the update already marginalises (LeafModel::active / active_w at
-    // the final pose), summarised in the LeafPrior's own terms so it can be published and carried: the probabilities that
-    // the hinge and the swing are as the prior STATED them, and phi's mean / spread within the most probable hinge × swing
-    // block. leaf_post false = no leaf in the model this frame (LeafPrior::known false, or nothing measured).
+    Eigen::Vector3f info_innov = Eigen::Vector3f::Zero();   // I_L ν: data-only optimum pull on prior mean
+    // Posterior over swung-leaf configurations at the final pose (LeafModel::active / active_w),
+    // summarised in LeafPrior terms (phi mean/spread within the MAP hinge × swing block).
     bool  leaf_post = false;
     float leaf_p_hinge = 0.5f, leaf_p_swing = 0.5f;   // P(hinge as stated), P(swing as stated)
     float leaf_phi = 0.f, leaf_phi_sigma = 0.f;       // within the MAP block (rad)
-    float leaf_p_none = 0.f;                          // the "no leaf in the model" branch's weight
+    float leaf_p_none = 0.f;                          // "no leaf in model" branch weight
 };
 
-// ─── THE LEAF OVER A PASSAGE (spec 2026-10-31 anchor-leaf-from-robot-frame, user: "add the running estimate") ──────────
-// One frame's leaf posterior (AnchorEvidence::leaf_*) is a MEASUREMENT of the leaf, and an overconfident one: it treats a few
-// thousand rays as independent, so its phi sigma is 0-0.6 deg while phi itself hops between grid nodes 81-97 deg from frame
-// to frame on a static 90 deg leaf (test leaf_posterior_from_the_rays). So the published leaf is this running estimate:
-//   - every measured frame is ONE observation of phi; the leaf does not move within a passage (a new passage re-inits it);
-//   - the published sigma is the observations' own SPREAD, not the spread of their mean: successive frames see the same
-//     doorway from nearly the same place and their errors are shared, so a sigma shrinking as 1/sqrt(n) would count one
-//     view many times — the overconfidence this replaces;
-//   - the config's phi sigma enters as one pseudo-observation (nu0 = 1), so one or two frames are not reported as certain;
-//   - P(hinge as stated) and P(swing as stated) are the frames' average (diagnostic: door_concept publishes its own hinge /
-//     swing belief, the frames' flip when the leaf is seen through the opening — pingpong33 leg 2).
+// Running leaf-angle estimate over one passage: weighted average of per-frame leaf_phi (weighted by
+// P(door in view), seeded by door_concept's belief as one pseudo-observation). Published sigma is
+// the sample spread (plus prior pseudo-observation nu0 = 1), not standard error of the mean, so
+// repeated views from the same pose do not shrink sigma as 1/sqrt(n).
 struct LeafRunning
 {
-    // 2026-11-01 (pingpong35 leg 2): the mean STARTS at door_concept's own belief (seed: the leaf carried from the crossing,
-    // phi 90) as one pseudo-observation, and each frame counts by how much of the door it SEES (its P(door in view)): from
-    // room_2 at > 1.2 m the bpearl dome reaches the floor before the opening, those frames' phi said 0 and, counted like the
-    // rest, they published a 49 +- 47 deg leaf across the opening (P(fit) collapsed, the servo stopped).
     double w_sum = 0.0, mean = 0.0, m2 = 0.0, p_hinge_sum = 0.0, p_swing_sum = 0.0;
     int n = 0;
     void reset() { *this = LeafRunning{}; }
@@ -226,14 +132,9 @@ struct LeafRunning
     [[nodiscard]] float p_swing() const { return n > 0 ? float(p_swing_sum / n) : 0.5f; }
 };
 
-// The door's own belief about its SWUNG leaf, in ANCHOR coordinates (fix round 3). The leaf is a segment of length w
-// from the hinge (hinge_u, 0) along (dir_u·cos φ, swing_y·sin φ): at φ = 0 it closes the opening. `known` false = no
-// swung-leaf component (an open door's leaf is then left to the clutter components, as before).
-// ★Fix round 4: the configuration is a BELIEF, not a fact. update_door_anchor marginalises, per frame, the hinge side
-//  (stated / flipped, weights p_hinge / 1 − p_hinge), the swing side (p_swing), φ over the door's whole range
-//  [0, phi_max] (weights N(φ; phi, phi_sigma) when phi_known, else uniform), and a "leaf NOT as believed" branch of
-//  prior mass p_not_as_believed (half on "no leaf in the model": the old open mixture; half spread uniformly over every
-//  hinge × swing × φ). A belief taken as certain cost 0.52 m / 1.57 rad with the hinge flipped (round-4 probe).
+// Swung-leaf belief in anchor coordinates: segment of length len (or w) from (hinge_u, 0) along
+// (dir_u*cos phi, swing_y*sin phi). update_door_anchor marginalises per frame over hinge side,
+// swing side, phi in [0, phi_max], plus a p_not_as_believed branch (half no-leaf, half uniform).
 struct LeafPrior
 {
     bool  known = false;
@@ -244,38 +145,22 @@ struct LeafPrior
     float phi_sigma = 0.f;   // its spread (rad); 0 = as sharp as the φ grid resolves
     bool  phi_known = true;  // false = no φ estimate: uniform over [0, phi_max]
     float phi_max = float(M_PI_2);   // the hinge's travel (rad): the door's real range, up to π
-    float p_hinge = 0.5f;    // P(the hinge is on the stated jamb); 0.5 = no belief (door_concept has none yet)
-    float p_swing = 0.5f;    // P(it swings to the stated side); 0.5 = no belief
-    // P(the leaf is NOT as believed). ⚑ 0.2, flagged: no logged rate exists. door_concept's φ right after an `open`
-    // command IS the command (phi_from_command), its φ curve is often flat exactly while the door is open, and hinge /
-    // swing are config pins, so its belief is a prediction that is wrong whenever the door did not do what was asked.
-    // "One in five" is that guess; the value is NOT load-bearing: with hundreds of leaf returns per frame the data's
-    // log-likelihood ratio between configurations is tens to hundreds of nats, so any mass in [0.05, 0.5] gives the
-    // same posterior (fix round 4 report: the wrong-belief table at 0.05 / 0.2 / 0.5).
+    float p_hinge = 0.5f;    // P(hinge on stated jamb); 0.5 = uninformed
+    float p_swing = 0.5f;    // P(swings to stated side); 0.5 = uninformed
+    // ⚑ FLAGGED CONSTANT: prior P(leaf not as believed) = 0.2 (unfitted; splits half no-leaf, half uniform).
     float p_not_as_believed = 0.2f;
-    // Task 9 fix round 1: the leaf's length (m); 0 = the opening's width. A door's leaf spans its CLEAR width between the
-    // casings (hinged on a casing's inner face), narrower than the wall gap the opening model is fitted to.
+    // Leaf length (m; 0 = opening width): clear width between inner casing faces.
     float len = 0.f;
 };
 
-// ─── THE TWO WIDTHS OF A DOORWAY (Task 9 fix round 1) ──────────────────────────────────────────────────────────────
-// door_concept's aperture w is the WALL GAP: the hole in the wall plane its belief is fitted to (DOOR_1: 1.06 m). The
-// passage is narrower: a casing board of width c lines each side (DoorConcept.FrameCasingM — Webots' Door.proto: 0.05 m
-// frames, the walls ending 3 cm short of them; the config's 0.06 m), and the leaf hangs on a casing's inner face and spans
-// the CLEAR width between them (DOOR_1: 0.9 m clear, a 0.95 m leaf overlapping its stops). The anchor's opening model is
-// the thin-wall hole (wall gap); its LEAF and the controller's servo (published width_m) are the clear width.
-// ★try67 (replay, current model): the update's opening at the clear width 0.93 dragged the anchor 45° at the mouth (the
-//  casings and the slots beside them do not fit a thin wall), while the leaf hinged at the wall gap's half-width dragged
-//  it 30° (the leaf's real hinge 6 cm further in). Hinge + length at the clear width, opening at the wall gap: 94 % of the
-//  approach-to-mouth frames ≥ 0.6, within 0.06 m of the truth.
+// Clear passage width between inner casing faces (used for the leaf and controller servo; the
+// anchor's thin-wall opening model uses the full wall gap).
 [[nodiscard]] inline float anchor_clear_width(float wall_gap, float casing) { return std::max(0.f, wall_gap - 2.f * std::max(0.f, casing)); }
 
-// ─── WHAT TO PUBLISH THIS CYCLE (Task 9 fix round 1, user-approved) ────────────────────────────────────────────────
-// Seen      — this measured cycle saw the doorway (P(door in view) ≥ the publication level): the posterior.
-// Predicted — not seen now, but the door's CROSS is claimed, the anchor was seen in this passage, and the last sighting is
-//             at most predict_ms old (interaction_anchor.h kAnchorPredictMs, ⚑ flagged): the last seen posterior carried
-//             forward by odometry, its covariance grown by the motion — the controller's P(body fits) slows on it.
-// None      — otherwise (the strict rule): nothing is written, the edge ages out.
+// Publication decision:
+//   Seen      — doorway seen this cycle (p_view >= threshold); publish posterior.
+//   Predicted — cross claimed, seen earlier in passage, charged unseen time <= kAnchorPredictMs (⚑ flagged).
+//   None      — do not publish drivable pose; edge ages out.
 enum class AnchorPublish : std::uint8_t { None, Seen, Predicted };
 [[nodiscard]] inline AnchorPublish anchor_publish_decision(bool seen_now, bool cross_claimed, bool seen_in_passage,
                                                            std::int64_t since_seen_ms, std::int64_t predict_ms)
@@ -285,17 +170,8 @@ enum class AnchorPublish : std::uint8_t { None, Seen, Predicted };
     return AnchorPublish::None;
 }
 
-// ─── Task 12 fix B: THE PREDICTED WINDOW COUNTS ONLY THE TIME AN UNSEEN DOORWAY IS NEWS ────────────────────────────────
-// try70 leg 5: the robot stood at the mouth (true s −0.32) and the anchor was never published again: p_view held at 0.46,
-// the 3-s predicted window ran out, the controller waited 40 s and handed the cross back. What the 3 s bound is FOR is a
-// doorway that SHOULD be in view and is not (a wrong pose, a dead sensor) — but inside the doorway band the body is in
-// the opening: the jambs pass inside the LiDAR self-filter and the walls are grazed edge-on, so "not seen" there is what
-// the geometry predicts, not news, and the odometry-carried pose loses nothing by waiting (its covariance grows with the
-// MOTION, rc::interaction::predict, not with the clock). So the unseen time is CHARGED at the rate of the probability that
-// the robot is OUT of the band: charge += dt · (1 − P(|s| < c)), s the robot's progress along the opening's normal under
-// the predicted pose's own σ along it, c = DoorAffordance.CrossClearanceM (the half-depth door_concept already calls "in
-// the doorway": crossing progress ±1). A seen frame resets it; kAnchorPredictMs then bounds the CHARGED time. Outside the
-// band nothing changes (charge = wall time); inside it the window stretches smoothly — no new level.
+// Charge unseen time at rate (1 - P(|s| < half_depth)) so waiting inside the doorway band (where
+// jambs sit inside LiDAR self-filter) stretches the predicted window while motion covariance still grows.
 [[nodiscard]] inline float anchor_doorway_band(const rc::interaction::RelPose& pose, float half_depth)
 {
     if (not pose.x.allFinite() or not pose.P.allFinite() or not (half_depth > 0.f)) return 0.f;
@@ -323,19 +199,9 @@ struct CameraFrustum
     float max_range = 0.f;                // depth range (m)
 };
 
-// ─── THE INITIAL BELIEF (from_room) ─────────────────────────────────────────────────────────────────────────
-// The anchor is initialised once from the room frames, robot←room ∘ room←opening. Its covariance is the sum of
-// THREE INDEPENDENT sources, all in the ANCHOR's axes (along the wall, across it, yaw) — independent, so they add:
-// no max, no floor.
-//   belief      the door belief's own variance of the opening (door_concept's AI2 belief: the along-wall centre);
-//   robot_pose  the robot←room localisation covariance, projected onto the anchor (robot_pose_cov_on_anchor_*);
-//   σ_model     the room-frame-vs-sensor DISCREPANCY the anchor exists to absorb: a room-frame door fit that is
-//               internally confident and still wrong (try63 leg 2: σ_s 0.04 m with the door 0.45 m off), the room
-//               polygon line vs the wall's mid-plane, a wall direction from a short polygon edge. Neither of the
-//               other two terms can see that error — it is a MODEL error of the room-frame chain, not noise in it.
-// ★Without σ_model the room's confidence becomes the anchor's: a 0.04 m prior on a door 0.45 m off is an 11σ
-//  error, the jamb rays are outliers the clutter components absorb, and the anchor never moves (test
-//  room_frame_error_is_correctable, RED with the belief-only prior).
+// Initial prior covariance in anchor axes (along-wall, across-wall, yaw): sum of three independent
+// sources — door belief variance, projected robot-room localisation covariance, and room-vs-sensor
+// model discrepancy σ_model^2 (needed so room-frame misplacement stays within sensor capture reach).
 inline Eigen::Matrix3f anchor_prior_cov(const Eigen::Matrix3f& belief, const Eigen::Matrix3f& robot_pose,
                                         const Eigen::Vector3f& sigma_model)
 {
@@ -402,11 +268,9 @@ constexpr double kCommonSigma = 0.02;
 // ⚑ COMPUTE CUTOFF (not a model level): a term below 1e-6 of what it is added to is dropped (inside_negligible,
 //   leaf_hit). The likelihood it changes moves by ≤ 1e-6 per ray; its x-gradient by less.
 constexpr double kLogNegligible = -13.815510557964274;   // log(1e-6)
-// The door LEAF's half thickness (m): a standard interior leaf is ~40 mm. Model geometry (see leaf_hit): a beam stops on
-// the leaf's FACE, and the leaf turns about a hinge on the jamb's swing-side face. With a thin leaf hinged on the
-// mid-plane (round 3), the 90-degree-open leaf's face sat 4 cm off the model line; once phi was marginalised (fix round 4)
-// the fit traded that misfit for phi = 1.47 and 0.08 rad of anchor yaw mid-doorway (pinning phi = pi/2 gave 0.027).
-constexpr double kLeafHalfThick = rc::interaction::kLeafHalfThickM;   // 0.02 m; Task 12: ONE value, published on the anchor too
+// Half-thickness of the door leaf slab (m; shared with controller). Beams strike the face turned
+// toward the sensor; the slab hinges on the jamb's swing-side face.
+constexpr double kLeafHalfThick = rc::interaction::kLeafHalfThickM;   // 0.02 m
 
 using V3d = Eigen::Vector3d;
 using M3d = Eigen::Matrix3d;
@@ -501,12 +365,8 @@ struct Model
     double u_min, u_max;               // the door's wall run along the wall, anchor coordinates (m)
     std::vector<double> leaf_depths;   // the δ grid
     double short_level, count_level;   // both 3σ + t/2 (see the header: counting only)
-    // THE OPENING HAS A HEIGHT (2026-11-01, user: "the wall as the only visible certain cue for the door depth"). Above the
-    // lintel the door's wall is continuous across the opening, so a ray whose line crosses the wall plane higher than
-    // `lintel` must end on the wall wherever along it it crosses: its opening membership is m(u) · P(zc < lintel), the
-    // height's edge blurred by the range noise. +inf = no height (the opening's membership by u alone, as before). In room_1's
-    // corridor stub the wall beside the door is hidden (the open leaf, 0.14 m on the other side) and depth went 1.5 m short
-    // (pingpong33 leg 3); the wall above the lintel spans the whole stub and the Helios sees it from 0.8-2 m.
+    // Opening height (m): rays crossing above lintel must hit the continuous wall (m(u) * P(zc < lintel)).
+    // +inf disables the height cap (opening membership by u alone).
     double lintel = std::numeric_limits<double>::infinity();
     Model(double w_, double t_, double u_min_, double u_max_)
         : w(std::max(0.0, w_)), t(std::max(0.0, t_)),
@@ -981,47 +841,14 @@ inline M3d psd_information(const M3d& H, const M3d& Pinv)
     return es.eigenvectors() * es.eigenvalues().cwiseMax(0.0).asDiagonal() * es.eigenvectors().transpose();
 }
 
-// ─── VISIBILITY at the prior (fix 1) ──────────────────────────────────────────────────────────────────────────
-// LiDAR: v = Σ n·e (beams on the doorway neighbourhood), o = Σ n·e·r (explained by its structure) — diagnostics — and
-// p = how much of the doorway was observed AS PREDICTED.
-//   GEOMETRY. The doorway region is the wall slab |y| ≤ t/2 (+ the beam's depth spread) over |u| < w (the opening and
-//   half a width of wall each side), cut into cells of the model's lateral resolution (kRangeSigma). A beam observes
-//   the cells its segment origin → endpoint ENTERS: it ENDS in one (on a wall face, a jamb face, a leaf) or PASSES
-//   through them (across the doorway, or along it from inside the doorway). A return on a jamb face also observes
-//   the wall cells beside that jamb (the wall's END; from inside the doorway they are behind the jamb). A beam that
-//   stopped SHORT of the slab "ends" at the cell where its line enters, with weight g = exp(−½ gap²/sd²) under the
-//   prior's depth spread (a prior 0.35 m behind the true wall still sees it; an occluder a metre short does not).
-//   THE WALLS (cells weighted by 1 − m, m = σ((w/2 − |u|)/τ) the opening membership): a beam ENDING in a cell is
-//   consistent with the predicted wall (κ = 1 − m), one PASSING through it is not (κ = m) — passing through a
-//   predicted WALL is evidence the wall is not there. Per cell N = Σ g, C = Σ g·κ, coverage 1 − (2ε)^N (each beam may
-//   be clutter), score = coverage · C/N. Task 8: per SIDE, factor = 1 − Σ(1 − m)·[vis·(1 − coverage) + coverage·
-//   (1 − C/N)] / Σ(1 − m), vis = the cell's PREDICTED visibility (P(detect) from the angle its face subtends over the
-//   frame's measured azimuth step, × P(no predicted leaf in the line of sight)); the wall factor is the geometric mean
-//   of the two sides. A FLOOR return never ends in a cell (view_visit), and an ending beam's path through the structure
-//   band counts as passing only if the beam started inside it.
-//   THE OPENING is scored as a MODEL POSTERIOR (fix round 3): H_door — a doorway here, open with π = P(open) (the
-//   door's own belief, passed in) or shut with 1 − π, ONE state for the whole frame — against H_wall — solid wall
-//   here — at equal prior odds, from the beams that observed the opening cells (each observation weighted g·m):
-//     log r = Σ g·m·[pass ? +λ : −λ],  λ = log((1 − 2ε)/2ε)   (r = L(open)/L(wall); a shut leaf IS a wall to a beam)
-//     P(H_door) = (π·r + 1 − π) / (π·r + 1 − π + 1).
-//   Pass-throughs favour the doorway for ANY π > 0; an ending on the predicted opening counts against it only as much
-//   as π says the door is open (a stale π = 0.05 on a wall: ½·(0.95/1.0) ≈ 0.49 — the shut-door unobservability
-//   below). The opening factor is P(H_door) times the opening's m-weighted coverage (an unobserved opening is not seen).
-//   p = opening factor × wall factor: the OPENING and its WALLS both have to be seen as predicted.
-// ★History. (1) "≥ 1 beam struck the doorway" saturated at 1 with the doorway half out of the sector, where a shut
-//  span slid (turning_away_does_not_drag_anchor). (2) Credit only where a beam's LINE crossed y = 0 went unobserved
-//  MID-CROSSING (P(view) 0.41–0.55 on the door line; mid_crossing_360_keeps_view). (3) Segment-entry credit WITHOUT
-//  the outcome check read 1.00 for a prior 1.2 m in free space, rotated 90°, or 1.5 m along onto solid wall with the
-//  door open (review probe; tests pview_low_*). "Seen" must mean seen AS PREDICTED. (4) Scoring the opening by
-//  κ = m·π made p ∝ π: a correctly anchored open door read ≈ 0.86·π, under the publication level mid-cross at π ≤ 0.8,
-//  and a STALE π = 0.05 made a wrong pose on solid wall outscore the truth (review round 3; tests
-//  crossing_with_leaf_at_moderate_pi, true_pose_outscores_wrong_wall). Hence the posterior. (5) Task 8, try65: at the
-//  CORRECT pose p_lidar read 0.44–0.47 live and 0.43–0.49 reproduced (the Webots door, the live caller configuration):
-//  the leaf swung 90° toward the robot HID the wall on its hinge side, those cells scored 0, and the wall factor sat at
-//  0.46 — half the doorway "unseen". Now 0.82–0.92 on the approach (test try65_webots_door_crossing).
-// ⚠ ACCEPTED LIMIT: a SHUT door offset ALONG its wall is unobservable by LiDAR — a flush leaf is the wall — so p stays
-//   high there and the anchor's lateral error is not corrected by the rays. Only the camera's door mask can resolve
-//   it, and the crossing needs the door open anyway (an open door's jambs pull the anchor into place).
+// ─── Visibility at the prior / posterior ──────────────────────────────────────────────────────────────────────
+// Scores whether the doorway (opening + half-width of wall each side, |u| < w, cut into kRangeSigma cells)
+// is observed AS PREDICTED: p = open_cover * p_door * wall.
+//   - Walls (per side, weighted by (1 - m)*e(u)): beam ending in slab is consistent, passing through is not;
+//     cells occluded by predicted swung leaf or missed by scanner azimuth step (vis) are not penalised for silence.
+//     Wall factor is geometric mean of left/right sides.
+//   - Opening: model posterior P(H_door | beams) comparing open(π)/shut(1-π) vs solid wall, times opening coverage.
+// ⚠ Limit: a shut door shifted along its wall is unobservable by LiDAR; only the camera mask resolves it.
 struct LidarView { double v = 0, o = 0, p = 0, open_cover = 0, p_door = 0, wall = 0; };   // p = open_cover · p_door · wall
 // Under the spreads pb.linearise(x, P) staged (the prior's). pi_open = P(open) from the door's belief.
 // The doorway region's cells: |u| < w in steps of the model's lateral resolution.
@@ -1091,10 +918,8 @@ bool view_visit(const Model& model, const ViewGrid& G, const Eigen::Vector2d& oa
         const double hc = 0.5 * model.t;
         const double len = (ea - oa).norm();
         const double t_stop = len > kRangeSigma ? 1.0 - kRangeSigma / len : 0.0;
-        // ★Task 8: only a beam that STARTED inside the band (the sensor in the doorway) has such a path. A beam that
-        //  ENTERED the band from in front and ended in it was approaching its own return: on the try65 door (frame 20 cm
-        //  deep, the model's wall 5 cm thick) a grazing beam ending on the real wall face 1.5 cm behind the model's near
-        //  face ran ~9 cm "inside the wall" by the model, and those passes read the walls as absent at the doorway's mouth.
+        // Only beams starting inside |y| <= t/2 count their pre-return path as passing through the slab
+        // (prevents grazing beams entering from in front of a thick frame from marking walls absent).
         if (std::abs(oa.y()) <= hc)
         {
             if (std::abs(dy) < 1e-12) pass_cells(0.0, t_stop);
@@ -1111,12 +936,8 @@ bool view_visit(const Model& model, const ViewGrid& G, const Eigen::Vector2d& oa
     }
     else
     {
-        // Went THROUGH the slab: every cell it traversed INSIDE THE STRUCTURE was free. ★Task 9 fix round 1 (try67, the
-        // mouth): "inside" is |y| ≤ t/2 + the pose's own depth σ (sd2_path), NOT the endpoint's depth spread hs, whose
-        // range-noise part (kRangeSigma = 5 cm) describes where a RETURN lands, not where a beam's PATH runs. With hs, a
-        // sensor 3.5 cm in front of the near face (the robot at the doorway's mouth) started every beam INSIDE the slab,
-        // and each beam running sideways in front of the wall "passed through" it: the walls factor fell 0.83 → 0.48 at a
-        // pose 2–4 cm off the truth.
+        // Through-slab path uses |y| <= t/2 + pose depth σ (excluding endpoint range noise kRangeSigma)
+        // so beams starting just in front of the wall face do not mark the wall absent.
         const double hp = 0.5 * model.t + std::sqrt(std::max(0.0, sd2_path >= 0.0 ? sd2_path : sd2 - kRangeSigma * kRangeSigma));
         double p0 = t0, p1 = t1;
         if (std::abs(dy) < 1e-12) { if (std::abs(oa.y()) > hp) p1 = p0 - 1.0; }
@@ -1202,21 +1023,8 @@ inline LidarView lidar_view(const Problem& pb, const V3d& x, double pi_open)
             log_r += wi * g * mm * (ends ? -lambda : lambda);
         }, pb.spread[i].sd2);
     }
-    // THE WALLS, one per side of the opening (Task 8). Per cell: score = coverage 1 − (2ε)^N times consistency C/N (as
-    // before); a side's factor is 1 − (its MISSED mass)/(its mass), the missed mass Σ (1 − m)·vis·(1 − score): a cell the
-    // predicted leaf hides is not missed, a cell seen as predicted is not missed, a visible cell nobody saw or a beam
-    // passed through is. With every cell visible this is the side's mean score, the pre-Task-8 wall factor.
-    // The doorway needs BOTH walls: the factor is the GEOMETRIC mean of the sides — equal sides give the side's value (the
-    // old mean), one contradicted side pulls the pair down by its own factor. ★The arithmetic mean gave a pose dragged 90°
-    // onto the swung leaf (one side all passes, the other all endings) 0.5–0.55, on the publication level: 24 wrong frames
-    // published (dragged_posterior_not_published). The plain PRODUCT ruled those out too but squared every side
-    // (0.92 → 0.85) and failed the leaf crossing (0.44); the minimum failed it at 0.55 — both measured.
-    // ★Task 9: a wall cell is a cell of THIS DOOR'S WALL RUN. The doorway neighbourhood (|u| < w) can reach past the run's
-    //  end (a room corner 0.64 m from the opening's centre, try66 leg 1): there the model predicts NO wall, so a beam that
-    //  passes the cell is consistent and a cell nobody saw is not missed. Each cell's wall mass is (1 − m)·e(u), e the run
-    //  membership at the cell (Model::run_membership's ends, soft at the model's lateral resolution). ★Unweighted, the +u
-    //  side of try66's door counted 0.36 m of "visible wall nobody saw" beyond the corner and its factor fell to 0.2 at the
-    //  TRUE pose (p_view 0.42 at s = −2 m, door open).
+    // Wall factor per side (weighted by (1 - m) * run_membership so cells past the wall run's end
+    // do not count as missed wall); combined across sides by geometric mean.
     double so = 0, wo = 0, miss[2] = {0, 0}, mass[2] = {0, 0};
     for (std::size_t c = 0; c < nc; ++c)
     {
@@ -1230,10 +1038,7 @@ inline LidarView lidar_view(const Problem& pb, const V3d& x, double pi_open)
         miss[side] += wall * (vis[c] * (1.0 - cover) + cover * (1.0 - consistent));
         mass[side] += wall;
     }
-    // P(H_door | beams) = A / (A + 1), A = π·r + 1 − π: in LOG form, log A = log(π·e^{log r} + (1 − π)), so it can neither
-    // overflow nor divide 0 by 0. ★Task 9 fix round 1 (try67): the old form divided by (π + (1 − π)·e^{−log r} + e^{−log r}),
-    //  which is 0/0 = NaN at π = 0 (the door's own belief read it SHUT at the mouth) with log r ≈ 10⁴ (thousands of passes):
-    //  the NaN tempered F, the posterior came out NaN, and the anchor stayed NaN — unpublished — for the rest of the run.
+    // Compute P(H_door | beams) = A / (A + 1) in log domain so pi = 0 with large log_r never yields 0/0 NaN.
     {
         const double ninf = -std::numeric_limits<double>::infinity();
         const double pi = std::clamp(pi_open, 0.0, 1.0);
@@ -1272,19 +1077,9 @@ inline double camera_view(const CameraFrustum& cam, double w, const V3d& x, cons
     return std::exp(log_p);
 }
 
-// ─── THE RAY BUDGET (fix round 4) ───────────────────────────────────────────────────────────────────────────────
-// ⚑ FLAGGED COMPUTE BUDGET, not a model level: at most kRayBudget rays enter F per update. Within 2 m of the opening a
-//   3-D bpearl frame is 5,000–8,000 beams; all of them cost 1.0–1.9 s per update at -O2 on door_concept's 100 ms main
-//   thread (round-4 review). The beams of one azimuth are the dome's elevation layers, which in the floor plane lie on
-//   ONE line: they are near-copies, not independent views of the doorway.
-//   STRATIFIED: strata = azimuth (kAzBin) × the doorway cell the beam's line crosses (ViewGrid; one more stratum for
-//   "crosses elsewhere"), so the jambs, the opening and every bearing keep their share however dense the dome is.
-//   Quotas by water-filling (every stratum gets min(n_s, L), the largest L that fits; the remainder one more each,
-//   spread by stride over the strata in key order). DETERMINISTIC: within a stratum the rays are ordered by range and
-//   taken at evenly spaced positions — no RNG, the same frame gives the same subset on every run.
-//   WEIGHTED: each kept ray stands for n_s / q_s beams of its stratum (×(strata in the pool / strata sampled) when the
-//   budget cannot reach every stratum), so log p(rays | x) and the visibility's beam counts keep the full frame's
-//   scale (a Horvitz-Thompson estimate), and the frame's common mode still caps what they claim.
+// ─── Stratified Horvitz-Thompson ray budget ───────────────────────────────────────────────────────────────────
+// ⚑ FLAGGED COMPUTE BUDGET (not a model level): cap rays entering F at kRayBudget via deterministic
+//   water-filling across (azimuth bin × ViewGrid cell) strata, weighting each kept ray by n_s / q_s.
 constexpr std::size_t kRayBudget = 400;
 constexpr double      kAzBin     = 2.0 * M_PI / 180.0;
 struct Budget { std::vector<std::size_t> idx; std::vector<double> wt; };
@@ -1362,8 +1157,7 @@ inline Mask make_mask(const std::vector<Eigen::Vector3f>& mask_pts_robot, const 
     mask.valid = mask.sigma2 > 0;   // all points at one abscissa: no spread ⇒ no measured σ
     return mask;
 }
-// `origin2` / `n_first` (2026-11-01): rays from index n_first on come from a SECOND sensor at origin2 — the Helios returns above the
-// lintel, appended after the bpearl's (Model::lintel). They are never floor returns. Every ray keeps its heights (Ray2::zo, ze).
+// Rays from index n_first onward originate at origin2 (e.g. Helios above-lintel returns; never floor).
 inline std::vector<Ray2> make_rays(const Eigen::Vector3f& lidar_origin_robot, const std::vector<Eigen::Vector3f>& rays_robot,
                                    float floor_below = -std::numeric_limits<float>::infinity(),
                                    const Eigen::Vector3f* origin2 = nullptr, std::size_t n_first = std::numeric_limits<std::size_t>::max())
@@ -1532,16 +1326,8 @@ inline std::vector<Eigen::Vector3f> select_anchor_rays(const rc::interaction::Re
     return out;
 }
 
-// ─── THE CAMERA'S VIEW EVIDENCE PERSISTS (Task 8, fix 1; fix round 1) ──────────────────────────────────────────────
-// A cycle without a NEW mask frame is a cycle the camera did not report on, not a cycle it saw nothing: the mask stream
-// runs slower than the LiDAR and each frame is consumed once. ★try65: p_cam read 0 on every cycle without a new frame, so
-// p_view alternated between ≈ 1.00 and p_lidar ≈ 0.45 — 21 PAUSED/RESUMED transitions on a correct anchor.
-// What is HELD is the last mask frame — its points, carried to the robot frame of now by the body's own motion
-// (carry_held_mask, the odometry the anchor is predicted by, never the anchor's posterior) — while that frame is younger
-// than the controller's staleness window (kAnchorStaleMs, passed in: no new constant). The camera TERM is recomputed every
-// cycle at the CURRENT pose (camera_seen): ★fix round 1 — holding the number itself published a pose that LiDAR-only
-// updates had since dragged, with the visibility of the pose the frame was taken at. A frame with no door slice holds no
-// points: the camera looked and saw none (term 0).
+// Held camera mask view: carries last mask frame's points via robot odometry (never anchor posterior)
+// while younger than kAnchorStaleMs, recomputing camera_seen at the current pose each cycle.
 struct CameraViewHold { std::vector<Eigen::Vector3f> mask; std::int64_t stamp_ms = 0; bool valid = false; };
 inline void hold_mask_frame(CameraViewHold& h, const std::vector<Eigen::Vector3f>& pts, std::int64_t frame_stamp_ms)
 {
@@ -1615,42 +1401,14 @@ inline AnchorEvidence door_view(const rc::interaction::RelPose& at, float width,
     return ev;
 }
 
-// ─── THE PERSISTENT BIAS (Task 10) ──────────────────────────────────────────────────────────────────────────────
-// Every frame's rays share errors no number of rays can average out, and — the point of Task 10 — so does the NEXT
-// frame's: 0.1 s later the same mount sees the same wall, and the same structure the model does not describe (the casing
-// boards, a swung leaf off its believed hinge, the slot between wall and frame) pulls the fit the same way. Treated as
-// fresh noise on every frame, the old per-frame Woodbury common mode was divided by √N over a chain: try66–69 published
-// σ_yaw 0.1–0.2° against errors of 2–28° (median |err|/σ 10–43).
-// The model: the rays measure x + b_k (+ the beams' independent noise, I_L⁻¹), with b_k = Γ_k ξ this view's systematic
-// error and ξ ~ N(0, I) ONE latent for the whole passage (fully correlated from frame to frame; its magnitude Γ_k
-// re-evaluated for the current view, bias_terms). The posterior's error is n + L ξ, n independent of ξ (covariance P_z,
-// the part the beams' noise legitimately averages), and for ANY gain K
-//   L_k = (I − K) J L_{k−1} + K Γ_k,   P_z ← (I − K) P_z (I − K)ᵀ + K I_L⁻¹ Kᵀ,   published P = P_z + L Lᵀ,
-// J the odometry's motion Jacobian. K is the Schmidt (consider) gain, the one that minimises P with b in the innovation:
-//   K = (P_z − L (Γ − L)ᵀ) (P_z + (Γ − L)(Γ − L)ᵀ + I_L⁻¹)⁻¹,
-// evaluated in I_L's range with every I_L⁻¹ cancelled (I_L Γ is bounded even where Γ's misfit block is not). A frame that
-// can only repeat the bias already in L adds no confidence; repeated identical frames drive L → Γ: the posterior never
-// claims less than one view's systematic error. The caller keeps L (AnchorBias) beside the RelPose, carries it by the same motion Jacobian
-// (transport_bias), and passes it back: the update recovers P_z = P − L Lᵀ.
-// L has two blocks of three latent columns, both oriented on the robot's axes (symmetric square roots), so the same
-// latent means the same direction from frame to frame:
-//   0–2  the PHYSICAL errors the rays share (mount, wall) — the same for the whole passage;
-//   3–5  the model's MISFIT — a property of the VIEW, so it decorrelates as the view changes (below).
+// ─── Persistent systematic bias (Schmidt consider filter) ─────────────────────────────────────────────────────
+// Carries systematic per-view error as latent factor L (columns 0-2: persistent mount/wall physics;
+// columns 3-5: view-dependent model misfit decorrelating with motion at scale ell = width/2).
+// Published covariance P = P_z + L L^T never falls below one view's systematic error.
 inline constexpr int kBiasCols = 6;
 using BiasFactor = Eigen::Matrix<float, 3, kBiasCols>;
 struct AnchorBias { BiasFactor L = BiasFactor::Zero(); };
-// The odometry step that moves the anchor's mean (relative_pose.h move_mean, at the PRE-move mean x) moves its error the
-// same way: L ← J L (linear, so P − L Lᵀ predicts exactly as P_z would).
-// The PHYSICAL latent is the same for the whole passage. The MISFIT is a property of the VIEW — which beams land on which
-// casing, leaf edge or stretch of wall — so it decorrelates as the view changes: ξ_m ← ρ ξ_m + √(1 − ρ²) η,
-// ρ = exp(−Δ / ℓ), with Δ how far the doorway moved in the robot's frame this step (translation, and the lever of a
-// turn) and ℓ the misfit's own scale, half the opening — the size of the clusters it is measured on (bias_terms). The
-// part that decorrelates is no longer shared with the next frame: it leaves L and stays in P (P − L Lᵀ grows by
-// (1 − ρ²) L_m L_mᵀ), where the next frames' evidence can average it.
-// ★Fully persistent (ρ = 1), a lateral misfit picked up on the far approach could never be corrected once the open
-//  door's jambs were in view (try67 replay: the lateral error held at −0.1…−0.27 m for 25 s). Fully fresh (ρ = 0: the
-//  misfit as one more per-frame noise) the doorway band's yaw drag came back: 5–18° median error at |s| < 1 m on try66,
-//  67 and 69, against 1–4° with the view's persistence (task-10-report.md, the band table).
+// Transport bias factor through odometry step (L <- J L) and decorrelate misfit columns by exp(-Δ / (w/2)).
 inline void transport_bias(AnchorBias& b, const Eigen::Vector3f& x_before, float side, float adv, float dth, float width)
 {
     Eigen::Matrix3f J, G;
@@ -1661,30 +1419,12 @@ inline void transport_bias(AnchorBias& b, const Eigen::Vector3f& x_before, float
     b.L = J * b.L;
     b.L.rightCols<3>() *= rho;
 }
-// ⚑ FLAGGED CONSTANT — the LiDAR mount's yaw uncertainty (rad). Nobody has measured the LiDAR's extrinsic yaw; this is the
-//   codebase's stated mount-yaw prior for the zed/ricoh (ImageEdge.mountYawSigma = 0.0035 rad), whose cluster-honest
-//   solve came out at ±0.216° = 0.0038 rad (room_concept/VALIDATION_THREE_DEVICE_CORNERS.md). Same bracket class.
+// ⚑ FLAGGED CONSTANT — LiDAR mount yaw prior (rad), matching ImageEdge.mountYawSigma (0.0035 rad).
 constexpr double kMountYawSigma = 0.0035;
 
-// This view's systematic error b, in the robot frame on the anchor's (x, y, yaw): b = C^{1/2} ξ_p + I_L⁺ J_s^{1/2} ξ_m.
-//   PHYSICS, C. (i) The mount's translation and the wall's departure from a plane: σ_c on x, y (kCommonSigma, as before).
-//   (ii) The mount's yaw ε rotates the whole scan about the LiDAR origin o: the anchor turns by ε AND its position
-//   moves by ε × (p − o) — a lateral common mode that GROWS WITH RANGE: g = (−(p_y − o_y), p_x − o_x, 1), σ_ε² g gᵀ.
-//   (iii) The wall's own straightness: σ_c of departure at each end of the run [u_min, u_max] tilts the line by
-//   √2 σ_c / (u_max − u_min).
-//   MISFIT, J_s (cluster-robust sandwich, in SCORE space). The model's information I_L is what the rays WOULD carry were
-//   the model right; the dispersion of their scores says what they do carry. Scores are summed per STRUCTURAL CLUSTER —
-//   beams ending on one element share its misfit (one casing board, one leaf, one stretch of wall): the endpoint's
-//   along-wall position in bins of half the opening (edges at the jambs and the centre) × its depth class (in front of
-//   the wall / on it / beyond it, at the model's own count level 3σ + t/2); the mask is one more cluster. With S_c the
-//   clusters' score sums, centred and × G/(G − 1) (CR1), J = Σ (S_c − S̄)(S_c − S̄)ᵀ / β_c (the power likelihood's own
-//   scale: a well-specified frame gives J ≈ I_L). The data-only sandwich I_L⁻¹ J I_L⁻¹ exceeds the model's I_L⁻¹ by
-//   I_L⁻¹ (J − I_L) I_L⁻¹; J_s = the PSD part of (J − I_L) in I_L's range (eigenvalues above 1e-9 of the largest:
-//   arithmetic, the numerical rank) is that excess in score space — bounded, where its pose-space image is not (a
-//   direction the frame barely constrains has an unbounded data-only misfit, and the update never forms it: see the
-//   gain below). A model that OVER-states the scatter in some direction earns no extra precision there.
-//   ⚑ The cluster size (half the opening) is a modelling definition: the structures the thin-wall model misdescribes are
-//   the jambs' casings, the leaf (one clear width) and the wall either side. Replays: try66–69 (task-10-report.md).
+// Per-view systematic bias terms in robot frame: physics C (mount xy, range-levered mount yaw, wall
+// straightness) and cluster-robust score-space excess misfit J_s (clusters of half-width × depth class;
+// ⚑ cluster size = half opening width is a modelling definition).
 struct BiasTerms { Eigen::Matrix3d C = Eigen::Matrix3d::Zero(), Js = Eigen::Matrix3d::Zero(); };
 inline BiasTerms bias_terms(const anchor_detail::Problem& pb, const Eigen::Vector3d& x, const Eigen::Matrix3d& I_L,
                             const Eigen::Vector2d& lidar_o)
@@ -1742,34 +1482,9 @@ inline BiasTerms bias_terms(const anchor_detail::Problem& pb, const Eigen::Vecto
     bt.Js = U * em.eigenvectors() * em.eigenvalues().cwiseMax(0.0).asDiagonal() * em.eigenvectors().transpose() * U.transpose();
     return bt;
 }
-// ─── Task D-B fix (rtD1h leg 5, I5): THE UPDATE TESTS ITS OWN FIT AGAINST ITS PRIOR ───────────────────────────────────────
-// rtD1h t 445.28 s: hung from the room at σ (0.31 m, 0.20 m, 0.10 rad), the FIRST update put the anchor 1.4 m / 84° away
-// (anchor_frames.bin, replayed bit-exact before that tape was overwritten; anchor_replay reproduces the class on
-// door_inputs.bin). Along the line from the prior to that alias the data term moves by HUNDREDS of nats (−β log p: 11 216 at
-// the prior, 10 815 at the alias — 0.054 nats per beam) while the prior can charge at most 127: counted beam by beam, a
-// structure the thin-wall model misdescribes (the open leaf reads as a wall) outvotes the prior a hundredfold, and the fit
-// lands 14σ out with σ 2 cm. Its posterior then claims it with the full precision of the beams.
-// The update now asks the same question belief_lost asks of a belief and a room initialisation, of its own FIT and its own
-// PRIOR (one model, used twice): the fit's displacement from the prior mean, ν = x_fit − x̄, scored under
-//   the fit is the opening : ν ~ N(0, P̄ + P_fit)                          (where the prior says the fit should land)
-//   the fit is an alias    : ν ~ Cauchy(0, P̄ + P_fit + Σ_L)                (Σ_L: the alias scale, one width along and
-//                                                                             across the wall, a quarter turn in yaw)
-// with the prior probability of a capture at THIS update = the prior's own reach of an alias (alias_hazard: ≈ 0.18 from a
-// σ_model room initialisation, ≈ 0 for a converged tracker). The posterior is the two hypotheses' MIXTURE at P(alias),
-// moment-matched: the fit where the prior expected it, the prior where the fit jumped to another basin — continuous, no
-// level. (Within the prior's basin nothing changes: P(alias) ≈ 0 there.)
-// ★Two cures tried first and refuted on these tapes (task-D-B-report.md): scaling the data term by a composite-likelihood
-//  κ (a sandwich of cluster scores) — at the prior it read a wrong prior's pull as misfit (a clean doorway 0.35 m off never
-//  corrected), at the fit the alias's clusters were self-consistent (κ = 1, alias kept); and a structure-level Bayes factor
-//  with a Laplace volume term — the Occam factor then refused every informative update, so the tracker froze on odometry.
-// ★Fix round 2 (review: "make P_fit honest with a common mode first"): the sweep's own motion error — the twist's variance over
-//  the capture age plus the revolution's skew (|v|·T/√12, |ω|·T/√12, T = 0.1 s), shared by all its beams — was added to the
-//  bias factor's C and measured on the five rtD1h legs (tools/anchor_replay): it made things WORSE (legs 1, 3, 5 captured
-//  for 87–88° median instead of 25–73°; the correct leg 2's yaw 1.2° → 2.5°, |err|/σ 1.5 → 3.8), because a wider published P
-//  widens the next prior and with it the capture hazard. Not shipped. The measured over-confidence on the correct leg is
-//  |lat err|/σ 1.24, |yaw err|/σ 1.54 (median; 0.67 is calibrated) — the captured legs' 17–130σ are aliases, not a
-//  missing common mode. The fit-vs-prior crossover is test_door_anchor_open (16h): 3σ accepted 0.88–0.96, 4σ 0.20–0.61, 5σ
-//  refused.
+// Fit-vs-prior alias log-likelihood ratio: compares displacement ν = x_fit - x̄ under N(0, S)
+// (true opening) vs Cauchy(0, S + Σ_L) (alias at scale width × width × pi/2). Combined with
+// alias_hazard in fit_is_opening to moment-match the posterior between fit and prior.
 [[nodiscard]] inline double alias_log_ratio(const Eigen::Vector3d& nu_in, const Eigen::Matrix3d& S, double width, double* d2_out = nullptr)
 {
     Eigen::Vector3d nu = nu_in;
@@ -1839,8 +1554,7 @@ update_door_anchor(const rc::interaction::RelPose& prior, float width, float thi
                    float p_open_prior = 0.5f, const LeafPrior& leaf = {},
                    float floor_below = -std::numeric_limits<float>::infinity(), AnchorStaging* staging = nullptr,
                    AnchorBias* bias = nullptr,
-                   // 2026-11-01: the Helios returns ABOVE the lintel (robot frame) and its origin, and the lintel's height: the
-                   // wall above the opening (Model::lintel). Empty / +inf = the bpearl alone, as before.
+                   // Optional Helios above-lintel returns (robot frame), sensor origin, and lintel height.
                    const Eigen::Vector3f& helios_origin_robot = Eigen::Vector3f::Zero(),
                    const std::vector<Eigen::Vector3f>& helios_rays_robot = {},
                    float lintel = std::numeric_limits<float>::infinity())
@@ -1872,9 +1586,8 @@ update_door_anchor(const rc::interaction::RelPose& prior, float width, float thi
 
     const Mask mask = make_mask(mask_pts_robot, prior.x.cast<double>());
 
-    // The FIT — its prior, predictive spreads, ray budget, tempering — runs under the whole prior P: where the beams can
-    // land is set by everything the anchor does not know, the bias included (a fit under P_z alone could not reach jambs
-    // a persistent error had put 0.3 m off: try67 replay, 0.68 m lateral error). P_z enters only the gain.
+    // Fit runs under the full prior P (including bias) so jambs shifted by persistent bias stay
+    // within predictive reach; P_z enters only the Schmidt gain below.
     Problem pb{prior.x.cast<double>(), prior.P.cast<double>().inverse(), Model(width, thickness, wall_u_min, wall_u_max)};
     pb.mask = &mask;
     pb.leaf = make_leaf_model(leaf, pb.model.w);
@@ -1908,33 +1621,16 @@ update_door_anchor(const rc::interaction::RelPose& prior, float width, float thi
     }
     M3d H = pb.Pinv;
     V3d g;
-    // ─── two STAGES of predictive spread, then the sensor alone (a third LM stage, then the Laplace) ─────────────────────────────────────────────
-    // Each stage scores the rays against the spread a BELIEF predicts for them (the Kalman S = HPHᵀ + R): stage 1
-    // the prior's, stage 2 the Laplace belief stage 1 converged to. From a prior 0.35 m off in depth the wall
-    // returns are then a broad pull rather than 7σ outliers the occluder component would absorb, and a 0.45 m
-    // lateral error sits inside the jamb's blurred reach. The spread is updated only at a stage's OPTIMUM — the
-    // curvature at a point still 0.5 m off is not a belief, and using it collapsed the reach mid-way (dy = +0.35:
-    // σ_lat 0.5 → 0.12 after one step, anchor stranded 0.66 m along the wall). The final Laplace (below) is at the
-    // sensor's own σ. Per stage: at most kMaxIter accepted Levenberg-Marquardt steps.
-    // ★Task 7: a THIRD stage at the sensor's own σ. The two spread stages optimise a WIDENED objective, and on a shut
-    //  wall (lateral unobservable) its optimum wanders along the wall — the blurred jamb/leaf terms' Occam push toward
-    //  fewer in-span rays — by ~0.1 m; the closing Laplace mean is one Newton step and kept most of that wander wherever
-    //  the true F ripples at the jamb's ray spacing. Converging on the true F first: frame-0 lateral wander 0.092 →
-    //  0.037 m, worst over the turn 0.100 → 0.043 m (test turning_away_does_not_drag_anchor). Cost ~+30 %.
+    // Two predictive-spread stages (prior P, then stage-1 Laplace P) followed by a third LM stage
+    // at sensor σ alone (eliminates widened-objective lateral wander on shut walls before Laplace).
     for (int stage = 0; stage < 3; ++stage)
     {
         if (stage > 0)   // stage 0: staged above, at the prior
         {
             pb.linearise(x, stage < 2 ? P : M3d::Zero());
-            pb.select_leaf_configs(x, false);   // the leaf configurations that carry the posterior HERE (fix round 4)
+            pb.select_leaf_configs(x, false);
         }
-        // Levenberg-Marquardt in the PRIOR's metric (damping μ P̄⁻¹), steps accepted on the gain ratio ρ = actual /
-        // predicted decrease (Nielsen's μ update). ★A plain Newton step + Armijo line search failed here: along a
-        // shut wall the lateral direction has only the prior's curvature, so the step's lateral part was metres long,
-        // and the large depth/yaw gain in the same step made the line search ACCEPT it (dy = +0.35: the anchor was
-        // dragged 1.3 m along the wall). The gain ratio checks the quadratic model's promise per step, so a
-        // direction the model mispredicts is shrunk instead of carried along. (ρ > 0, ×2, ⅓ are the textbook
-        // optimiser constants, not model levels.)
+        // LM in prior metric (damping mu * P̄^-1), accepted on gain ratio rho (Nielsen update).
         double mu = 1e-2, nu = 2.0;
         bool fresh = false;   // g, H were computed at the current x under the current spreads
         for (int it = 0; it < kMaxIter; ++it)
@@ -2045,14 +1741,14 @@ update_door_anchor(const rc::interaction::RelPose& prior, float width, float thi
         ev.sig_bias_yaw = float(std::sqrt(std::max(0.0, (L_new * L_new.transpose())(2, 2))));
     }
     if (bias != nullptr) bias->L = L_new.cast<float>();
-    // A belief is never NaN: a non-finite posterior (any cause) is no update — the prior stands, and this frame's evidence
-    // reports nothing in view. (try67: one NaN posterior silenced the anchor for 120 s; predicting a NaN keeps it NaN.)
+    // ⚠ Non-finite guard: a non-finite posterior leaves the prior untouched and reports nothing in view
+    // (propagating a NaN through odometry prediction would keep the anchor NaN permanently).
     if (not post.x.allFinite() or not post.P.allFinite() or not L_new.allFinite())
     {
         if (bias != nullptr) bias->L = L0.cast<float>();
         return {prior, AnchorEvidence{}};
     }
-    // ─── Task D-B fix (I5): the fit against the prior — is the fit the opening, or an alias? (fit_is_opening) ──────────────
+    // Alias check (fit_is_opening): moment-match posterior between fit and prior by P(fit is opening).
     {
         double llr = 0.0;
         const double a = fit_is_opening(prior, post, width, &llr);
@@ -2077,10 +1773,7 @@ update_door_anchor(const rc::interaction::RelPose& prior, float width, float thi
     }
     x = post.x.cast<double>();
 
-    // ─── P(door in view) at the POSTERIOR — the pose that is written to the edge (fix round 4) ─────────────────────
-    // ★Evaluated at the prior, a within-frame drag was published: k = 0 of the round-4 probe read p_view 0.871 at the
-    //  prior while the posterior it published was already 1.29 rad off. Asked of the posterior (its mean and its own
-    //  covariance), the same frame says whether the pose being PUBLISHED is the one the beams see.
+    // Re-evaluate P(door in view) at the POSTERIOR so published visibility matches the published pose.
     {
         const AnchorEvidence vw = door_view(post, width, thickness, wall_u_min, wall_u_max, lidar_origin_robot, rays_robot,
                                             mask_pts_robot, cam, p_open_prior, leaf, floor_below,
@@ -2120,9 +1813,8 @@ update_door_anchor(const rc::interaction::RelPose& prior, float width, float thi
         const double w_leaf = wb[0] + wb[1] + wb[2] + wb[3];
         if (w_leaf > 0.0)
         {
-            // phi is read in the STATED hinge x swing block (block 0: door_concept's own belief, which the caller keeps for
-            // hinge and swing — pingpong33 leg 2), not in this frame's MAP block: seen through the opening from the far side a
-            // frame can flip to the other side, and its phi is then another leaf's. The frame's MAP block only if 0 is empty.
+            // Read phi in block 0 (door_concept's stated hinge × swing belief) when populated, falling
+            // back to the frame's MAP block only if block 0 has zero weight.
             const int map = wb[0] > 0.0 ? 0 : int(std::ranges::max_element(wb) - wb.begin());
             double m = 0.0, m2 = 0.0, z = 0.0;
             for (std::size_t q = 0; q < pb.leaf.active.size(); ++q)
