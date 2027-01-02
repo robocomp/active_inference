@@ -120,11 +120,23 @@ static void set_current(std::uint64_t room)
     live->insert_or_assign_edge(DSR::Edge::create<current_edge_type>(robot_id, room));
 }
 
+// The robot's body: its radius says how far past the aperture the robot must be to stand in the provisional room. Without it
+// P(robot in P) has no reading and the metric evidence carries no weight.
+static void add_body()
+{
+    DSR::Node b; b.type("body"); b.name("body");
+    live->add_or_modify_attrib_local<parent_att>(b, robot_id);
+    live->add_or_modify_attrib_local<width_m_att>(b, 0.5f);
+    live->add_or_modify_attrib_local<depth_m_att>(b, 0.5f);
+    put_edge(*live, robot_id, live->insert_node(b).value(), Vec3::Zero());
+}
+
 static void build_live()
 {
     DSR::Node r; r.type("robot"); r.name("Shadow");
     robot_id = live->insert_node(r).value();
     put_edge(*live, live->get_node("root").value().id(), robot_id, Vec3::Zero());
+    add_body();
     live_r1 = live_room("room_1", 1, 1);
     live_r2 = live_room("room_2", 2, 2);
     put_edge(*live, robot_id, live_r1, Vec3::Zero(), Codo);      // the RT edge gives a node its level (children need it)
@@ -251,7 +263,7 @@ static int live_sequence(Seq mode, int8_t dom_live, int8_t dom_mem)
     const int before = failures;
     auto rect = [](double x0, double y0, double x1, double y1) {
         return std::vector<Eigen::Vector2d>{{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}}; };
-    const Vec3 A(10.0, 5.0, 0.3), B(-4.0, 7.0, -1.1), C(3.0, -8.0, 2.0);
+    const Vec3 A(10.0, 5.0, 0.3), B(-4.0, 7.0, -1.1), C(3.0, -8.0, 0.2);      // +y of C points into room_3: the robot past DOOR_A has y > 0
     auto local = [](const Vec3 &frame, const Vec3 &w) { return mul(inv(frame), w); };
     auto set_poly = [](DSR::DSRGraph &G, DSR::Node &n, const Vec3 &frame, const std::vector<Eigen::Vector2d> &wp) {
         std::vector<float> px, py;
@@ -289,6 +301,7 @@ static int live_sequence(Seq mode, int8_t dom_live, int8_t dom_mem)
     DSR::Node rn; rn.type("robot"); rn.name("Shadow");
     robot_id = live->insert_node(rn).value();
     put_edge(*live, live->get_node("root").value().id(), robot_id, Vec3::Zero());
+    add_body();
     auto robot_at = [&](const Vec3 &w, std::initializer_list<std::pair<std::uint64_t, Vec3>> rooms_frames) {
         for (const auto &[room, frame] : rooms_frames) put_edge(*live, robot_id, room, inv(local(frame, w)), Codo); };
     const Vec3 robot_1(0.0, 2.6, M_PI / 2);                                  // 0.6 m into room_3
@@ -399,6 +412,7 @@ static int live_sequence(Seq mode, int8_t dom_live, int8_t dom_mem)
         check(not any and this_swap_state(*sw) and rec.swapped(), "[W] pending: held, no request");
         // room_concept ACCEPTS (Task 6): P adopted in place -- K's room_id, proto edge gone, `state` accepted. (The rename to
         // room_2 needs the cortex reinstall; the id is what ltsm follows.)
+        if (not prop.has_value()) { rec.sweep_stale(); return failures - before; }      // already counted above: nothing to accept
         { auto n = live->get_node("proposal_room_2").value(); live->add_or_modify_attrib_local<state_att>(n, std::string("accepted")); live->update_node(n); }
         { auto n = live->get_node(l4).value(); live->add_or_modify_attrib_local<room_id_att>(n, std::uint64_t(2)); live->update_node(n); }
         live->delete_edge(l4, l4, "proto");
