@@ -3,6 +3,7 @@
 #include "controller_session_internal.h"
 #include "focus_log.h"
 #include "../../common/graph_provenance/creation_stamp.h"
+#include "controller_stage_timer.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>

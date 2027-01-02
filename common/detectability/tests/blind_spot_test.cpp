@@ -6,7 +6,7 @@
 #include <cstdio>
 #include <string>
 
-#include "../../common/detectability/blind_spot_map.h"
+#include "../blind_spot_map.h"
 
 using rc::detect::BlindSpotMap;
 using rc::detect::Viewpoint;

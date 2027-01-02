@@ -8,6 +8,7 @@
 #include "door_leaf_obstacles.h"     // mutually exclusive leaf hypotheses as planner ObjectObstacles
 #include "controller_approach_view.h"   // the canvas draws an object-approach's options (one arrow per side)
 #include "local_policy/control_period.h"   // measured control period (EMA) for rollout latency
+#include "controller_stage_timer.h"
 
 #include <algorithm>
 #include <chrono>
