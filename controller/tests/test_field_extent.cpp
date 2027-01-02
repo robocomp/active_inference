@@ -216,7 +216,11 @@ int main()
         for (const V& q : poly.front()) { x0 = std::min(x0, q.x()); x1 = std::max(x1, q.x()); y0 = std::min(y0, q.y()); y1 = std::max(y1, q.y()); }
         CHECK("leaf_polygons_span_hinge_to_tip", std::abs(y0 - 2.f) < 1e-4f and std::abs(y1 - 2.9f) < 1e-4f);
         CHECK("leaf_polygons_at_least_one_cell_wide", x1 - x0 >= 0.05f - 1e-4f);
-        CHECK("leaf_polygons_every_hypothesis", door_leaf_polygons(two, 0.05f).size() == 2);
+        CHECK("leaf_polygons_every_hypothesis", door_leaf_polygons(two, 0.05f).size() == 2);   // geometry only
+        // what the planner gets: one guess is certain (hard), two are one leaf whose price is the OTHER guess's probability
+        const auto w1 = door_leaf_weighted_polygons(one, 0.05f), w2 = door_leaf_weighted_polygons(two, 0.05f);
+        CHECK("leaf_weighted_one_is_certain", w1.size() == 1 and std::isinf(w1[0].risk_nats));
+        CHECK("leaf_weighted_two_exclude_each_other", w2.size() == 2 and std::abs(w2[0].risk_nats + std::log(0.3f)) < 1e-4f and std::abs(w2[1].risk_nats + std::log(0.7f)) < 1e-4f);
     }
 
     std::printf("%s (%d failures)\n", fails == 0 ? "ALL PASS" : "FAILURES", fails);

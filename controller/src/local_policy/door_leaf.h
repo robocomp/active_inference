@@ -136,18 +136,58 @@ inline double log_phi(double z)
     return false;
 }
 
-// ★ clean18 (a route built 1 s after a room switch ended 25 cm from the open leaf the robot had just passed, because residual's
-//   evidence had just been cleared): THE LEAF AS THE PLANNER SEES IT. One rectangle per hypothesis, hinge to free edge. Its half
-//   width is the leaf's own, or half a planner cell when that is thinner, so that the rectangle always rasterises.
+// One hypothesis's rectangle (hinge to free edge), at least one planner cell wide so it always rasterises.
+[[nodiscard]] inline std::vector<Eigen::Vector2f> leaf_hypothesis_polygon(const LeafHypothesis& h, float cell_m)
+{
+    const Eigen::Vector2f side = std::max(h.half_thick, 0.5f * cell_m) * h.normal();
+    return {h.hinge - side, h.tip() - side, h.tip() + side, h.hinge + side};
+}
+
+// ★ clean18 + leaf-guesses: THE LEAF AS A MUTUALLY EXCLUSIVE MIXTURE OF PLANNER POLYGONS.
+//   Each positive-probability hypothesis gets its rectangle, its normalised probability p_k = h_k.p / Σ h_j.p, and its
+//   surprisal risk_nats = −log(Σ_{j ≠ k} h_j.p / Σ h_j.p):
+//     · one certain hypothesis (p = 1.0): risk_nats = +inf (hard in the planner's occupancy, identical to today's clean18 obstacle);
+//     · multiple hypotheses (Σ p_k = 1): finite risk_nats per hypothesis, priced as ONE mutually exclusive group in the planner
+//       (standpoint_oracle.h ObjectObstacle::exclusive_group) — never simultaneous hard walls.
+struct WeightedLeafPolygon
+{
+    std::vector<Eigen::Vector2f> polygon;
+    float p = 1.f;
+    float risk_nats = std::numeric_limits<float>::infinity();
+};
+
+[[nodiscard]] inline std::vector<WeightedLeafPolygon> door_leaf_weighted_polygons(const DoorLeaf& leaf, float cell_m)
+{
+    const auto valid = [](const LeafHypothesis& h) { return h.length > 0.f and h.p > 0.f and std::isfinite(h.p); };
+    double mass = 0.0;
+    for (const auto& h : leaf.hyps)
+        if (valid(h)) mass += double(h.p);
+    if (not (mass > 0.0)) return {};
+    std::vector<WeightedLeafPolygon> out;
+    out.reserve(leaf.hyps.size());
+    for (std::size_t i = 0; i < leaf.hyps.size(); ++i)
+    {
+        const auto& h = leaf.hyps[i];
+        if (not valid(h)) continue;
+        // Sum the OTHER hypotheses' mass directly so complement = Σ_{j ≠ i} p_j / mass has no cancellation near p_i = 1.
+        double other = 0.0;
+        for (std::size_t j = 0; j < leaf.hyps.size(); ++j)
+            if (j != i and valid(leaf.hyps[j])) other += double(leaf.hyps[j].p);
+        const float p_norm = static_cast<float>(double(h.p) / mass);
+        const float nats = other > 0.0 ? static_cast<float>(std::max(0.0, -std::log(other / mass)))
+                                       : std::numeric_limits<float>::infinity();
+        out.push_back({leaf_hypothesis_polygon(h, cell_m), p_norm, nats});
+    }
+    return out;
+}
+
+// Raw geometry only (one rectangle per hypothesis, unweighted). Planner callers must use door_leaf_weighted_polygons /
+// door_leaf_obstacles so mutually exclusive hypotheses act as a mixture instead of simultaneous hard walls.
 [[nodiscard]] inline std::vector<std::vector<Eigen::Vector2f>> door_leaf_polygons(const DoorLeaf& leaf, float cell_m)
 {
     std::vector<std::vector<Eigen::Vector2f>> out;
     out.reserve(leaf.hyps.size());
-    for (const auto& h : leaf.hyps)
-    {
-        const Eigen::Vector2f side = std::max(h.half_thick, 0.5f * cell_m) * h.normal();
-        out.push_back({h.hinge - side, h.tip() - side, h.tip() + side, h.hinge + side});
-    }
+    for (const auto& h : leaf.hyps) out.push_back(leaf_hypothesis_polygon(h, cell_m));
     return out;
 }
 
