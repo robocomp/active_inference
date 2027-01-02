@@ -309,6 +309,13 @@ target_include_directories(boxed_in_handoff_test PRIVATE ${CMAKE_CURRENT_LIST_DI
 target_link_libraries(boxed_in_handoff_test ${LIBS})
 set_target_properties(boxed_in_handoff_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../../bin)
 
+# ── reanchor_trial_test ───────────────────────────────────────────────────────
+# Re-anchoring moves the two outlines on trial together with the walls.
+add_executable(reanchor_trial_test EXCLUDE_FROM_ALL ../tools/reanchor_trial_test.cpp)
+target_include_directories(reanchor_trial_test PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../src)
+target_link_libraries(reanchor_trial_test ${LIBS})
+set_target_properties(reanchor_trial_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../../bin)
+
 # ── stability_belief_test ─────────────────────────────────────────────────────
 # Room-birth stability belief (replaces the consecutive-frames counter). Header-only.
 add_executable(stability_belief_test EXCLUDE_FROM_ALL ../tools/stability_belief_test.cpp)
