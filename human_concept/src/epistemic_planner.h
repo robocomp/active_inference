@@ -19,6 +19,8 @@
 #pragma once
 
 #include <cmath>
+#include <span>
+#include <vector>
 
 #include <Eigen/Dense>
 
@@ -56,7 +58,9 @@ public:
      * @param person_xy   Person root (pelvis) in the room frame, horizontal.
      * @param camera_xy   ZED origin in the room frame, horizontal.
      * @param worst_info  Smallest accumulated posterior precision across DOFs (the most uncertain joint).
-     * Returns valid==false only if the camera→person ray is degenerate.
+     * @param room_polygon  Outline of the current room; empty = unknown, no restriction.
+     * Returns valid==false if the camera→person ray is degenerate, or if the robot would not fit inside the room
+     * at the viewpoint (a person by a wall: the far side is the next room).
      */
     /// The returned gain is DETECTION-WEIGHTED: P(detect at the far-side viewpoint) · ΔH. An occlusion-
     /// reducing orbit we could not get a detection from is worth ~0 nats, so it cannot out-bid nav_dist in
@@ -66,7 +70,8 @@ public:
                               const Eigen::Vector2f& camera_xy,
                               float worst_info,
                               const rc::nbv::Sensor& sensor_in,
-                              const std::vector<rc::nbv::Obstacle>& obstacles = {}) const;
+                              const std::vector<rc::nbv::Obstacle>& obstacles = {},
+                              std::span<const Eigen::Vector2f> room_polygon = {}) const;
 
     // The detector's operating envelope. The stand-off is the argmax of THIS, retiring d_obs_ as the thing
     // that set the viewing distance.

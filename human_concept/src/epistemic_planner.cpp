@@ -17,7 +17,8 @@ EpistemicProposal EpistemicPlanner::compute(const Eigen::Vector2f& person_xy,
                                             const Eigen::Vector2f& camera_xy,
                                             float worst_info,
                                             const rc::nbv::Sensor& sensor_in,
-                                            const std::vector<rc::nbv::Obstacle>& obstacles) const
+                                            const std::vector<rc::nbv::Obstacle>& obstacles,
+                                            std::span<const Eigen::Vector2f> room_polygon) const
 {
     // The camera geometry arrives from the caller (read fresh from the graph each cycle); the
     // detector envelope is ours. Merging here keeps the two concerns in their right owners.
@@ -56,6 +57,8 @@ EpistemicProposal EpistemicPlanner::compute(const Eigen::Vector2f& person_xy,
     const auto band = rc::nbv::standoff_band(tgt, sensor, person_xy, dir,
                                              robot_radius_m_ + 0.5f * kPersonDepthM);
     const Eigen::Vector2f target = person_xy + dir * band.best;   // far side, beyond the person
+    if (not rc::nbv::is_reachable(target, room_polygon, robot_radius_m_))
+        return p;
     p.epistemic_target_x_m     = target.x();
     p.epistemic_target_y_m     = target.y();
     p.epistemic_target_yaw_rad = std::atan2(person_xy.y() - target.y(),
