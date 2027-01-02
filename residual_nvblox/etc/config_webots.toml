@@ -172,7 +172,7 @@ HeliosAboveDeg = 14.592   # -55 + 31 x 2.2449
 # elevation axis (nvblox_lidar_rings.patch). Measured 2026-10-19: 1.33° near the horizon, 3° below -10°; the uniform
 # 2.26° model left rows without a ring → FloorFill fired free rays through obstacles. Empty = uniform HeliosRows.
 HeliosRingElevDeg = ""   # TEMP 2026-10-19: table worse (doc §6.10); was "15;13;11;9;7;5.5;4;2.67;1.33;0;-1.33;-2.67;-4;-5.33;-6.67;-8;-10;-16;-13;-19;-22;-28;-25;-31;-34;-37;-40;-43;-46;-49;-52;-55"
-BpearlAzimuthDivisions = 875   # Shadow.proto horizontalResolution
+BpearlAzimuthDivisions = 876   # the simulated lidar has 875 columns; nvblox only takes an even number (one column stays empty)
 BpearlRows = 64   # Shadow.proto: 64 layers over 180 deg (the real one sees only its dome)
 BpearlBelowDeg = 90.0   # 
 BpearlAboveDeg = 90.0
