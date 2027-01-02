@@ -164,6 +164,8 @@ private:
     // single source of obstacle truth once verified stable).
     rc::OccupancyGrid grid_;
     bool              grid_ready_ = false;
+    std::uint64_t     grid_room_id_ = 0;                    // the room and bounds the grid was made for
+    float             grid_xmn_ = 0.f, grid_ymn_ = 0.f, grid_xmx_ = 0.f, grid_ymx_ = 0.f;
 
     std::unique_ptr<rc::NvbloxMap> nvb_;   // built with the grid (its sampling follows the grid's cells)
 

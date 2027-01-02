@@ -12,6 +12,8 @@
 #include "../../common/config_report/config_read.h"   // rc::cfg::Reader (SHARED)
 #include "../../common/support_parent/support_parent.h"   // rc::support::published_size_var, top_var_z
 #include "../../common/room_resolve/room_resolve.h"   // rc::room::current_room (proto-aware, deterministic)
+#include "../../common/room_transition/exit_fact.h"   // link 5: our grid under an archived room
+#include "../../common/interaction_anchor/interaction_anchor.h"   // rc::interaction::is_anchor (header-inline)
 
 #include <cstdlib>
 #include <thread>
@@ -235,6 +237,9 @@ void SpecificWorker::build_soft_objects()
     // box becomes an explainer).
     for (const auto& n : G->get_nodes_by_type("object"))
         {
+            // An interaction anchor (door_N@robot) is a robot-relative COPY of an object already here: explaining with it too
+            // would build a second, possibly displaced box for the same thing.
+            if (rc::interaction::is_anchor(*G, n)) continue;
             const float w = G->get_attrib_by_name<width_m_att> (n).value_or(0.0f);
             const float d = G->get_attrib_by_name<depth_m_att> (n).value_or(0.0f);
             const float h = G->get_attrib_by_name<height_m_att>(n).value_or(0.0f);
@@ -557,12 +562,15 @@ void SpecificWorker::compute()
 
     if (not G or not rt_api_)
         return;
-    if (room_node_id_ == 0)
+    // Re-resolved every cycle (as residual_concept): the robot crosses doors; nullopt keeps the room we have. A change re-makes
+    // the grid and the nvblox map below.
+    if (const auto room = rc::room::current_room(*G); room.has_value() and *room != room_node_id_)
     {
-        const auto room = rc::room::current_room(*G);
-        if (not room.has_value()) return;
+        if (room_node_id_ != 0)
+            std::print("[residual] current room changed {} -> {} — re-binding\n", room_node_id_, *room);
         room_node_id_ = *room;
     }
+    if (room_node_id_ == 0) return;
 
     // Fresh LiDAR sweep is the only trigger — no sweep, no re-cluster this cycle (instances persist).
     if (not lidar_ingestor_ or not lidar_ingestor_->pump())
@@ -573,6 +581,31 @@ void SpecificWorker::compute()
     // ── PHASE-0 REBUILD: occupancy-grid safety layer, running LIVE as a diagnostic (publish still via the old
     //    path until it's verified stable). Init once from the room polygon bounds; then integrate every sweep. ──
     {
+        // Re-size when the room changes or outgrows the grid (as residual_concept). Both clear the evidence, so they are logged,
+        // and growth takes headroom proportional to the room seen so far.
+        float grow_margin = 0.5f;
+        if (grid_ready_)
+        {
+            const auto poly = read_room_polygon();
+            const char* why = nullptr;
+            if (grid_room_id_ != room_node_id_)
+                why = "the room changed";
+            else if (poly.size() >= 3)
+            {
+                float pxmn = 1e9f, pymn = 1e9f, pxmx = -1e9f, pymx = -1e9f;
+                for (const auto& p : poly) { pxmn = std::min(pxmn, p.x()); pxmx = std::max(pxmx, p.x()); pymn = std::min(pymn, p.y()); pymx = std::max(pymx, p.y()); }
+                if (pxmn < grid_xmn_ or pymn < grid_ymn_ or pxmx > grid_xmx_ or pymx > grid_ymx_)
+                {
+                    why = "the room polygon outgrew the grid";
+                    grow_margin = std::max(0.5f, 0.5f * std::max(pxmx - pxmn, pymx - pymn));
+                }
+            }
+            if (why != nullptr)
+            {
+                std::println("[grid] RE-INIT: {} (room {} -> {}); evidence cleared, re-accumulating", why, grid_room_id_, room_node_id_);
+                grid_ready_ = false;
+            }
+        }
         if (not grid_ready_)
         {
             const auto poly = read_room_polygon();
@@ -581,8 +614,10 @@ void SpecificWorker::compute()
             {
                 xmn = ymn = 1e9f; xmx = ymx = -1e9f;
                 for (const auto& p : poly) { xmn = std::min(xmn, p.x()); xmx = std::max(xmx, p.x()); ymn = std::min(ymn, p.y()); ymx = std::max(ymx, p.y()); }
-                xmn -= 0.5f; ymn -= 0.5f; xmx += 0.5f; ymx += 0.5f;      // margin around the room
+                xmn -= grow_margin; ymn -= grow_margin; xmx += grow_margin; ymx += grow_margin;   // margin around the room
             }
+            grid_room_id_ = room_node_id_;
+            grid_xmn_ = xmn; grid_ymn_ = ymn; grid_xmx_ = xmx; grid_ymx_ = ymx;
             rc::OccGridParams gp;
             // Only what the read-out of the nvblox columns uses (OccupancyGrid::ingest_columns and the read-outs).
             gp.floor_z0 = cfg_.floor_z0; gp.ceil_z = cfg_.ceil_z;
@@ -598,6 +633,8 @@ void SpecificWorker::compute()
             grid_ready_ = grid_.valid();
             std::println("[grid] init bounds=({:.1f},{:.1f})..({:.1f},{:.1f}) cells={}x{}",
                          xmn, ymn, xmx, ymx, grid_.width(), grid_.height());
+            nvb_.reset();                                      // the old map's GPU memory goes before the new one is made
+            pub_prob_ema_.clear(); pub_var_ema_.clear();       // the smoothed field of another room, even one of equal size
             if (grid_ready_)
                 nvb_ = std::make_unique<rc::NvbloxMap>(cfg_, grid_);
         }
@@ -959,6 +996,13 @@ void SpecificWorker::publish_grid_display(const rc::OccupancyGrid::CellExplained
     auto room = G->get_node(room_node_id_);
     if (not room.has_value()) return;
 
+    // LINK 5 (exit_fact.h): our node still hangs from the room the robot left. When ltsm has archived that room the owner deletes
+    // it, and it is re-made under the current room just below.
+    if (const auto old = G->get_node_info("residual"); old.has_value())
+        if (const auto r = rc::exit_fact::room_of(*G, old->id()); r != 0 and r != room_node_id_ and rc::exit_fact::is_archived(*G, r))
+            if (G->delete_node(old->id()))
+                std::println("[grid] 'residual' deleted under archived room {} (link 4); re-made under the current room", r);
+
     // Create the `residual` node once (owned; cleaned up on exit via the "residual" [Owns] entry). Node NAME is
     // "residual"; node TYPE stays grid_node_type ("grid") — consumers still key attrs off the grid_* type.
     auto gopt = G->get_node("residual");
@@ -1037,8 +1081,14 @@ void SpecificWorker::publish_grid_display(const rc::OccupancyGrid::CellExplained
     G->update_node(gn);
 }
 
-void SpecificWorker::del_node_slot(std::uint64_t)
+void SpecificWorker::del_node_slot(std::uint64_t id)
 {
+    if (id != 0 and id == room_node_id_)   // our room is gone: compute() re-resolves it and re-makes the map
+    {
+        std::print("[residual] room node {} deleted — releasing it; re-resolving the room each cycle\n", id);
+        room_node_id_ = 0;
+        grid_ready_ = false;
+    }
     trigger_graph_layout_twopi();
 }
 

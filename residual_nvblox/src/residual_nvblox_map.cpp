@@ -63,6 +63,8 @@ NvbloxMap::NvbloxMap(const ResidualConfig& cfg, const OccupancyGrid& grid) : cfg
     helios_ = {cfg_.nvblox_helios_az, cfg_.nvblox_helios_rows, cfg_.helios_min_range_m,
                cfg_.nvblox_helios_below_deg * d2r, cfg_.nvblox_helios_above_deg * d2r};
     helios_.sensor_id = 0;
+    helios_.blind_r = cfg_.nvblox_helios_blind_r; helios_.blind_z0 = cfg_.nvblox_helios_blind_z0; helios_.blind_z1 = cfg_.nvblox_helios_blind_z1;
+    helios_.skirt_r = cfg_.nvblox_helios_skirt_r; helios_.skirt_z0 = cfg_.nvblox_helios_skirt_z0; helios_.skirt_z1 = cfg_.nvblox_helios_skirt_z1;
     if (not cfg_.nvblox_helios_ring_elev_deg.empty())
     {
         helios_.ring_elev_deg = cfg_.nvblox_helios_ring_elev_deg;

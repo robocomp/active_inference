@@ -75,6 +75,8 @@ struct ResidualConfig
     float nvblox_esdf_z0 = 0.11f, nvblox_esdf_z1 = 1.80f, nvblox_esdf_max_m = 2.0f;
     float nvblox_bpearl_blind_r = 0.55f, nvblox_bpearl_blind_z0 = 0.11f, nvblox_bpearl_blind_z1 = 1.35f;
     float nvblox_bpearl_skirt_r = 0.75f, nvblox_bpearl_skirt_z0 = 0.11f, nvblox_bpearl_skirt_z1 = 0.35f;
+    float nvblox_helios_skirt_r = 0.0f, nvblox_helios_skirt_z0 = 0.11f, nvblox_helios_skirt_z1 = 0.60f;
+    float nvblox_helios_blind_r = 0.0f, nvblox_helios_blind_z0 = 0.11f, nvblox_helios_blind_z1 = 1.35f;
     int   nvblox_helios_az     = 900,  nvblox_helios_rows = 32;
     float nvblox_helios_below_deg = 55.0f, nvblox_helios_above_deg = 15.0f;
     std::vector<float> nvblox_helios_ring_elev_deg;   // real per-ring elevations; empty = uniform rows
