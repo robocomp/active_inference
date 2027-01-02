@@ -9,20 +9,11 @@
 #                                       etc/delivered.csv) to <out_dir>/<class>_offers.csv, <class>_delivered.csv (promise_delivery.py),
 #                                       and the answers to gain queries (etc/gain_query.csv, the P1 A/B/A promise) to <class>_gain_query.csv
 #   concept_agents.sh resolve           PRINT ONLY: for every agent in the list, "<agent> <mode> <binary> <config>" as `start` would
-#                                       launch it (mode countable|legacy|missing|none); starts nothing. Tested by test_concept_agents_resolve.sh.
+#                                       launch it (mode countable|own|missing|none); starts nothing. Tested by test_concept_agents_resolve.sh.
 # THE LIST is $CONCEPT_AGENTS — a NEW concept agent (or countable class: folder + bin link, see CONCEPT_AGENT_RECIPE.md) is one word added to the default below.
-# WHICH BINARY (shared-engine part 1, final fix wave 2026-11-26) — two switches, OPT-IN to the countable engine per class:
-#   * nightstand, bed, toilet: bin/<agent> IS a link to countable_concept (they have no legacy binary) -> countable, always.
-#   * chair, table, hood, refrigerator: have BOTH a legacy bin/<agent> and a countable link <agent>/countable/<agent>.
-#     DEFAULT = LEGACY (bin/<agent> + etc/config.toml) for chair; COUNTABLE for hood, refrigerator and table (WD3 fix round 2,
-#     controller ruling 2026-12-05: their countable.toml is the configuration batch 1 was graded with, and the legacy HoodBelief /
-#     RefrigeratorBelief still carry the retired wall-parallel yaw term — kept there with a loud startup notice, no longer default;
-#     TB1 2026-12-08: the table joins them — swap-mixture size prior, unpinned depth, top-only solid + base support region, see
-#     table_concept/countable/README.md). LEGACY_AGENTS=table_concept is the way back to the legacy table.
-#     The default applies only when COUNTABLE_AGENTS is UNSET; an explicit COUNTABLE_AGENTS (even empty) replaces it.
-#     COUNTABLE_AGENTS="chair_concept hood_concept refrigerator_concept" turns a class onto its countable link
-#     (<agent>/countable/<agent> + etc/countable.toml), where that link exists in the checkout.
-#     LEGACY_AGENTS="…" is an OVERRIDE: a class it names runs legacy even if COUNTABLE_AGENTS also names it.
+# WHICH BINARY: a class of the shared engine (countable_concept) has <agent>/bin/<agent> as a LINK to it. chair, table, hood and
+#   refrigerator also have <agent>/countable/<agent> + etc/countable.toml, which win when present: a checkout may still hold the
+#   binary of their retired old program in bin/. (Retired 2027-01-02; LEGACY_AGENTS and COUNTABLE_AGENTS went with them.)
 #   agents.txt records which binary each agent ran.
 # Binary: $WT/<agent>/bin/<agent> when present (default WT = the phase0 worktree), else the main checkout's; a SYMLINK there
 # (a countable class) pins the agent to the worktree — a dangling one is reported and skipped, never replaced by main's.
@@ -34,36 +25,21 @@ B=/home/pbustos/robocomp/components/active_inference
 # overrode this default — objects_live1 ran with NO concept agent ("NO BINARY … skipped") and nobody saw them.
 WT=${CONCEPT_WT:-/home/pbustos/robocomp/components/active_inference.worktrees/phase0}
 CONCEPT_AGENTS=${CONCEPT_AGENTS:-"chair_concept table_concept bottle_concept hood_concept refrigerator_concept cabinet_concept nightstand_concept bed_concept toilet_concept bathtub_concept bathroom_vanity_concept mirror_concept potted_plant_concept"}
-COUNTABLE_AGENTS=${COUNTABLE_AGENTS-"hood_concept refrigerator_concept table_concept"}   # WD3 fix round 2 + TB1: default countable (see above)
+[ -n "$LEGACY_AGENTS" ] && echo "★★ LEGACY_AGENTS=\"$LEGACY_AGENTS\" ignored: the old chair, table, hood and refrigerator programs were retired (2027-01-02)" >&2
 ALL="$CONCEPT_AGENTS"; [ -n "$LTOM" ] && ALL="$ALL ltom_agent"
 comm_of() { echo "${1:0:15}"; }   # the kernel's process name is the first 15 characters (pgrep/pkill -x match it)
 
-in_list() { [[ " $2 " == *" $1 "* ]]; }   # in_list <word> "<list>"
 # resolve <agent>: sets exe (path | missing | ""), cfg, src, mode — the ONE rule both `start` and `resolve` use.
 resolve() {
   local a=$1 r l c
   exe=""; cfg=""; src=""; mode=none
-  # countable classes (nightstand, bed, toilet): bin/<a> is a SYMLINK to countable_concept/bin/countable_concept. Execute the LINK
+  # countable classes: bin/<a> is a SYMLINK to countable_concept/bin/countable_concept. Execute the LINK
   # path (never its target) so comm = <a> and pgrep -x stays per class. A link in a checkout decides for that checkout: a
   # dangling worktree link means countable_concept is not built THERE, and falling back to main's binary would silently run
   # other code against the worktree's class folders — so it is reported and skipped.
   for r in $WT $B; do
     l=$r/$a/bin/$a; c=$r/$a/etc/config.toml
-    # K1/K2b (shared-engine): an agent that ALSO has a legacy binary (chair, hood, refrigerator) runs as a countable class through
-    # <a>/countable/<a> (a link to countable_concept, same basename so comm stays <a>) with <a>/etc/countable.toml ONLY when
-    # COUNTABLE_AGENTS names it and LEGACY_AGENTS does not; otherwise its own bin/<a> and etc/config.toml.
-    if in_list $a "$COUNTABLE_AGENTS" && ! in_list $a "$LEGACY_AGENTS"; then
-      if [ -L "$r/$a/countable/$a" ] && [ -f "$r/$a/etc/countable.toml" ]; then
-        l=$r/$a/countable/$a; c=$r/$a/etc/countable.toml
-      elif [ -x "$l" ] || [ -L "$l" ]; then
-        # WD3 closing item (controller ruling 2026-12-05): a class COUNTABLE_AGENTS names (by default: hood, refrigerator) whose
-        # checkout lacks the countable link or etc/countable.toml (the phase0 default CONCEPT_WT has neither) falls back to its
-        # legacy binary — LOUDLY, never silently.
-        local miss=""; [ -L "$r/$a/countable/$a" ] || miss="$a/countable/$a"
-        [ -f "$r/$a/etc/countable.toml" ] || miss="${miss:+$miss and }$a/etc/countable.toml"
-        echo "★★ $a: COUNTABLE_AGENTS names it but $r has no $miss — FALLING BACK to the LEGACY binary $l ($c)" >&2
-      fi
-    fi
+    if [ -L "$r/$a/countable/$a" ] && [ -f "$r/$a/etc/countable.toml" ]; then l=$r/$a/countable/$a; c=$r/$a/etc/countable.toml; fi
     if [ -L "$l" ]; then
       if [ -e "$l" ] && [ -x "$l" ]; then exe=$l; cfg=$c; src=$r
       elif [ ! -e "$l" ]; then echo "$a: link target missing — build countable_concept ($l -> $(readlink "$l"))" >&2; exe=missing
@@ -73,7 +49,7 @@ resolve() {
   done
   if [ "$exe" = missing ]; then mode=missing
   elif [ -n "$exe" ]; then
-    if [ -L "$exe" ] && [ "$(basename "$(readlink -f "$exe")")" = countable_concept ]; then mode=countable; else mode=legacy; fi
+    if [ -L "$exe" ] && [ "$(basename "$(readlink -f "$exe")")" = countable_concept ]; then mode=countable; else mode=own; fi
   fi
 }
 
@@ -142,5 +118,5 @@ case "${1:-}" in
     for a in $ALL; do
       if pgrep -x "$(comm_of $a)" > /dev/null; then echo "$a: running"; else echo "$a: not running"; fi
     done;;
-  *) echo "usage: [LTOM=1] [CONCEPT_WT=<worktree>] [CONCEPT_AGENTS=\"…\"] [LEGACY_AGENTS=\"…\"] [COUNTABLE_AGENTS=\"…\"] $0 start [out_dir] | resolve | stop | status | harvest <out_dir>"; exit 2;;
+  *) echo "usage: [LTOM=1] [CONCEPT_WT=<worktree>] [CONCEPT_AGENTS=\"…\"] $0 start [out_dir] | resolve | stop | status | harvest <out_dir>"; exit 2;;
 esac

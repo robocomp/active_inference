@@ -117,6 +117,18 @@ retina/models/dinov3
 !/toilet_concept/bin/
 /toilet_concept/bin/*
 !/toilet_concept/bin/toilet_concept
+!/chair_concept/bin/
+/chair_concept/bin/*
+!/chair_concept/bin/chair_concept
+!/table_concept/bin/
+/table_concept/bin/*
+!/table_concept/bin/table_concept
+!/hood_concept/bin/
+/hood_concept/bin/*
+!/hood_concept/bin/hood_concept
+!/refrigerator_concept/bin/
+/refrigerator_concept/bin/*
+!/refrigerator_concept/bin/refrigerator_concept
 
 # Run outputs that pile up in the working tree (2026-11-16): tour runs, tapes, dumps, datasets, videos.
 # Tracked files under these paths stay tracked; only new outputs are ignored.
