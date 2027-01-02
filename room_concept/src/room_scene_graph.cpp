@@ -49,13 +49,12 @@ namespace rc
 
 namespace
 {
-// The intentions THIS agent produces (one node each). Every other node hung from a room by has_intention
-// belongs to another producer and is never deleted here (trace S2).
+// The intentions this agent produces (one node each). Other has_intention children of a room
+// belong to other producers and are never deleted here.
 constexpr std::array<const char*, 2> kOwnIntentions{"afford_room", "afford_calib"};
 
-// A furniture concept node now lives as a generic type()=="object" node whose class is carried in the
-// object_subtype string attribute; its NAME prefix (table_*, chair_*, …) is unchanged. Match either, so a
-// producer that publishes only the name (or only the subtype) is still recognised as that class.
+// A furniture concept node has type()=="object" with its class in object_subtype and its name
+// prefix (table_*, chair_*, …). Match either.
 bool node_is_object_class(DSR::DSRGraph& G, const DSR::Node& n, std::string_view cls)
 {
     if (std::string_view(n.name()).starts_with(cls))
@@ -213,11 +212,8 @@ void RoomSceneGraph::update(const rc::RoomConcept::UpdateResult& res, float adv,
 
     if (step_proposal(res)) return;   // ltsm's recognition proposal: P adopted as K in place (room_scene_graph_late_recall.cpp)
 
-    // ── START-UP PROTO-ROOM: the room exists from the first second of an estimation run ─────────────
-    // Born here, on the localiser thread, the first time an estimating agent has no room — ALWAYS, even if
-    // the layout is already "publishable" (2026-10-09: it was, on the very first update of a run, and the
-    // ordinary path created a surveyed-looking room with no exploration at all). Promotion, not birth, waits
-    // for the layout: map_ready AND the explorer's `finished`.
+    // Start-up proto-room: born on the localiser thread on the first update when an estimating
+    // agent has no room, regardless of map_ready. Promotion waits for map_ready and explorer finish.
     if (not room_node_created_ and params_->STARTUP_PROTO_ENABLED and room_concept_->estimating())
     {
         std::string why;
@@ -233,48 +229,12 @@ void RoomSceneGraph::update(const rc::RoomConcept::UpdateResult& res, float adv,
     const float sdf_mse = res.sdf_mse;
     const float cov_tt  = (res.covariance.rows() > 2 && res.covariance.cols() > 2)
                           ? res.covariance(2, 2) : 1.f;
-    // Estimate mode: the SDF stability constants were fitted to a GIVEN layout of THIS apartment;
-    // while walls are landmarks the scan also contains other rooms through the doorways, so the
-    // median |SDF| never passes them (measured live: 0.55 m vs a 0.076 gate ⇒ publication deadlock).
-    // The polygon's own publishability (every corner sharp) is the shape gate — map_ready carries
-    // it — leaving pose confidence as the stability question here.
-    // ── A FROZEN LAYOUT IS A GIVEN LAYOUT, AND IS TESTED AS ONE ──────────────────────────────────
-    // The estimate-mode branch below exists because while the walls are still landmarks the scan also
-    // contains other rooms through the doorways, so median |SDF| never passes a gate fitted to a
-    // GIVEN layout of this apartment. Once the layout is frozen that reason is gone: the shape has
-    // stopped changing, the scan is being compared against a fixed room, and the given-mode test is
-    // the applicable one. Using it here is a unification, not a new constant.
-    // It also fixes a real deadlock. Estimate mode tested pose confidence ALONE, against
-    // STABLE_COV_TT_MAX = 0.001 — a value calibrated in Given mode, where the config records it as
-    // "already passes 100%". Measured live on a correct, frozen 5.99 x 4.02 m room: cov_tt ran
-    // 0.0013 .. 0.0075, mean 0.0046, i.e. 4.6x over the gate on every frame. stable_frames_ therefore
-    // never left 0, the room node was never created, the UI never reported the room as stabilised and
-    // no consumer downstream of that node ever engaged — while the layout itself was correct to
-    // within 40 mm and had stopped moving entirely.
-    // ── A LAYOUT WE BUILT OURSELVES IS STABLE BY CONSTRUCTION ────────────────────────────────────
-    // The stability test exists to answer ONE question: is the robot's pose in this room trustworthy
-    // enough to publish the room and reparent the robot under it? For a layout loaded from FILE that
-    // is a real question — the robot may start anywhere in it, or lost — and the two bars below are
-    // how it is answered.
-    // For a layout this run ESTIMATED, the question has already been answered, twice and more
-    // strictly: the polygon closed, every corner passed publish_corner_sigma, and the frame was
-    // re-anchored onto that polygon. The map was BUILT FROM this pose trajectory, so the pose is in
-    // the frame by construction; there is no relocalisation to wait for.
-    // Asking the file-layout question of it deadlocks, measured on a correct frozen 5.99 x 4.02 m
-    // room: cov_tt ran 0.0016 against a 0.001 bar (0 of 300 frames) and median |SDF| 0.116 m against
-    // 0.076 (0 of 300). Both constants were fitted to a given SVG layout of the whole apartment, and
-    // tuning them to let one room through would be fitting a threshold to a symptom.
-    // ⚠ THE 0.116 m IS NOT EXPLAINED AND IS A SEPARATE OPEN QUESTION. This room has NO furniture, so
-    // it cannot be unexplained objects, and a 1.06 m doorway in a ~20 m perimeter is ~5% of bearings
-    // — far too few to move a MEDIAN. Meanwhile the same run recovers the room to 5.99 x 4.02 m
-    // against a true 6.000 x 4.000 and the per-association residuals sit at ±0.02 m, so the walls are
-    // right to about 2 cm. A median |SDF| of 11.6 cm is inconsistent with that, which means the SDF
-    // is not being scored against the same thing the wall map fitted: a different point set (the wall
-    // segmenter works on a height BAND, and the solver samples the whole cloud), a different polygon
-    // (raw vs Manhattan-projected), or a stale one. That discrepancy is worth one measurement and is
-    // NOT resolved by this change; it is only decoupled from it.
-    // So entering LOCALIZING by freezing a learnt layout IS the stability signal. A file-given layout
-    // keeps the old test unchanged.
+    // Stability gate:
+    // - Frozen learnt layout: stable by construction (polygon closed, corners passed publish_corner_sigma,
+    //   and the map was built from this pose trajectory).
+    // - Estimating: shape readiness comes from map_ready, not SDF (scans include other rooms through doorways),
+    //   so only pose heading variance cov_tt is checked.
+    // - File-given layout: require zero solver iterations, low SDF MSE, and low heading variance.
     const bool stable   = room_concept_->layout_frozen()
                           ? true
                           : (room_concept_->estimating()
@@ -298,24 +258,9 @@ void RoomSceneGraph::update(const rc::RoomConcept::UpdateResult& res, float adv,
         const bool proto_owns_creation = params_->STARTUP_PROTO_ENABLED and room_concept_->estimating();
         if (not proto_owns_creation and stability_decisive and room_concept_->map_ready())
             dsr_create_room_and_reparent(res);
-        // ★NOTHING IS PUBLISHED WHILE WAITING, AND THAT IS THE POINT. This used to call
-        // dsr_update_pose(res) here, writing the estimate onto root->robot every frame until the room
-        // node appeared. The value was a room<-robot pose stored on an edge whose endpoints say
-        // root<-robot: `root` is a dummy node that exists only because cortex looks up a node NAMED
-        // root, so it was silently standing in for a room frame that did not exist yet. Geometrically
-        // it worked — the room's origin IS the optimiser's frame — but the edge claimed a quantity it
-        // was not carrying, which is the same category error as stamping a fixed mount with a
-        // creation time, in a third guise.
-        // ★AND IT LEFT A RING BEHIND. The writes stopped the instant the room was created and never
-        // resumed, so root->robot kept an ageing timestamped history on an edge that sits in EVERY
-        // chain (all 50 nodes hang off the robot). Its value cancels in any composition under the
-        // robot; its CLAMP VERDICT does not, so one abandoned edge gave every timestamped query in the
-        // fleet a Stale verdict with a gap reaching 744 seconds.
-        // ★WHAT IS LOST: the robot's pose is not published at all until the room node exists. That is
-        // honest rather than degraded — the estimate is expressed in a frame that has no node yet, so
-        // there is nowhere truthful to put it. Consumers already handle its absence: the only reader
-        // in the fleet, retina place_stage.cpp:124, falls back to a conservative default covariance
-        // when the edge yields nothing.
+        // Do not publish pose to root->robot before the room node exists: the estimate is in the room
+        // frame, and writing to root->robot then stopping leaves a permanently ageing timestamped ring
+        // on an edge in every transform chain. Consumers handle its absence until the room is created.
     }
     else
     {
@@ -341,13 +286,9 @@ void RoomSceneGraph::update(const rc::RoomConcept::UpdateResult& res, float adv,
         }
         else if (room_concept_->estimating())
         {
-            // ★WHICH NODE, AND IN WHICH FRAME (2026-10-09). After a door crossing the polygon being learnt
-            // is the NEW space's; writing it onto this agent's old room overwrote that room's surveyed
-            // layout with another room's (the gap the start-up-proto survey found). It goes to the
-            // crossing proto instead, in ITS frozen frame, and only once it is publishable: the proto is
-            // born with NO polygon on purpose (the controller plans against whatever it is handed).
-            // The agent's own room gets it in the published frame (T_pub_int_: identity unless the room
-            // is a promoted start-up proto, whose frame is the robot's initial pose).
+            // After a door crossing the learnt polygon belongs to the crossing proto (in its frozen frame)
+            // and is written only once map_ready is true; the proto starts with no polygon on purpose.
+            // Otherwise write to this agent's room in the published frame (T_pub_int_).
             const bool to_proto = room_rt_retired_ and proto_room_id_ != 0;
             const auto poly_int = room_concept_->nominal_room_polygon();
             const Eigen::Affine2f T = to_proto ? T_room_proto_.inverse() : T_pub_int_;
@@ -394,16 +335,9 @@ void RoomSceneGraph::update(const rc::RoomConcept::UpdateResult& res, float adv,
                 if (auto rn = G_->get_node(dsr_room_id_); rn.has_value())
                 {
                     G_->add_or_modify_attrib_local<room_height_att>(rn.value(), mz);
-                    // ★ THE WIDTH TRAVELS WITH THE VALUE, so the ceiling is a BELIEF on the room node
-                    //   and not just a number. It is what lets the height be RE-MEASURED rather than
-                    //   only read: a camera's mount fit is a direct readout of the ceiling — solve the
-                    //   mount from floor corners alone and from ceiling corners alone and the two
-                    //   differ by exactly the ceiling's error, at a measured -0.81 mm/mm (ricoh) and
-                    //   -0.99 (zed) — so a camera can refine this, and a refinement needs a prior with
-                    //   a width. A value alone cannot say how far it may move.
-                    // ⚠ It is the PLANE'S SPREAD, not a standard error. See
-                    //   LidarIngestor::update_ceiling_cap: the histogram is leaky, so its count is the
-                    //   same ceiling seen again each scan and n is a weight rather than a sample size.
+                    // Publish the ceiling width alongside the height as a prior for downstream refinement.
+                    // Note: this is the plane's spread, not a standard error (see LidarIngestor::update_ceiling_cap:
+                    // the histogram is leaky, so its count is a weight rather than an independent sample size).
                     G_->add_or_modify_attrib_local<room_height_sigma_att>(
                         rn.value(), room_concept_->measured_ceiling_sigma());
                     G_->update_node(rn.value());
@@ -418,8 +352,8 @@ void RoomSceneGraph::update(const rc::RoomConcept::UpdateResult& res, float adv,
         }
         if (params_->PROTO_ROOM_ENABLED or startup_proto_)
             step_proto_room(res);   // crossing evidence → recovery weighting, the crossing proto's birth, the CSV row
-        // `is_lost` on the agent's room: the pose is undecided (P(rival) ≥ ½ or a held relocalisation episode). Written
-        // on change only — an attribute rewritten every frame grows the CRDT without bound. (Task R1b, reviewer I-3.)
+        // `is_lost` on the agent's room: pose is undecided (P(rival) >= 0.5 or held relocalisation).
+        // Written on change only so the CRDT does not grow without bound.
         if (const bool lost = room_concept_->pose_undecided(); published_is_lost_ != lost)
             if (auto rn = G_->get_node(dsr_room_id_); rn.has_value())
             {
@@ -525,19 +459,10 @@ bool RoomSceneGraph::write_robot_room_rt(const Eigen::Affine2f& robot_pose_int,
     std::vector<RtTail> tail_mapped;
     const std::vector<RtTail>* tail = tail_int;
 
-    // ── SAFETY BARRIER: never publish a non-finite pose to the graph ─────────────────────────────
-    // This RT edge is what every other agent — including the controller that drives the wheels —
-    // reads as "where the robot is". A NaN/Inf here does not stay inside this process: it propagates
-    // into the RT tree, poisons every inner_eigen transform chained through it, and reaches motion
-    // control. On a real robot around people that is not an acceptable failure mode, so the write is
-    // refused outright and the last good edge is left in place (consumers then see it age, which the
-    // freshness-as-precision path already treats as growing uncertainty). Observed 2026-07-21: a
-    // singular Hessian (cond_num sentinel 1e8) produced a NaN pose that reached the graph and made
-    // the robot vanish from the canvas; downstream agents had no way to tell.
-    // ── AFTER A CROSSING THE PROTO-ROOM IS THE PRIMARY CHILD ─────────────────────────────────────
-    // `robot_pose` is a pose in the space being estimated now, not in the room this agent was given,
-    // so robot→room is no longer a fact about the world. Re-dispatch onto the proto-room and return;
-    // the room's own edge was stamped `valid=false` once, at the crossing, and is never touched again.
+    // Safety barrier: refuse to publish non-finite poses or covariances so NaN/Inf cannot poison the
+    // RT tree or reach motion control; leave the last good edge in place so consumers see it age.
+    // After a crossing, the proto-room is the primary child: re-dispatch onto proto_room_id_ because
+    // robot_pose is in the new space and the old room's RT edge is retired (valid=false).
     if (child_override == 0 and room_rt_retired_)
     {
         if (proto_room_id_ == 0 or not G_->has_node(proto_room_id_))
@@ -564,11 +489,9 @@ bool RoomSceneGraph::write_robot_room_rt(const Eigen::Affine2f& robot_pose_int,
                                    proto_room_id_, tail_int != nullptr ? &tail_mapped : nullptr, written_pose);
     }
 
-    // ── THE START-UP PROTO'S FRAME IS FROZEN AT THE ROBOT'S INITIAL POSE ─────────────────────────────
-    // The estimator re-anchors its internal frame once, when the layout closes (92 deg + 0.74 m measured in
-    // one frame). Published raw, that is a teleport for every consumer holding the room frame. T_pub_int_
-    // absorbed it (absorb_reanchor), so the pose is mapped here, exactly like the crossing proto above:
-    // a constant rotation leaves theta's variance alone and rotates the xy block.
+    // The start-up proto's published frame is frozen at the robot's initial pose. Map internal pose
+    // and covariance through T_pub_int_ (which absorbs internal re-anchors) so the published frame
+    // never jumps; a constant rotation leaves theta variance unchanged and rotates the xy block.
     if (child_override == 0 and pub_gauge_frozen_)
     {
         Eigen::Matrix3f A = Eigen::Matrix3f::Identity();
@@ -630,9 +553,7 @@ bool RoomSceneGraph::write_robot_room_rt(const Eigen::Affine2f& robot_pose_int,
         forget_room("cached room node missing");
     }
 
-    // robot->room, unconditionally. The pre-room alternative (root->robot) is gone — see the note at
-    // the caller. Guarded rather than assumed: reaching here without a room node is now a defect, not
-    // a mode, so it says so instead of silently writing to the dummy world frame.
+    // Always robot->room: this writer requires an existing room node and never writes to root->robot.
     if (!room_node_created_)
     {
         qWarning() << "dsr_update_pose called before the room node exists — this agent no longer has a"
@@ -679,9 +600,6 @@ bool RoomSceneGraph::write_robot_room_rt(const Eigen::Affine2f& robot_pose_int,
         const Eigen::Vector2f t_robot_to_room = -(R.transpose() * t);
         const float theta_robot_to_room = -theta_room_to_robot;
 
-        // Always the robot->room form now: this function is only reached once the room node exists (the
-        // pre-room caller above is gone), so the ternaries that used to select the root<-robot quantity
-        // were dead and, worse, documented a mode this agent no longer has.
         const float x     = t_robot_to_room.x();
         const float y     = t_robot_to_room.y();
         const float theta = theta_robot_to_room;
@@ -702,77 +620,16 @@ bool RoomSceneGraph::write_robot_room_rt(const Eigen::Affine2f& robot_pose_int,
             cov_se2 = J * cov_se2 * J.transpose();
         }
 
-        // ── SE(2) -> SE3 SLOTS, AND THE MAPPING IS THE WHOLE POINT ───────────────────────────────────
-        // rt_covariance is a 6x6 ROW-MAJOR **SE3** covariance ordered [x, y, z, rx, ry, rz]
-        // (RT_COVARIANCE_BLOCK_SIZE = 36 in cortex's dsr_rt_api.cpp). This used to write the SE(2) 3x3
-        // into the top-left 3x3, i.e. treat the block as a PADDED 3x3 — which puts the heading variance
-        // at (2,2), the slot that means var_Z, and leaves yaw at (5,5) permanently ZERO.
-        //
-        // ★ MEASURED CONSEQUENCE, 2026-08-16. The controller reads yaw from (5,5) — its own comment
-        // records fixing that from (2,2) precisely because "the rotation throttle was being driven by the
-        // robot's HEIGHT uncertainty". So it now reads a slot this agent never wrote: over two complete
-        // tours, 20817 moving samples, `pose_theta_std_rad` in the controller's profile.csv is
-        // IDENTICALLY 0.0000 — median, p75, p90, p95 and max alike. Its rotation throttle has been inert,
-        // and anything else consuming yaw uncertainty from this edge has been reading a zero.
-        // ★ Note how it arose: the consumer was corrected to cortex's convention and the producer was not,
-        // so a one-sided fix turned an accidentally-consistent pair into a silently-broken one. Before it,
-        // both used (2,2) and the wrong slot cancelled out.
-        //
-        // Index map: SE(2) (x, y, theta) -> SE3 (x, y, yaw) = rows/cols 0, 1, 5. Cross terms come along,
-        // so the xy<->theta correlation the preintegrated motion model produces survives the transport
-        // instead of being dropped on the floor.
+        // Pack SE(2) (x, y, theta) into 6x6 row-major SE(3) [x, y, z, rx, ry, rz] at rows/cols {0, 1, 5},
+        // preserving xy<->theta cross terms (yaw variance is at (5,5), not (2,2) which is var_z).
         static constexpr int se3_of_se2[3] = {0, 1, 5};
         std::vector<float> cov_flat(36, 0.f);
         for (int r = 0; r < 3; ++r)
             for (int c = 0; c < 3; ++c)
                 cov_flat[se3_of_se2[r] * 6 + se3_of_se2[c]] = cov_se2(r, c);
 
-        // ── Body-frame twist, written BEFORE the RT block ───────────────────────
-        // Consumers read velocity DIRECTLY from here instead of differentiating the pose (which is what
-        // produced correction-induced velocity spikes). Layout: rt_translation_velocity = [adv, side, 0],
-        // rt_rotation_euler_xyz_velocity = [0,0,rot]; last_adv_/side_/rot_ are the measured odometry set
-        // in update(). Covariance is a config diagonal.
-        //
-        // ★★ THAT IS ARRAY ORDER, NOT FRAME AXES. This comment used to read "[adv(fwd,+x), side(lat,+y)]"
-        // and the parentheticals were WRONG: the robot body frame these rates live in is **+Y FORWARD,
-        // +X lateral**. A consumer composing them into a transform must therefore put `adv` on the frame's
-        // y axis and `side` on its x. Getting that backwards rotates the predicted displacement by 90°, so
-        // it lands √2·|motion| from the truth — WORSE than assuming the robot never moved, which is how it
-        // was found (controller twist compensation, 2026-08-04). Measured on 421 logged forward-driving
-        // cycles, predicting the next pose from the true body twist: adv→x p50 25.86 mm, adv→y p50 0.07 mm.
-        // The same frame is stated by the controller's safety-gate integrator (`x += adv*sin(th);
-        // y += adv*cos(th)`) and by its carrot bearing being atan2(x, y) rather than atan2(y, x).
-        //
-        // ★ ORDER IS LOAD-BEARING. This used to run AFTER insert_or_assign_edge_RT, as a get_edge →
-        // add attributes → insert_or_assign_edge(copy) write-back. That copy is a snapshot of the edge
-        // INCLUDING its rt_timestamps / rt_head_index ring buffer, so assigning it back re-publishes the
-        // ring state as of the fetch — the edge-level form of the write-back hazard already documented on
-        // nodes. The write site's own comment records that an earlier version of this froze the position
-        // outright and was patched by re-fetching; re-fetching narrows the window but does not close it.
-        //
-        // Measured symptom: room_concept publishes at ~19.6 Hz (pose_trace inter-publish p50 51 ms, 3.3%
-        // over 100 ms, 0% over 200 ms) while the controller observes the RT stamp advancing at only 9.0 Hz
-        // (p50 100 ms, 47% over 100 ms, 10% over 200 ms) — a factor of 2.2, i.e. about every second update
-        // invisible. Writing the twist FIRST and letting the timestamped RT write land LAST means the
-        // ring-buffer advance is the final word on this edge for this frame and nothing can write over it.
-        // 6x6 row-major SE3 [x,y,z,rx,ry,rz]. Yaw-rate variance belongs at (5,5) = [35], not at [14] =
-        // var_Z; the old comment claimed it matched the pose covariance and it did — both were wrong in
-        // the same way, which is exactly what made the pair look self-consistent.
-        // ★NOW RING-PACKED BY THE RT WRITE BELOW, not written raw here. It used to be a FLAT 36 written
-        // through this same round trip, which meant it had no slot: RT_API::get_edge_RT_covariance fell
-        // back to block 0 for every timestamp, so the velocity covariance was the same number whatever
-        // instant you asked about. Passing it in the RTBlock lands it in the slot its twist belongs to.
-        // ★THE VARIANCES GO ON THE AXES THE TWIST USES, NOT IN THE ORDER THEY ARE NAMED. twist_linear
-        // below is written {last_side_, last_adv_, 0} -- AXIS order, because this body frame is +Y
-        // FORWARD -- so the ADVANCE variance belongs at (1,1) = [7] and the LATERAL one at (0,0) = [0].
-        // This block had them the other way round: array order in a covariance that sits beside an
-        // axis-order twist, the same 90-degree mismatch that cost three consumers a wrong prediction.
-        // ★IT WAS INVISIBLE, AND ONLY BY COINCIDENCE: ADV and SIDE are both 0.0025 in the defaults, and
-        // swapping two equal numbers changes nothing. The day either becomes speed-dependent -- which is
-        // the whole point of not publishing a constant process noise (CONCEPT_AGENT_LIFECYCLE.md 4.1),
-        // and a differential-drive base has far less lateral velocity uncertainty than forward -- the
-        // bug would have appeared as a mysterious rotation of the uncertainty ellipse. Fixed first, on
-        // purpose, so that change cannot be the thing that reveals it.
+        // Body-frame twist covariance in axis order: robot body frame is +Y forward (adv), +X lateral (side),
+        // +Z yaw (rot). Packed into the RTBlock ring slot below.
         Eigen::Matrix3f body_vel_cov = Eigen::Matrix3f::Zero();
         if (params_)
         {
@@ -781,38 +638,12 @@ bool RoomSceneGraph::write_robot_room_rt(const Eigen::Affine2f& robot_pose_int,
             body_vel_cov(2, 2) = params_->ROBOT_VEL_COV_ROT;    // var of the yaw rate
         }
 
-        // ── THE TWIST BELONGS TO THE CHILD, AND ON THIS EDGE THE CHILD IS THE ROOM ──────────────────
-        // ★MEASURED DEFECT, 2026-09-10. This edge is anchored parent=ROBOT, child=ROOM (the room hangs
-        // off the robot because the robot is the RT root), so the stored matrix is T_robot<-room. The RT
-        // API's contract is that twist_linear/twist_angular describe the CHILD's motion in the CHILD's
-        // own axes, because TimeQuery::Extrapolated walks the stored matrix by RIGHT-composing them:
-        // T <- T * exp(xi*dt). We were writing the ROBOT's body twist -- the PARENT's -- so cortex
-        // right-composed the wrong quantity onto the wrong frame.
-        // ★IT WAS WORSE THAN NOT EXTRAPOLATING AT ALL, which is the same signature as the adv->x bug
-        // this ring was built to end. Driving a synthetic robot on a known arc (phi0 0.6 rad, omega
-        // 0.4 rad/s, V 0.5 m/s) through cortex's own code, position error against ground truth:
-        //        dt      as written      contract-correct      clamped (no walk)
-        //      20 ms      14.90 mm            0.00 mm             12.12 mm
-        //      60 ms      45.08 mm            0.00 mm             36.36 mm
-        //     100 ms      75.77 mm            0.00 mm             60.60 mm
-        // The control closing to 0.00 is what says cortex is right and the producer was wrong.
-        // ★THE CONVERSION IS THE SE(2) ADJOINT, and the lever-arm term is the half that is easy to miss:
-        // xi_child = -Ad_{T_room<-robot}(v_b, w), and Ad_(R,t)(v, w) = (R*v + w*(t_y, -t_x), w). The
-        // rotation alone is not enough -- a robot turning in place at a distance t from the room origin
-        // makes the room sweep an arc about it, and that is the w*(t_y,-t_x) term.
-        // ★★AND THE SAME ARM RETURNS IN THE SECOND MOMENT, which is worth knowing because meeting one
-        // makes the other obvious. Here it moves the MEAN: a yaw rate becomes a linear velocity on the
-        // child edge, measured at 2.27 m/s in the ring against 0.24 m/s of body speed. In
-        // get_edge_RT_covariance under TimeQuery::Extrapolated it moves the COVARIANCE by the identical
-        // geometry: yaw-rate UNCERTAINTY becomes position uncertainty at range, so the widening there is
-        // almost all in x and doubles with a doubling of range. See the measured table on that
-        // declaration in cortex's dsr_rt_api.h. Two moments, one arm -- which is the argument that the
-        // direction an RT edge is anchored is geometric and measurable, not bookkeeping.
-        // ★AND THE COVARIANCE TAKES THE SAME MAP, Ad * Sigma * Ad^T. The sign drops out (it is a
-        // quadratic form) but the rotation and lever arm do not, and the result is DENSE: on this edge
-        // the velocity uncertainty is no longer the body-fixed diagonal it is in the robot's own frame,
-        // because how fast the room appears to move depends on where the robot is standing in it. That
-        // is a true consequence of the room being the child, not an approximation.
+        // RT API contract: twist_linear/twist_angular describe the CHILD's motion in CHILD axes because
+        // TimeQuery::Extrapolated right-composes T <- T * exp(xi*dt). This edge is parent=ROBOT, child=ROOM
+        // (T_robot<-room), so convert the robot body twist via the SE(2) adjoint:
+        //   xi_child = -Ad_{T_room<-robot}(v_b, w),  Ad_(R,t)(v,w) = (R*v + w*(t_y, -t_x), w)
+        // The lever-arm term w*(t_y, -t_x) accounts for turning at distance t from the room origin.
+        // Covariance transforms by the same adjoint (Ad * Sigma * Ad^T), producing a dense 3x3 block.
         const Eigen::Vector2f v_body{side, adv};          // axis order: x lateral, y forward
         Eigen::Matrix3f adjoint = Eigen::Matrix3f::Identity();
         adjoint.topLeftCorner<2, 2>() = R;
@@ -840,31 +671,11 @@ bool RoomSceneGraph::write_robot_room_rt(const Eigen::Affine2f& robot_pose_int,
             .twist_covariance = vel_cov};
     };
 
-    // ── LEGACY TWIST ATTRIBUTES, FOR THE CONSUMERS THAT HAVE NOT MIGRATED ────────────────────
-    // ★DEPRECATED. rt_twist_linear / rt_twist_angular in the ring below supersede these; they are
-    // still written so the consumers that read the old pair keep working during the migration.
-    // ★MIGRATION STATUS (2026-09-10), because the original list here has gone stale twice:
-    //   done   common/media_transport/rt_extrapolate.h — deleted, its SE(2) step is now in cortex
-    //   done   viewer3d, retina — their copies are gone; retina's only mention is a comment
-    //   done   residual_concept — migrated to rc::rt::newest_twist (common/rt_twist/rt_twist.h). It
-    //          took MAGNITUDES ONLY (hypot of the first two components, |yaw rate|), which are
-    //          identical in array and axis order, so it never carried the 90-degree bug.
-    //   keep   controller controller_obstacle_tracker.cpp:1785 and common/rt_query_probe — these
-    //          read the legacy pair ON PURPOSE. They are the independent check on the ring path:
-    //          a second implementation off a second attribute cannot be fooled by the same bug
-    //          twice, which is what held twist_pred_err_m at 0.03 mm p50 through the whole change.
-    // ★SO THE ONLY READERS LEFT ARE THE TWO VERIFIERS, AND THIS BLOCK NOW OUTLIVES ITS MIGRATION ON
-    // PURPOSE. Deleting it is no longer a cleanup waiting on a consumer; it is the decision to stop
-    // cross-checking the ring against an independent implementation. Make that call deliberately, and
-    // delete the cortex attributes in the same change.
-    // ★THIS PAIR AND THE RING NO LONGER HOLD THE SAME QUANTITY, so do not "check" one against the
-    // other by comparing numbers. This pair is the ROBOT's body twist in ARRAY order [adv, side, _],
-    // which is what the controller's independent verifier right-composes onto room<-robot. The ring
-    // holds the CHILD's twist -- the ROOM's apparent motion -- in AXIS order, because that is what
-    // the RT API right-composes onto the stored robot<-room matrix. They differ by the SE(2) adjoint
-    // (see the note below), so only the YAW RATE still matches up to sign. Reading the robot's own
-    // motion out of the ring is rc::rt::newest_twist_of_parent, which inverts that adjoint using the
-    // edge's own pose.
+    // Deprecated loose twist attributes kept for the two independent verifiers (controller_obstacle_tracker
+    // and common/rt_query_probe). Ordering hazard: must run BEFORE the timestamped RT write below, because
+    // get_edge + insert_or_assign_edge snapshots and writes back the ring buffer state.
+    // Convention: robot body twist in array order [adv, side, 0] (+Y forward, +X lateral), unlike the ring
+    // block which stores the room (child) twist in child axis order; invert via rc::rt::newest_twist_of_parent.
     if (auto edge = G_->get_edge(parent_opt.value().id(), child_id, "RT"); edge.has_value())
     {
         G_->add_or_modify_attrib_local<rt_translation_velocity_att>(
@@ -874,39 +685,13 @@ bool RoomSceneGraph::write_robot_room_rt(const Eigen::Affine2f& robot_pose_int,
         G_->insert_or_assign_edge(edge.value());
     }
 
-    // ── Timestamped RT write: pose AND twist into the SAME ring slot ────────────────────────
-    // Write via the RT_API RTBlock overload so the edge keeps a proper TIMESTAMPED HISTORY ring
-    // buffer (rt_timestamps / rt_head_index). The previous code overwrote a single untimestamped
-    // block, so consumers' InterpolatedRT could never interpolate to a requested time — it always
-    // returned the latest pose (RTdelta=0), freezing the controller's lidar overlay between the
-    // ~5 Hz pose publishes. res.timestamp_ms is the pose's validity time (the localization stamp).
-    //
-    // ★THE TWIST NOW RIDES IN THE SAME BLOCK, and that is what makes it usable. Written as loose
-    // attributes (rt_translation_velocity, above) it had no slot and NO STAMP: a consumer could read
-    // a velocity but not learn which pose it belonged to, nor that it was stale. In the ring it
-    // inherits this block's timestamp, so RT_API can extrapolate a clamped query forward with it and
-    // a reader can tell a fresh twist from a dead producer's last one.
-    // ★AND IT IS WRITTEN IN AXIS ORDER AND IN THE CHILD'S FRAME, neither of which the old pair was.
-    // rt_twist_linear is [vx,vy,vz] in the CHILD frame's own axes. The deprecated
-    // rt_translation_velocity is ARRAY order ([adv, side, 0]) in the ROBOT's frame, and every
-    // consumer had to re-encode that convention by hand — three of them re-encoded it wrong, putting
-    // adv on x, which rotates the prediction 90 degrees and lands sqrt(2)*|motion| from the truth.
-    // Measured over 421 forward-driving cycles (2026-08-04): adv->x p50 25.86 mm, adv->y p50 0.07 mm.
-    // The frame half of the same class of error is the adjoint above, and it cost the same shape of
-    // failure: an extrapolation worse than not extrapolating.
-    // ★BOTH PAIRS ARE WRITTEN during the migration. The legacy attributes below still feed the four
-    // consumers that have not moved to the ring yet; they go once those do.
-    // ── THE NEWEST CORRECTION REWRITES THE RING FROM ITS EARLIEST BLOCK, IN ONE PUBLISH ──────────────────────────────
-    // A correction for t_c lands after t_c (~43 ms on Shadow, ~4 ms in Webots). RT_API::rewrite_edge_RT_since drops
-    // every block stamped >= the earliest it is given and writes {(t_c, correction)} + `tail`: the spread blocks in
-    // (t_k, t_c) moved by their share of the jump, and the blocks after t_c re-integrated from the correction up to the
-    // newest IMU sample (PosePublisher, pose_propagator.h). So a reader never sees a prediction made from the previous
-    // correction after t_c (measured 2026-10-26: 0.12 deg p90 of step while turning > 0.7 rad/s; see cortex
-    // dsr_rt_api.h), never a step at t_c, and never the ring half rewritten. Tail covariances are the correction's, NOT
-    // grown with t - t_c: cortex's Extrapolated read already grows a walked block's covariance by the stored twist
-    // covariance, and growing it here would need a noise density this writer does not own. Each tail block carries
-    // its own twist. On an edge with no ring yet the call degrades to insert_or_assign_edge_RT per block (cortex).
-    // An out-of-order correction, RtRewriteTail = false, or a predicted tick (RoomConcept.PredictedTicks) is the plain insert.
+    // Timestamped RT write: pose, covariance, and child-frame axis-order twist share one ring slot
+    // stamped with timestamp_ms so interpolation and extrapolation use a consistent timestamped state.
+    // When `tail` is provided (newest correction), rewrite_edge_RT_since atomically replaces every block
+    // stamped >= the earliest provided block with {(t_c, correction)} + tail. Tail blocks carry the
+    // correction's covariance (cortex's Extrapolated read grows covariance via the stored twist covariance)
+    // and each block's own twist. Out-of-order corrections, RtRewriteTail=false, and predicted ticks use
+    // plain insert_or_assign_edge_RT.
     try
     {
         // TooOld: every pose in the history is newer, so this one was NOT stored. Say so once per change and report
@@ -992,12 +777,9 @@ std::uint64_t RoomSceneGraph::room_of_node(std::uint64_t id) const
     return 0;
 }
 
-// ★ LINK 5: THE OWNER DELETES ITS ROOM ONCE LTSM HAS ARCHIVED IT (exit_fact.h; user 2026-10-31). ltsm used to delete the
-//   room left with its whole subtree — 133 nodes of three agents per pingpong8. Now it writes `exit` OLD_ROOM -> NEW_ROOM
-//   once the room is in memory, and each owner lets its own nodes go. Ours are the room, its floor and its walls; the
-//   other owners' nodes hang BELOW them (door <- wall <- floor <- room), so ours go only when none of theirs is left in
-//   the subtree (they would lose the RT chain that tells them which room they were in). Deepest first, the room last;
-//   the link-4 edge dies with it. Model: RoomTransitionExit.tla RC_Reap.
+// Link 5: reap rooms archived by ltsm (`exit` OLD_ROOM -> NEW_ROOM, exit_fact.h). Delete this
+// agent's wall, floor, and room nodes only once no foreign nodes remain in the RT subtree (foreign
+// owners depend on the RT chain to identify their room). Delete deepest first, room last.
 void RoomSceneGraph::reap_archived_rooms()
 {
     for (const auto room : rc::exit_fact::archived_rooms(*G_))
@@ -1019,7 +801,7 @@ void RoomSceneGraph::reap_archived_rooms()
                 if (c->type() != "wall" and c->type() != "floor")
                 {
                     foreign = true;
-                    // ★DIAGNOSTIC (11-15, ltom_recall p1: room_1 never reaped, so ltsm withheld recall_room_1): who holds the room; once per change
+                    // Log once per change which foreign node prevents reaping this archived room.
                     static std::unordered_map<std::uint64_t, std::string> last_holder;
                     const std::string who = std::format("{} ({}) under {}", c->name(), c->type(), n->name());
                     if (auto [it, added] = last_holder.try_emplace(room, who); added or it->second != who)
@@ -1043,10 +825,8 @@ void RoomSceneGraph::reap_archived_rooms()
     }
 }
 
-// Is a cross of one of THIS room's doors under way? The controller's link 0 (`interacting` robot -> door, exit_fact.h) from
-// its passage's Cross step until it sees this agent's switch, or its link 1 on the door (Fable review 2026-10-31, B1). Was
-// the controller's `executing` edge on door_concept's aff_<door>_cross, which died whenever door_concept withdrew the cross
-// with the body in the doorway (crossing_window_mock.py: 1834/2000 seeds broke "odometry only in the doorway", this 0).
+// True while a crossing of one of this room's doors is under way: link 0 (`interacting` robot -> door)
+// or link 1 (`exit` on the door), see exit_fact.h.
 bool RoomSceneGraph::cross_executing() const
 {
     if (dsr_robot_id_ == 0) return false;
@@ -1078,13 +858,8 @@ void RoomSceneGraph::step_proto_room(const rc::RoomConcept::UpdateResult& res)
         row.event = "reanchor";
     if (startup_proto_)
         row.reason = startup_reason_.empty() ? std::string("startup") : startup_reason_;
-    // ★A room is crossed OUT of whether or not its survey has promoted it (user 2026-10-30; spec R2 "a provisional room
-    //  left before recognition decides is archived as a new room"). recog_proto11 leg 2: room_2, entered 30 s earlier and
-    //  still surveying, was left back through its entry door; with this step gated on promotion the crossing was never
-    //  seen, the robot stood in room_1 localised in room_2 for good, and the recall of room_1 behind that door went unused.
-    //  The entry door IS a door of the unpromoted room (door_concept's face of the crossed hole), and the outline the
-    //  crossing needs for the door's outward side is the confirmed free-space ring the survey publishes (below).
-    //  Safe because the switch keys on the controller's crossing fact (link 1), never on where the pose says the body is.
+    // Crossings out of unpromoted rooms are still handled: the switch keys on link 1 (`exit`), not pose
+    // geometry, and uses the published free-space ring as the room outline when no derived polygon exists.
     if (params_->PROTO_ROOM_ENABLED)
         step_proto_room_impl(res, row);
     if (not startup_event_.empty())
@@ -1097,9 +872,8 @@ void RoomSceneGraph::step_proto_room(const rc::RoomConcept::UpdateResult& res)
 void RoomSceneGraph::step_proto_room_impl(const rc::RoomConcept::UpdateResult& res, ProtoRow& row)
 {
 
-    // ★ THE LOCALISER'S ESTIMATE, NOT THE PUBLISHED ONE (Task R1b). The publisher's clamp folds its backlog into the
-    //   published σ (rtD1g2: 0.03 → 1.9–4.3 m in 200 ms with the robot paused in the doorway), which drove p_past to
-    //   ½ and outside_prob 1 → 0.2: the crossing evidence destroyed by publication lag, not by pose uncertainty.
+    // Use the localiser's own estimate rather than the published pose, whose clamp inflates sigma with
+    // publication backlog and would distort crossing probabilities.
     const Eigen::Vector2f xy = res.estimate_valid ? Eigen::Vector2f(res.estimate_pose.translation())
                                                   : Eigen::Vector2f(res.robot_pose.translation());
     const Eigen::Matrix2f cov_xy = (res.estimate_valid ? res.estimate_covariance : res.covariance).topLeftCorner<2, 2>();
@@ -1139,8 +913,7 @@ void RoomSceneGraph::step_proto_room_impl(const rc::RoomConcept::UpdateResult& r
         for (const auto& v : fs_published_) polygon.push_back(T_int_pub * v);
     }
     const auto room_of = [this](std::uint64_t id) { return room_of_node(id); };
-    // ★ ONLY THIS ROOM'S DOORS CAN TAKE THE ROBOT OUT OF IT (2026-10-12): a door belongs to the room its RT chain hangs
-    //   from (try19: room_2's door_33, re-read from room_1's frame, "crossed" again 100 ms after re-entry).
+    // Only doors whose RT chain hangs from this room can take the robot out of it.
     const float sigma_wall = room_concept_->params.wall_map.publish_corner_sigma;
     std::vector<std::uint64_t> faces;
     float p_in_doorway = 0.f;   // max over this room's apertures — see the outside_prob note below
@@ -1155,17 +928,12 @@ void RoomSceneGraph::step_proto_room_impl(const rc::RoomConcept::UpdateResult& r
                                     p_open * c.p_span * rc::crossing::phi((c.s + r_body) / std::max(c.sig_s, 1e-4f)));
         }
     }
-    // ★ IN THE DOORWAY, NOT ONLY PAST IT (2026-10-18). This tells the rival belief how far the room still owes the scan
-    //   an explanation: once the body's FRONT reaches the mouth the sensor already sees mostly the next room (try58 leg 3:
-    //   a rival hit P ½ in the doorway and the pose jumped the pose 4.32 m). Over EVERY aperture of this room.
+    // Weight rival belief once the body's front reaches the doorway mouth, across all apertures of this room.
     room_concept_->set_outside_prob(p_in_doorway);
     row.n_apert = static_cast<int>(apertures.size());
 
-    // ★ THE CROSSING IS A FACT, NOT A GUESS (spec 2026-10-29 Revision 3, link 2 of the `exit` chain, common/room_transition/
-    //   exit_fact.h). The controller drives the body through the hole in its own frame and writes `exit` ROBOT -> OLD_FACE
-    //   once the body is through (link 1). This agent switches rooms on that edge and nothing else: no passage
-    //   probability, no path memory, no birth threshold. Six 10-30 failures were all an agent re-deciding from room-frame
-    //   geometry what the robot had already done (pingpong2: the leaf re-judged mid-crossing).
+    // Room switch triggers solely on link 1 (`exit` ROBOT -> OLD_FACE, exit_fact.h), not on room-frame
+    // geometry or passage probability thresholds.
     const auto crossed = rc::exit_fact::crossed_through(*G_, faces);
     if (not crossed.has_value())
         return;
@@ -1222,19 +990,12 @@ void RoomSceneGraph::step_proto_room_impl(const rc::RoomConcept::UpdateResult& r
             if (std::from_chars(digits.data(), digits.data() + digits.size(), v).ec == std::errc{})
                 k = std::max(k, v);
         }
-    // ★ …AND ONE PAST EVERY room_<k> EVER ISSUED (2026-10-19, three-room world). A room left behind is moved out of the
-    //   live graph into ltsm's memory, which this agent cannot see; scanning the live graph alone named the room behind
-    //   door_1 `room_2` again while the L-shaped room_2 behind door_2 sat in memory, and ltsm — which identifies a
-    //   remembered room by its name — took the new room for the L room and drew it behind the wrong door. The mark is
-    //   persisted because ltsm's memory is: a script that wipes ltsm_memory.json removes etc/room_name_hwm.txt too.
+    // Also stay above the persisted high-water mark so new room names never collide with rooms archived in ltsm memory.
     k = std::max(k, room_name_hwm());
     ++k;
     std::string name = "room_" + std::to_string(k);
-    // ★ A REMEMBERED ROOM KEEPS ITS NAME (2026-10-12, return to room 1). ltsm_agent posts, under each door whose other
-    //   side it remembers, a recall of that room; crossing such a door re-creates THAT room (same name, same frame,
-    //   remembered outline) instead of surveying a new one. Only if the name is free in the live graph.
-    // The room behind the face is the one the controller PREDICTED when the cross started (link 1's room_id: the recall it
-    // resolved the leg with; 0 = a new room). The recall supplies that room's name, frame and outline.
+    // If the controller predicted a remembered room (link 1 room_id != 0), re-create it with its remembered
+    // name, frame, and outline from the recall under the door, provided the name is free in the live graph.
     std::optional<Recall> recall;
     if (crossed->predicted_room_id != 0)
     {
@@ -1268,15 +1029,10 @@ void RoomSceneGraph::step_proto_room_impl(const rc::RoomConcept::UpdateResult& r
         G_->add_or_modify_attrib_local<pos_x_att>(proto, G_->get_attrib_by_name<pos_x_att>(rn.value()).value_or(0.f) + 250.f);
         G_->add_or_modify_attrib_local<pos_y_att>(proto, G_->get_attrib_by_name<pos_y_att>(rn.value()).value_or(0.f));
     }
-    // ★ THE MOUTH POSE (Task M, 2026-10-23): this proto's frame IS the mouth of the opening it was born through, and
-    //   only this agent knows that pose exactly (and its covariance, from door_concept's aperture sigma). It is
-    //   published on the proto room node itself with the existing pose attributes -- translation [x y 0], rotation
-    //   [0 0 yaw], 6x6 covariance -- expressed in the OLD room's PUBLISHED frame (the room that owns the crossed aperture,
-    //   frozen from here on: `best` is INTERNAL, write_mouth composes it with T_pub_int_, still the old room's here, 2026-11-08). Not an RT edge: rooms hang off the robot, and a room-to-room RT edge would close a
-    //   loop in the tree every transform query walks. A node attribute survives promotion (which removes only the
-    //   proto self-edge), so ltsm still finds it at eviction and can set T(new<-old) = inverse(mouth) with no
-    //   door-recess nuisance. No covariance is written when door_concept stated no sigma.
-    // (node-level overload of the RT attribute names, sources of the covariance, frame room: see proto_mouth.h)
+    // Publish the doorway mouth pose on the proto node itself (translation, rotation, 6x6 covariance) in the
+    // old room's published frame (write_mouth composes internal `best` with T_pub_int_). Stored as node
+    // attributes rather than a room-to-room RT edge to avoid closing a loop in the RT tree; survives promotion
+    // so ltsm can compute T(new<-old) = inverse(mouth). See proto_mouth.h.
     rc::crossing::write_mouth(*G_, proto, best, best_ap->sigma_along, room_concept_->params.wall_map.publish_corner_sigma,
                               static_cast<std::uint64_t>(dsr_room_id_), T_pub_int_);
     G_->add_or_modify_attrib_local<parent_att>(proto, dsr_robot_id_);
@@ -1314,14 +1070,8 @@ void RoomSceneGraph::step_proto_room_impl(const rc::RoomConcept::UpdateResult& r
     // 1. Stamp the room's RT edge while it still holds the last pose that was true of it. Do it BEFORE
     //    retiring, so the mark and the last honest pose belong to the same edge state.
     mark_room_rt_not_current();
-    // ★ A SECOND START-UP (2026-10-11, docs/superpowers/plans/2026-10-11-cross-door-into-adjacent-room.md, Phase 1).
-    //   Out of a room this agent surveyed itself, the new space is learnt by the SAME machinery that learnt the first
-    //   one — free-space accumulator, layout pool, explorer, MDL promotion, refiner — which all live on the start-up
-    //   path. The branch below this one only re-opened the wall map, which no longer produces the room (the map layout
-    //   does), and kept the old room's adopted layout in force, so the new room was never estimated.
-    //   The room left behind keeps its node, polygon and walls exactly as promoted: nothing edits it from here on.
-    //   Out of a GIVEN room (MapMode given/last) as well: the room left behind is the surveyed layout, the new one is
-    //   learnt the same way (2026-10-11). The branch below is kept only for a fleet without the start-up survey.
+    // When STARTUP_PROTO_ENABLED is set, re-arm the start-up survey for the new room while leaving the
+    // previous room's node, polygon, and walls untouched. The fallback below is for runs without start-up proto.
     last_crossing_ = best;
     last_crossing_p_open_ = best_ap->p_open;
     last_crossing_door_id_ = best_ap->id;
@@ -1386,10 +1136,8 @@ void RoomSceneGraph::write_proto_row(const rc::RoomConcept::UpdateResult& res, c
                       "proto_id,retired,estimating,searching,map_ready,"
                       "sdf_mse,pred_sdf_median,misfit_raw,misfit_weighted,iters,cond,diverged,"
                       "proto_x,proto_y,proto_theta,"
-                      // ── start-up proto (2026-10-09). gauge_* = T_pub_int_ (internal → published): it must
-                      //    be EXACTLY constant except on a `reanchor` row, where it absorbs the move. fs_* =
-                      //    the confirmed-free-space ring last published. plan_* = the layout explorer's last
-                      //    decision, target in the PUBLISHED frame; plan_why is never empty once it has run.
+                      // gauge_* = T_pub_int_ (internal -> published, constant except on `reanchor` rows);
+                      // fs_* = last published confirmed-free-space ring; plan_* = explorer's last decision (published frame).
                       "startup,promoted,reason,fs_verts,fs_area,fs_free_cells,gauge_x,gauge_y,gauge_theta,"
                       "plan_why,plan_tx,plan_ty,plan_gain,plan_cands,plan_with_gain,plan_unknowns\n";
     }
@@ -1474,9 +1222,7 @@ void RoomSceneGraph::mark_room_rt_not_current()
 }
 
 ///////////////////////////////////////////////////////////////////////////////
-// ── START-UP PROTO-ROOM + THE PUBLISHED GAUGE (2026-10-09) ───────────────────────────────────────────
-// See the declarations in room_scene_graph.h and docs/superpowers/plans/2026-10-09-startup-proto-room-
-// and-layout-explorer.md. Everything here runs on the LOCALISER thread (update() and its callees).
+// Start-up proto-room and published gauge. Everything in this section runs on the localiser thread.
 namespace
 {
     std::int64_t steady_ms()
@@ -1497,13 +1243,8 @@ void RoomSceneGraph::absorb_reanchor(const Eigen::Affine2f& int_now)
     Eigen::Affine2f T_new_old;
     if (not room_concept_->take_pending_reanchor(T_new_old))
         return;
-    // ★ WAS THE ROBOT RE-EXPRESSED WITH THE MAP? (2026-10-09) The absorb below assumes the re-anchor moved the
-    //   robot's internal pose by T_new_old. Live, an early re-anchor (one update after the start-up proto's
-    //   birth) rotated the MAP by 105 deg while the internal robot pose stayed at (0, 0, 0); absorbing it anyway
-    //   published the robot rotated 105 deg against reality, and the controller drove AWAY from every target
-    //   (0.5 -> 5.5 m) into a wall. The robot's own continuity decides: whichever hypothesis — re-expressed
-    //   (int_now ~ T_new_old * last) or untouched (int_now ~ last) — explains the current internal pose better
-    //   is the one the frames follow. Untouched => nothing the published frame derives from moved: absorb nothing.
+    // Only absorb T_new_old when the robot's internal pose actually moved with the re-anchor; check
+    // continuity against T_new_old * last_int_pose_ vs last_int_pose_ so a map-only re-anchor is not absorbed.
     if (have_last_int_pose_)
     {
         const auto mismatch = [](const Eigen::Affine2f& a, const Eigen::Affine2f& b)
@@ -1681,8 +1422,7 @@ bool RoomSceneGraph::sweep_foreign_rooms()
         // SIGKILLed run that synced in after the start-up sweep (CLAUDE.md "Stopping an agent"). Left in
         // place it would WIN rc::room::current_room (rule 2 beats rule 3) and every consumer would anchor
         // to a dead room. room_concept owns the room_* subtree, so reaping it is this agent's job.
-        // Only this agent's intentions (by name): another agent's under the leftover room is its owner's to
-        // remove (trace S2).
+        // Delete only this agent's intentions (by name); another agent's under a leftover room belongs to its owner.
         for (const auto& e : G_->get_node_edges_by_type(r, "has_intention"))
             if (const auto c = G_->get_node_info(e.to()); c.has_value() and std::ranges::contains(kOwnIntentions, c->name()))
                 G_->delete_node(e.to());
@@ -1843,25 +1583,15 @@ std::optional<RoomSceneGraph::Recall> RoomSceneGraph::find_recall(const rc::Door
         Eigen::Affine2f T_door_recall = Eigen::Affine2f::Identity();
         T_door_recall.linear() = Eigen::Rotation2Df(std::atan2(R(1, 0), R(0, 0))).toRotationMatrix();
         T_door_recall.translation() = Eigen::Vector2f(t->get()[0], t->get()[1]);
-        // ★ THE DOORWAY IS THE ROOMS' ONE ATTACHING POINT (spec 2026-10-31-door-attachment-and-layout, D1/D2). A FACE is a
-        //   door node's pose in its own room, turned by π if needed so that +y points INTO that room — decided locally:
-        //   the point half the door's width along +y must lie inside that room's own outline. The two faces of one doorway
-        //   are then a half-turn apart, ALWAYS, and the recalled room is placed by the exact composition
-        //       T_int_recall = F_live · Rπ · F_mem⁻¹
-        //   No centroid test, no flip guessed from where the outline lands (pingpong16: room_2 drawn mirrored inside room_1;
-        //   pingpong19: the old flip fired on every recall because door frames follow their WALL's winding).
+        // Doorway attachment: orient each door face so +y points into its own room (tested half_w along +y).
+        // The two faces of one doorway are a half-turn apart, giving T_int_recall = F_live * R_pi * F_mem^-1.
         const float half_w = 0.5f * (ap.b - ap.a).norm();
         // F_live: the live door node's pose in the current room (its RT chain), in the INTERNAL frame.
         const auto rn = G_->get_node_info(dsr_room_id_);
         if (not rn.has_value()) continue;
         auto ie = G_->get_inner_eigen_api();   // fresh instance: empty ts==0 cache, nothing to go stale
-        // ★ THE LIVE FACE FROM THE ANCHOR WHEN THERE IS ONE (2026-11-01, user "Go"; pingpong36/37: placed via the door NODE the
-        //   recalled room landed 0.13-0.25 m off sideways and, in room_1's narrow corridor stub, that misfit took a rival to
-        //   P 0.5 in two frames and the relocaliser jumped). door_concept's interaction anchor `<door>@robot` is the same opening
-        //   measured in the ROBOT frame (wall, then hole: 1-2 cm, ~1 deg), and the graph composes it as room <- robot <- anchor,
-        //   so the robot's own pose estimate cancels out of the placement: the robot's pose in the recalled room is the
-        //   recalled face composed with the anchor's measured robot-to-door relation. Same axes as the node (x along the wall);
-        //   face() below turns it +y into this room. The node is the fallback.
+        // Prefer door_concept's robot-frame anchor `<door>@robot` so the robot's pose estimate cancels out
+        // of placement (room <- robot <- anchor); fall back to the door node when absent.
         auto Tr = ie->get_transformation_matrix(rn->name(), ap.name + "@robot");   // T(room <- anchor) = room <- robot <- anchor
         const bool from_anchor = Tr.has_value();
         if (not from_anchor) Tr = ie->get_transformation_matrix(rn->name(), ap.name);   // T(room <- door), published frame
@@ -1893,7 +1623,7 @@ std::optional<RoomSceneGraph::Recall> RoomSceneGraph::find_recall(const rc::Door
                 continue;
             }
         }
-        // ★ DIAGNOSTIC (pingpong16 leg 3: the recalled room_2 placed ~4.6 m into room_1): every factor of the placement.
+        // Log all placement factors for this recall.
         {
             const auto yaw = [](const Eigen::Affine2f& A) { return std::atan2(A.linear()(1, 0), A.linear()(0, 0)) * 57.29578f; };
             std::println("{}", std::format(
@@ -1917,15 +1647,11 @@ void RoomSceneGraph::rearm_after_crossing(std::uint64_t new_room_id, const std::
     // exactly as the robot's initial pose was the first room's. T_room_proto_ is that frame in the internal one.
     const std::uint64_t left_id = dsr_room_id_;
     if (left_id != 0) left_rooms_.push_back(left_id);   // (0: the provisional room was already discarded) sweep_foreign_rooms must not reap it while the new room is surveyed
-    // ROOMS DO NOT OVERLAP: the room left behind is known space, not the new room's. Its outline (internal frame, read
-    // before begin_room_estimation releases it) is excluded from the new room's free-space map (FreeSpacePolygon::
-    // set_exclusion) — what the LiDAR sees of it back through the open doorway is not floor to promote.
-    // FLAGGED (geometric contradiction, MAP of inside vs outside): an EARLIER left outline that holds most of the robot's
-    // position posterior is not a different room — rooms do not overlap, and the robot is standing in it. Excluded, it
-    // blinded the raster to the floor under the robot (a parked robot adds no free space => no polygon => 'NO WORLD'
-    // for ever; recog_try2, room_2 re-entered from its other side). THE ROOM JUST LEFT IS TESTED TOO (clean16, 2026-11-09): the
-    // robot 0.5 m inside the outline it "left" through a phantom door. Excluded by identity, it left the raster no floor to call
-    // its own, for ever. The same MAP test as above, no threshold: exclude_left_room pushes it first.
+    // Exclude left rooms from the new room's free-space map (internal frame, read before begin_room_estimation
+    // clears it) so returns seen back through the doorway are not promoted as floor.
+    // FLAGGED (geometric contradiction, MAP of inside vs outside): drop any left outline (including the one
+    // just left) that contains most of the robot's position posterior, since rooms do not overlap and excluding
+    // the floor under the robot would blind the raster.
     if (auto poly = room_concept_->nominal_room_polygon(); have_last_int_pose_)
     {
         if (const auto n = rc::freespace::exclude_left_room(left_polys_int_, std::move(poly), last_int_pose_.translation(),
@@ -1943,10 +1669,8 @@ void RoomSceneGraph::rearm_after_crossing(std::uint64_t new_room_id, const std::
     if (const auto left = G_->get_node(left_id); left.has_value())
         for (const auto& e : G_->get_node_edges_by_type(left.value(), "has_intention"))
             G_->delete_edge(left_id, e.to(), "has_intention");
-    // …and hang them from the new room NOW. The manager re-hangs only on a publish, and it never publishes while the
-    // node is claimed: a claim held across the crossing (its target in the left room's frame) left afford_room
-    // under no room at all, and nothing was offered in the room entered (live try24, re-entered room_1). The claim
-    // itself is on a pose of the room left behind, so it is released too — the consumer re-selects in this frame.
+    // Re-hang intentions on the new room and release any claim from the old room immediately: the manager
+    // does not republish while claimed, and a held claim points into the left room's frame.
     for (const char* intention : kOwnIntentions)
         if (auto n = G_->get_node(intention); n.has_value())
         {
@@ -1956,8 +1680,7 @@ void RoomSceneGraph::rearm_after_crossing(std::uint64_t new_room_id, const std::
                 G_->insert_or_assign_edge(DSR::Edge::create<has_intention_edge_type>(new_room_id, n->id()));
         }
     affordance_manager_.release_execution_claim(G_);
-    // the first afford_room in a NEW room entered: its centre (dsr_update_entry_relocalisation). Not in a room ltsm RECALLED
-    // (user 2026-11-01: "if the room is known, recalled from ltsm, do not activate room affordances").
+    // First afford_room in a new room targets its centre (dsr_update_entry_relocalisation); disabled on recalled rooms.
     entry_pose_ref_.close_room();   // the room left is the reference for "the pose is as good as typical"
     entry_reloc_ = not recall.has_value();
     entry_reloc_target_pub_.reset();
@@ -1993,14 +1716,9 @@ void RoomSceneGraph::rearm_after_crossing(std::uint64_t new_room_id, const std::
     arm_startup_proto(new_room_id, T_pub_int);
     startup_event_ = "crossing_born";
     trigger_layout_();
-    // ── THE NEW ROOM CARRIES THE DOOR IT WAS ENTERED BY (spec 2026-10-31 room-crossing v4, amendment 1; user) ─────────
-    // The opening just crossed, as this agent measured it (internal frame, continuous through the doorway), is handed to
-    // the localiser for EVERY crossing — new room or recalled. rc::reloc::seated_doors adds it to the room's door list
-    // until door_concept's face of the doorway (same door id) replaces its geometry, so the returns looking back through
-    // it into the room left are "the next room" for the tracker's weights AND for the free-space map
-    // (filter_through_door) from the first frame after the switch. It was handed over for a RECALLED room only; a new
-    // room's door list stayed empty until door_concept wrote its face. After begin_room_estimation, which clears it.
-    // It also tempers the misfit while the body is in the passage and anchors the relocaliser's prior (Task R1b).
+    // Hand the crossed opening (internal frame) to the localiser for every crossing (new or recalled),
+    // after begin_room_estimation which clears it. Seeds rc::reloc::seated_doors until door_concept publishes
+    // its face, filters through-door returns for tracking and free-space, and anchors the relocaliser prior.
     {
         rc::passage::Passage pg;
         pg.centre = last_crossing_.centre;   pg.n_in  = last_crossing_.n_out;   pg.tangent = last_crossing_.tangent;
@@ -2132,27 +1850,15 @@ void RoomSceneGraph::arm_startup_proto(std::uint64_t room_id, const Eigen::Affin
 
 void RoomSceneGraph::step_startup_proto(const rc::RoomConcept::UpdateResult& res, std::string& reason)
 {
-    // ★ THE ROOM LEFT IS FROZEN WHILE ONE OF ITS DOORS IS CROSSED (spec 2026-10-31 room-crossing v4, step 4; user): no
-    //   scan, footprint, layout or promotion while the controller's link 0 is up (crossing(), the same signal that
-    //   puts the pose on odometry only). With the body in the doorway the scan is mostly the next room; the door filter
-    //   takes the rays through the opening, and this takes everything else the doorway view could add.
+    // Freeze the left room while one of its doors is being crossed (crossing() == link 0 up) so doorway
+    // views looking into the next room cannot modify the scan map, layout, or promotion state.
     if (room_concept_->crossing()) { reason = "frozen_crossing"; return; }
-    // ★ PROMOTION = the layout is publishable AND the explorer has nothing left worth visiting (2026-10-09).
-    //   map_ready alone fired on the FIRST update of the first live run: one parked view made a 4-wall
-    //   rectangle "publishable" that was ~8 x 9 m and rotated against the real walls (localiser sdf_med 0.21 m);
-    //   every afford_room target then landed beyond the real walls, the controller repaired it 6 m and found no
-    //   path. The explorer's `finished` (closed polygon AND nothing left to learn) is the bench's own stopping
-    //   rule — the robot keeps working inside CONFIRMED free space until the layout has actually been surveyed.
-    // With plain SLAM the promoted room is the MAP LAYOUT (room_concept's derived polygon while it drives), and the
-    // pose stays plain SLAM's afterwards — so promotion needs that layout, not the wall map's map_ready.
+    // Promote only when the layout is ready AND the explorer reports `finished` (nothing left to learn).
+    // With plain SLAM driving, readiness comes from has_map_layout() rather than the wall map's map_ready().
     const bool layout_ready = room_concept_->plain_slam_driving() ? room_concept_->has_map_layout()
                                                                    : room_concept_->map_ready();
-    // ★ ...AND THE OUTLINE PROMOTION ADOPTS IS DRAWN FROM THE EVIDENCE THAT SAID "FINISHED" (2026-11-12, clean52). The
-    //   explorer judges `finished` on the raster as it stands at its plan (the newest scan); the pool's newest outline is
-    //   from the last publish, up to STARTUP_PROTO_PUBLISH_MS older. clean52: the scan that showed the dead-end arm to
-    //   DOOR_1 zeroed the gain, and promotion picked from outlines drawn before that scan — the arm was never in the
-    //   pool. One stamp comparison, no threshold: until an outline drawn at or after the verdict's scan exists, the
-    //   survey keeps accumulating and publishing (at most one publish period), then promotes on what it saw.
+    // Ensure the candidate pool includes an outline drawn at or after the scan where `layout_finished_`
+    // became true, so promotion cannot pick exclusively from outlines predating the deciding scan.
     const bool outline_current = not room_concept_->plain_slam_driving() or fs_outline_scans_ >= layout_finished_scans_;
     if (layout_ready and layout_finished_ and outline_current)
     {
@@ -2174,11 +1880,8 @@ void RoomSceneGraph::step_startup_proto(const rc::RoomConcept::UpdateResult& res
             ends.push_back(pose_pub * p.head<2>());
     free_space_->add_scan(pose_pub * lidar_origin_, ends);
     ++fs_scans_;
-    // the robot's own footprint is confirmed free — see FreeSpacePolygon::add_footprint. Radius = circumscribed
-    // body radius PLUS the erosion the ring is cut back by: with the body alone (0.33 m) the eroded ring still
-    // left the robot outside (0.05 m beyond the edge, as live); with + erode it sits ~0.2 m inside (scratch test
-    // 2026-10-09). The extra band (~0.24 m round the body) is claimed free without being seen — accepted: the
-    // controller's own LiDAR obstacle layer still guards it, and without it the controller cannot start at all.
+    // Stamp the robot's footprint as confirmed free with radius = circumscribed body radius + erosion margin
+    // so the robot stays inside the eroded ring (the controller's LiDAR obstacle layer still guards the band).
     pose_hist_.emplace_back(res.timestamp_ms, pose_pub);
     while (pose_hist_.size() > 2 and pose_hist_.back().first - pose_hist_.front().first > 10000) pose_hist_.pop_front();
     stamp_low_obstacles();
@@ -2193,21 +1896,15 @@ void RoomSceneGraph::step_startup_proto(const rc::RoomConcept::UpdateResult& res
         return;
     fs_last_ms_ = now;
     const bool swept = sweep_foreign_rooms();
-    // ── WHICH BOUNDARY THE CONTROLLER GETS (2026-10-09) ─────────────────────────────────────────────────
-    // The confirmed-free raster. ⚠ TRIED AND REVERTED the same evening: publishing the learnt LAYOUT once
-    // map_ready — live the layout collapsed to a small tilted 4-vertex box while the robot drove, and the
-    // controller planned inside it. The layout is not trustworthy as a boundary until promotion.
+    // Publish the confirmed-free boundary (or the Manhattan layout snapped to measured walls when plain
+    // SLAM drives; fall back to the raw free ring). The learnt wall-map layout is not published before promotion.
     if (auto fr = free_space_->polygon(pose_pub.translation()); not fr.empty())
         fs_free_ring_ = std::move(fr);
     std::vector<Eigen::Vector2f> ring;
-    // ── THE ROOM AS THE SLAM MAP SHOWS IT (2026-10-09) ─────────────────────────────────────────────────────────
-    // With plain SLAM owning the pose, the raster is a well-aligned occupancy map, and its Manhattan outline snapped
-    // onto the measured walls IS the layout (offline vs Webots truth: IoU 0.957 on two live recordings). It replaces
-    // the wall map's polygon, which on this apartment froze at its first-frame seed box. Fallback: the raw ring.
     if (room_concept_->plain_slam_driving())
         fs_outline_scans_ = fs_scans_;   // the outline below is drawn from the raster as of this scan (drawn or not)
     if (room_concept_->plain_slam_driving())
-        if (auto lay = free_space_->manhattan_layout(pose_pub.translation(), 0.18f);   // 18 cm: offline 26-28 verts, IoU .954-.966 (12 cm kept 30-42 verts of small steps)
+        if (auto lay = free_space_->manhattan_layout(pose_pub.translation(), 0.18f);   // 18 cm step simplification
             lay.size() >= 4 and rc::freespace::point_in_polygon(pose_pub.translation(), lay))
         {
             // hand it to room_concept too (INTERNAL frame): viewer, published polygon, promotion, wall nodes
@@ -2215,12 +1912,8 @@ void RoomSceneGraph::step_startup_proto(const rc::RoomConcept::UpdateResult& res
             std::vector<Eigen::Vector2f> lay_int; lay_int.reserve(lay.size());
             for (const auto& v : lay) lay_int.push_back(T_int_pub * v);
             room_concept_->set_map_layout(std::move(lay_int));
-            // ── the candidate pool promotion chooses from (2026-10-11, campaign run 3) ──────────────────────────
-            // The outline is redrawn from the raster every publish and, next to furniture standing off a wall
-            // (kitchen worktops + wall cabinets 30 cm out), it FLIPS between the wall and the furniture front every
-            // few seconds. Promotion used to freeze whichever was drawn last. Keep the distinct outlines; at
-            // promotion every one is scored on the evidence accumulated by then (promote_startup_proto).
-            // kLayoutPoolSize bounds memory/CPU (one minute of 1 Hz publishes), it is not a decision threshold.
+            // Keep up to kLayoutPoolSize distinct recent outlines for MDL selection at promotion;
+            // kLayoutPoolSize bounds memory/CPU (~1 min at 1 Hz), not a decision threshold.
             constexpr std::size_t kLayoutPoolSize = 60;
             std::erase(layout_pool_, lay);   // a repeat moves to the back: back() is always the latest outline
             layout_pool_.push_back(lay);
@@ -2282,8 +1975,7 @@ void RoomSceneGraph::step_startup_proto(const rc::RoomConcept::UpdateResult& res
         qInfo() << "[room][startup-proto] first confirmed-free-space polygon published:"
                 << static_cast<int>(fs_published_.size()) << "vertices," << rc::freespace::signed_area(fs_published_)
                 << "m2 — the controller can plan from here";
-    // ★REVIEW FOCUS 4: a held explorer target the new ring no longer contains is dropped NOW, before the
-    // controller can answer OutsideRoom to it.
+    // Drop any held explorer target that falls outside the new ring before the controller answers OutsideRoom.
     if (layout_target_.has_value()
         and not rc::freespace::point_in_polygon(T_pub_int_ * *layout_target_, fs_published_))
     {
@@ -2321,11 +2013,8 @@ void RoomSceneGraph::stamp_low_obstacles()
     while (low_obs_pending_.size() > 16) low_obs_pending_.pop_front();
 }
 
-// ── PROMOTION ADOPTS THE MOST PROBABLE OUTLINE, NOT THE LATEST (2026-10-11) ─────────────────────────────────────
-// Every outline the map produced in the last minute is a hypothesis about the same room; the evidence accumulated
-// by promotion (the refiner's surface/free cells) decides among them by description length — the criterion the
-// refiner judges its own edits by. Campaign run 3: the latest outline had the west and south walls on the kitchen
-// furniture fronts (IoU .871) while the outline of t=0 and of several later publishes had them on the walls.
+// At promotion, score every distinct outline in layout_pool_ on accumulated surface/free evidence by
+// description length, then judge per-region differences individually (layout_refiner.h adopt_from_pool).
 void RoomSceneGraph::adopt_most_probable_layout()
 {
     if (not free_space_.has_value() or layout_pool_.empty()) return;
@@ -2338,8 +2027,7 @@ void RoomSceneGraph::adopt_most_probable_layout()
     std::vector<rc::refine::Doorway> doorways;
     for (const auto& d : room_concept_->door_apertures())
         doorways.push_back({.a = T_pub_int_ * d.a, .b = T_pub_int_ * d.b, .depth = d.half_depth});
-    // ★ EDIT BY EDIT (layout_refiner.h adopt_from_pool, 2026-11-12): the whole-outline winner is only the start; every
-    //   region another outline drew differently is judged on its own description length.
+    // Judge whole-outline winner first, then each region another outline drew differently by description length.
     const auto dl = refiner_.description_lengths(cands, latest, surf, fr, cs, cf, fo);
     const auto R = refiner_.adopt_from_pool(cands, latest, surf, fr, cs, cf, fo, doorways);
     pool_regions_ = R.regions;
@@ -2424,7 +2112,7 @@ void RoomSceneGraph::promote_startup_proto(std::string& reason, bool recalled)
     if (room_concept_->plain_slam_driving())
         adopt_most_probable_layout();
     if (room_concept_->plain_slam_driving() and not recalled)
-    {   // an unfound doorway is a hypothesis, not an extension of the room (doorway_necks.h, clean26)
+    {   // An unfound doorway is a hypothesis, not an extension of the room (doorway_necks.h).
         auto cut = published_polygon();
         const auto before = cut.size();
         cut_unfound_doorways(cut);
@@ -2460,13 +2148,11 @@ void RoomSceneGraph::promote_startup_proto(std::string& reason, bool recalled)
     readiness_explore_.store(1.f, std::memory_order_relaxed);
     published_polygon_verts_ = poly_pub.size();
     if (not recalled) save_learnt_layout(poly_pub, "promoted");   // a recalled outline is already on disk
-    // free_space_ is NOT reset (2026-10-10): it is the refiner's evidence accumulator from here on, fed at the shadow
-    // SLAM pose by step_layout_refiner — the same poses it was built at while plain SLAM drove.
+    // Do not reset free_space_: it continues as the refiner's evidence accumulator, fed at the shadow SLAM pose.
     refine_last_ms_ = steady_ms();
     dsr_create_wall_nodes();   // in the PUBLISHED frame (published_polygon)
     publish_wall_seen_prob();
-    // HAND-BACK to the pose-information planner, seeded with the promoted polygon in the frame it plans in
-    // (internal). It was seeded only at room creation before, which the start-up path never reaches.
+    // Hand back to the pose-information planner, seeded with the promoted polygon in its internal frame.
     if (epistemic_ != nullptr)
     {
         const auto poly_int = room_concept_->nominal_room_polygon();
@@ -2539,9 +2225,7 @@ void RoomSceneGraph::dsr_update_layout_affordance(const rc::RoomConcept::UpdateR
     bool replan = not layout_target_.has_value();
     const auto refuse_held = [&](std::string_view what)
     {
-        // ★ RELEASE THE CLAIM FIRST (2026-10-09): the producer owns preemption. Re-planning alone published a
-        //   new epoch while the controller kept HOLDING the old, unreachable one it was executing ("offering
-        //   epoch 2 … HOLDING"), so the robot never moved. Same call as the pose planner's stall watchdog.
+        // Release the execution claim before replanning so the controller does not keep holding an unreachable epoch.
         affordance_manager_.release_execution_claim(G_);
         if (layout_target_.has_value())
         {
@@ -2585,18 +2269,13 @@ void RoomSceneGraph::dsr_update_layout_affordance(const rc::RoomConcept::UpdateR
         const bool a = G_->get_attrib_by_name<active_att>(n.value()).value_or(false);
         const bool p = G_->get_attrib_by_name<epistemic_pending_att>(n.value()).value_or(true);
         if (a or p) armed_seen_live_ = true;
-        // ★ NO-PROGRESS WATCHDOG (2026-10-09): the controller can CLAIM a standpoint it then cannot plan to
-        //   (its footprint margin is wider than the explorer's clearance, so narrow gaps the explorer threads are
-        //   closed to it) and it does not refuse it — live the robot sat 1.3 m from a claimed target for minutes
-        //   with has_plan = 0. Same rule and constants as the pose planner's stall watchdog: the approach must
-        //   improve by EXEC_STALL_PROGRESS_M within EXEC_STALL_TIMEOUT_S, else the target is set aside.
+        // No-progress watchdog: if the controller claims a standpoint it cannot plan to without refusing it,
+        // set the target aside when the robot fails to move by EXEC_STALL_PROGRESS_M within EXEC_STALL_TIMEOUT_S.
         bool stalled = false;
         if (not (a and p)) layout_stall_ms_ = 0;   // nothing claimed: no clock to carry into the next claim
         if (a and p and params_->EXEC_STALL_TIMEOUT_S > 0.f)
         {
-            // MOTION, not distance-to-target (2026-10-09): the explorer replans every ReplanS and each new target
-            // reset a distance clock, so it never fired while the controller sat 0.77 m from a stale standpoint.
-            // The clock restarts only when the ROBOT moves by EXEC_STALL_PROGRESS_M.
+            // Track robot motion rather than distance-to-target so periodic replans do not reset the stall clock.
             if (layout_stall_ms_ == 0 or (robot - layout_stall_anchor_).norm() > params_->EXEC_STALL_PROGRESS_M)
             { layout_stall_anchor_ = robot; layout_stall_ms_ = now; }
             else if (now - layout_stall_ms_ > static_cast<std::int64_t>(1000.f * params_->EXEC_STALL_TIMEOUT_S))
@@ -2613,10 +2292,8 @@ void RoomSceneGraph::dsr_update_layout_affordance(const rc::RoomConcept::UpdateR
             rc::status::print("[layout] afford_room COMPLETED (level) at ({:.2f},{:.2f}) — re-planning\n",
                               layout_target_->x(), layout_target_->y());
             ++layout_visits_;
-            // A VISITED standpoint is set aside like a refused one (2026-10-10): its gain is still scored on the
-            // wall map, which a visit does not change, so the explorer re-offered the spot the robot stood on —
-            // live: reach → dwell → complete → same target, for minutes. Under any information-gain model a spot
-            // just visited has nothing new; this stands in until the gain is scored on the SLAM map.
+            // Set a visited standpoint aside for kRefusedMs so the wall-map gain scorer does not immediately
+            // re-offer the robot's current spot.
             layout_refused_.emplace_back(*layout_target_, now + kRefusedMs);
             layout_target_.reset();
             replan = true;
@@ -2629,12 +2306,8 @@ void RoomSceneGraph::dsr_update_layout_affordance(const rc::RoomConcept::UpdateR
     if (executing and not replan)
         return;   // the controller owns the claim; the goal is not moved under it
 
-    // ── AFTER PROMOTION THE EXPLORER HAS ONE JOB: SHOW THE REFINER WHAT IT IS UNSURE OF (2026-10-10) ───────────────
-    // With nothing contested there is no question left a standpoint could answer: the coverage gain is spent (that is
-    // what promoted the room) and the legacy wall-map planner below has no input any more (the wall map is not observed
-    // after promotion). Building the clearance grid anyway cost ~1/3 of the localiser thread, measured with perf
-    // (a radius search per grid cell, every replan), for a plan that could only say "no gain".
-    // ...unless the CAMERAS have not been shown the boundary yet (camera phase, Task 12 — camera_coverage.h).
+    // After promotion, skip building the clearance grid unless there are contested refiner cells,
+    // a partially remembered room, or open camera coverage (camera_coverage.h).
     if (replan and startup_promoted_ and refine_contested_.empty() and not recalled_partial() and not camera_cover_open())
     {
         layout_plan_ms_ = now;
@@ -2652,49 +2325,36 @@ void RoomSceneGraph::dsr_update_layout_affordance(const rc::RoomConcept::UpdateR
                      ? params_->STARTUP_PROTO_EXPLORER_CLEARANCE
                      : 0.5f * std::hypot(params_->ROBOT_WIDTH, params_->ROBOT_LENGTH);
         const Eigen::Affine2f T_int_pub = T_pub_int_.inverse();
-        // Standpoints come from CONFIRMED-FREE space (the raster), not from the published boundary: once that
-        // boundary is the layout it knows walls but not furniture, and live the explorer put a standpoint on an
-        // object the controller's LiDAR saw as occupied (2026-10-09). They must ALSO lie inside the published
-        // boundary (the raster can claim floor under a counter that the layout's walls rule out beyond).
+        // Build the feasible grid from confirmed-free space (the raster knows furniture; the layout does not).
+        // Candidates are also checked against fs_published_ in `standable` below.
         const auto& feas_src = fs_free_ring_.size() >= 3 ? fs_free_ring_ : fs_published_;
         std::vector<Eigen::Vector2f> feasible;
         feasible.reserve(feas_src.size());
         for (const auto& v : feas_src) feasible.push_back(T_int_pub * v);
-        // ── TWO CLEARANCES, TWO QUESTIONS (2026-10-09) ──────────────────────────────────────────────────────────
-        // WHERE THE ROBOT MAY PASS needs only the body: circumscribed radius + the controller's footprint margin
-        // (0.05) + half a 5 cm raster cell. WHERE IT MAY STOP needs the controller's standpoint rule too (its arrival
-        // band): ExplorerClearance (0.625) — checked per candidate in `admissible` below. One clearance for both
-        // (0.625 everywhere) closed every passage out of the robot's area: live, 32 candidates, all "unreachable".
+        // Routes need only body clearance (circumscribed radius + 0.05 m footprint margin + half a 5 cm cell);
+        // stopping standpoints require the full ExplorerClearance checked in `standable` below.
         const float path_clear = 0.5f * std::hypot(params_->ROBOT_WIDTH, params_->ROBOT_LENGTH) + 0.05f + 0.025f;
         rc::layout::FeasibleGrid grid(feasible, ep.cell, std::min(path_clear, ep.clearance));
-        // Furniture (low-obstacle matter) blocks ROUTES too, not only standpoints: the ring fills interior holes, so
-        // without this the explorer's A* walked across the dining table and called its far side reachable (live
-        // 2026-10-09: 0.75-nat targets refused by the stall watchdog every 25 s for 5 min). The robot's own disc is
-        // exempt — it is standing there, so whatever the raster holds round it does not trap it.
+        // Block route cells within path_clear of low-obstacle matter (the ring fills interior holes),
+        // exempting the robot's own disc so the robot is never trapped where it stands.
         if (free_space_)
             grid.block_if([&](const Eigen::Vector2f& c)
             {
                 const Eigen::Vector2f cp = T_pub_int_ * c;
                 return (c - robot).norm() > path_clear and free_space_->matter_within(cp, path_clear);
             });
-        // ...and the same disc is FEASIBLE whatever the outline clearance says. Live 2026-10-10 (campaign run 2, a
-        // cramped start 12-15 cm from furniture): the confirmed-free outline hugged the robot, the clearance dropped
-        // its own cell, nearest_free() handed the walk to an isolated 1-cell scrap and every target read "unreachable"
-        // for 9.5 min. The robot stands there; the floor under its body is not in question.
+        // Keep the robot's own disc feasible regardless of outline clearance so a tight start cannot isolate it.
         grid.free_if([&](const Eigen::Vector2f& c) { return (c - robot).norm() <= path_clear; });
-        // ★ An AREA, not a cell (2026-10-09): a refused standpoint's neighbours a few cm away are just as
-        //   unreachable; excluding only its own cell made the explorer re-offer the same spot 6 cm over.
-        //   kRefusedRadiusM is a liveness constant (~ the controller's clearance scale), flagged.
+        // Exclude a radius around refused standpoints so nearby unreachable cells are not immediately re-offered.
+        // FLAGGED: kRefusedRadiusM is a liveness constant (~ controller clearance scale).
         constexpr float kRefusedRadiusM = 0.75f;
         const auto refused_now = [this](const Eigen::Vector2f& v)
         { return std::ranges::any_of(layout_refused_, [&](const auto& r) { return (r.first - v).norm() < kRefusedRadiusM; }); };
         // where the robot may STAND (permanent rules) — a recent refusal is a separate, temporary question
         const auto standable = [this, &ep, &robot](const Eigen::Vector2f& v)
         {
-            // A standpoint inside the CONTROLLER'S ARRIVAL BAND (goal threshold 0.25 m + the body's circumscribed
-            // radius — its definition of "reached") is reached the moment it is offered and moves the robot nowhere:
-            // live 2026-10-10, offered at 0.37-0.42 m → reach → dwell → re-offer, for minutes. Not a tuned radius:
-            // it is what arrival means to the consumer.
+            // Reject standpoints inside the controller's arrival band (0.25 m goal threshold + body radius)
+            // so the consumer does not complete immediately without moving.
             if ((v - robot).norm() < 0.25f + 0.5f * std::hypot(params_->ROBOT_WIDTH, params_->ROBOT_LENGTH))
             { ++rej_refused_; return false; }
             if (not rc::freespace::point_in_polygon(T_pub_int_ * v, fs_published_)) { ++rej_ring_; return false; }
@@ -2710,8 +2370,7 @@ void RoomSceneGraph::dsr_update_layout_affordance(const rc::RoomConcept::UpdateR
                 }
                 if (dmin < ep.clearance) { ++rej_ring_; return false; }
             }
-            // Not on furniture: no low-obstacle matter within the body's clearance (the ring fills interior holes,
-            // so a table island is inside it — 2026-10-09 live: standpoints among the dining chairs, no route).
+            // Reject standpoints within ep.clearance of low-obstacle matter (the ring fills interior holes).
             if (free_space_ and free_space_->matter_within(T_pub_int_ * v, ep.clearance)) { ++rej_furniture_; return false; }
             return true;
         };
@@ -2721,25 +2380,19 @@ void RoomSceneGraph::dsr_update_layout_affordance(const rc::RoomConcept::UpdateR
         const auto& map = room_concept_->wall_map_localiser_only();
         const auto poly = room_concept_->explorer_polygon_localiser_only();
         rej_ring_ = rej_furniture_ = rej_refused_ = 0;
-        layout_plan_camera_ = camera_phase_now() and not recalled_partial();   // Task 12: promoted, uncontested, cameras owed
+        layout_plan_camera_ = camera_phase_now() and not recalled_partial();   // promoted, uncontested, cameras owed
         if (recalled_partial() and free_space_) layout_last_plan_ = plan_recalled_rest(grid, robot, ep, standable, deferred);
         else if (layout_plan_camera_) layout_last_plan_ = plan_camera_cover(grid, robot, ep, standable, deferred);
         else if (room_concept_->plain_slam_driving() and free_space_)
         {
             const float footprint = footprint_area();
             auto countable = free_space_->countable_mask(fs_published_, 0.40f);   // the outline snap's reach
-            // ★ CURIOSITY ABOUT WHAT THE MAP HAS SEEN, NOT ONLY WHAT THE OUTLINE KEPT (2026-10-11, U rooms 3/3 and the
-            //   furnished T): the Manhattan outline drawn from the first scan dropped the obliquely seen floor that led
-            //   into a hidden arm, the gain counted only inside that outline (or 0.4 m beyond its open edges), so every
-            //   standpoint read zero and the room "finished" from one scan — U room 1 promoted half the room (IoU .41)
-            //   while the free-space map plainly showed the way in. Unknown space bordering the CONFIRMED-FREE region
-            //   (the free ring, same raster, same frontier rule) counts too. Offline on the recorded runs: the half-T's
-            //   remaining gain 1.48 → 2.70 m², every completed room (9 apartment, 4 furnished, the full T) unchanged.
+            // Also count unknown space bordering the confirmed-free ring so hidden arms dropped by an
+            // early Manhattan outline still yield positive exploration gain.
             if (fs_free_ring_.size() >= 3)
             {
-                // past a FRONTIER edge of the free ring the unknown counts out to the explorer's own visibility range (8 m,
-                // the same range visible_unknown_area casts): a 0.4 m band behind a sight-line corner is invisible from
-                // almost every standpoint (U room 1: 12 candidates, zero gain). WALL edges still count nothing beyond.
+                // Beyond frontier edges of the free ring, count unknown space out to the 8 m visibility range;
+                // wall edges still count nothing beyond.
                 const auto ring_mask = free_space_->countable_mask(fs_free_ring_, 0.40f, 8.f);
                 for (std::size_t k = 0; k < countable.size() and k < ring_mask.size(); ++k)
                     countable[k] = countable[k] or ring_mask[k];
@@ -2763,27 +2416,9 @@ void RoomSceneGraph::dsr_update_layout_affordance(const rc::RoomConcept::UpdateR
         }
         else
             layout_last_plan_ = rc::layout::plan(map, poly, grid, robot, ep, admissible);
-        // latched until the room is forgotten/reborn. "no_gain" with a publishable layout is the same verdict as
-        // "finished" from the robot's side: nothing reachable is left worth visiting (live: 358/400 plans no_gain,
-        // map_ready = 1, never promoted, robot parked).
-        // ⚠ REVERTED the same day: "no_gain + map_ready" fired on the FIRST plans of the next run (the layout is
-        //   publishable from one view; the explorer could not yet reach anything) and promoted at once. Only the
-        //   explorer's own `finished` promotes; stuck targets are handled by the no-progress watchdog and the
-        //   controller's Unreachable report instead.
-        // ...and "nothing REACHABLE is left" (no_gain / unreachable) once the robot has actually VISITED at least one
-        // standpoint: the earlier version fired on the first plans of a run (layout publishable from one view, nothing
-        // reachable yet). Live 2026-10-09: after 13 m and the west half explored, every plan for 70 s was
-        // "unreachable" (remaining gain only beyond furniture), map_ready, IoU 0.86 vs GT — and the proto never
-        // promoted. A visit is a logical precondition, not a tuned number.
-        // ── BOXED IN BY THE GRID, NOT BY THE WORLD (2026-10-11, campaign v3 runs 2 and 3) ────────────────────────────
-        // Two starts 0.6 m from furniture: the first standpoint was refused by the controller (occupied on the live
-        // LiDAR), then the furniture layer filled in and the robot's component shrank to its own disc plus a cell or
-        // two (7-9 of ~170 free cells). Every later plan read "unreachable", and with no standpoint visited nothing
-        // could ever promote — the robot sat still for 10 minutes. v2 drove out of the same spot: the grid is a coarse
-        // stand-in for the controller's planner. So BEFORE THE FIRST VISIT "unreachable" carries no information about
-        // the room — the robot has not yet shown where it can go — and the best candidate goes to the controller,
-        // which judges it with the real body (a refusal defers it as usual). After a visit, the 10-09 rule above holds:
-        // "unreachable" then means the remaining gain lies beyond furniture, and it promotes.
+        // Before the first visit, boxed_in_handoff passes the best candidate to the controller even on
+        // grid "unreachable" so the controller checks reachability with the real body. After at least one
+        // visit, "no_gain" or "unreachable" with a ready layout latches layout_finished_ (recording fs_scans_).
         rc::layout::boxed_in_handoff(layout_last_plan_, layout_visits_);
         readiness_explore_.store(layout_finished_ ? 1.f : 0.f, std::memory_order_relaxed);
         if (layout_plan_camera_) latch_camera_phase();   // its OWN verdict (room_scene_graph_explored.cpp)
@@ -2816,8 +2451,7 @@ void RoomSceneGraph::dsr_update_layout_affordance(const rc::RoomConcept::UpdateR
             layout_target_ = tgt;
             layout_best_d_ = std::numeric_limits<float>::infinity();   // the motion clock is NOT reset by a replan
             layout_yaw_    = dir.squaredNorm() > 1e-9f ? std::atan2(dir.y(), dir.x()) : 0.f;
-            // the camera phase: the heading of the BEST look from the standpoint (camera_coverage.h best_look), not the arrival
-            // heading (user 2026-11-01: that left the robot facing the end wall of the L's short leg). Published frame → internal.
+            // Camera phase: use the best-look heading from this standpoint (published frame -> internal).
             if (layout_plan_camera_)
                 layout_yaw_ = wrap_pi(cam_cover_.best_look(T_pub_int_ * tgt, cam_sensor_).second - angle_of(T_pub_int_));
             layout_gain_   = layout_last_plan_.gain;
@@ -2845,8 +2479,7 @@ void RoomSceneGraph::dsr_update_layout_affordance(const rc::RoomConcept::UpdateR
     if (not layout_target_.has_value())
         return;
 
-    // 4. PUBLISH in the published frame. Never a standpoint outside the ring the controller holds — it would
-    //    answer OutsideRoom, and offer → refuse → offer is the loop review focus 4 names.
+    // 4. Publish in the published frame. Never offer a standpoint outside fs_published_ (would return OutsideRoom).
     const Eigen::Vector2f t_pub = T_pub_int_ * *layout_target_;
     if (not rc::freespace::point_in_polygon(t_pub, fs_published_))
     {
@@ -2916,25 +2549,14 @@ void RoomSceneGraph::dsr_create_room_and_reparent(const rc::RoomConcept::UpdateR
         return;
     }
 
-    // ★ `room_1`, NOT plain "room". Rooms are a SEQUENCE now — the first room this agent localises in is
-    //   index 1, and every room discovered afterwards is `room_<k>` (step_proto_room, below). One name
-    //   shared by "the room" and "room number one" was only tenable while there could never be a second
-    //   room; the proto-room path made that false. `room_id` carries the index explicitly so nothing has
-    //   to parse the name for it — ltsm_agent's RoomEviction::room_index reads the attribute first and
-    //   falls back to the trailing digits only when it is absent. No collision with a proto: step_proto_room
-    //   takes one past the highest `room_<k>` in the graph, so the first proto born beside room_1 is room_2.
-    //   ⚠ NOTHING may go back to hard-coding this name anywhere. A room's FRAME is resolved from the graph
-    //   (rc::room::current_room_frame) exactly so a second room cannot silently break every consumer.
+    // First room is named `room_1` with explicit `room_id = 1`; later rooms are `room_<k>` (step_proto_room).
+    // Never hard-code the room name elsewhere; consumers resolve the active room frame via rc::room::current_room_frame.
     DSR::Node room_node = DSR::Node::create<room_node_type>("room_1");
     G_->add_or_modify_attrib_local<room_id_att>(room_node, static_cast<std::uint64_t>(1));
     room_node.attrs()[delimiting_polygon_x_str.data()] = DSR::Attribute{polygon_x, 0, 0};
     room_node.attrs()[delimiting_polygon_y_str.data()] = DSR::Attribute{polygon_y, 0, 0};
     G_->add_or_modify_attrib_local<delimiting_polygon_cov_att>(room_node, polygon_cov_attr(room_polygon, Eigen::Affine2f::Identity()));
-    // THE CEILING, MEASURED WHEN WE HAVE ONE. Six agents read this attribute and nothing wrote it
-    // but this line, from a hand-typed scenario constant. The LiDAR locates the ceiling plane at
-    // startup and while running (annulus vs wall-top likelihood, no threshold) and measured 3.01 m
-    // against a stated 3.00 on the apartamento; publishing it here is what makes that measurement
-    // reach the fleet instead of only capping our own wall band.
+    // Publish the LiDAR-measured ceiling height when available; otherwise fall back to params_->room_height.
     const float ceiling_at_birth = room_concept_->measured_ceiling() > 1.5f
                                  ? room_concept_->measured_ceiling() : params_->room_height;
     G_->add_or_modify_attrib_local<room_height_att>(room_node, ceiling_at_birth);
@@ -3016,24 +2638,8 @@ bool RoomSceneGraph::ensure_calib_node()
     // ★NOT PENDING. "Not active and not pending" reads as Completed, which every selector rejects —
     // so the node is inert from the instant it appears until we arm it deliberately.
     G_->add_or_modify_attrib_local<epistemic_pending_att>(n, false);
-    // ★THE CONTRACT GOES IN BEFORE THE INSERT, not in a second update after it. Orient with NO
-    // completion predicate: "rotate in place to this bearing" is the whole affordance, and the
-    // executor completes it on reaching the bearing.
-    // ★★★THE TIMEOUT IS NOT DERIVED FROM THE TURN RATE, BECAUSE THIS SIDE DOES NOT KNOW IT. A first
-    // version computed 2 x (120 deg / 0.12 rad/s) = 35 s, taking 0.12 from the controller's code
-    // default — and the live config sets LockOnMaxYawRps = 0.06, at which one step takes 35 s exactly.
-    // Every step would have timed out at the instant it completed. A number derived from an assumption
-    // about the other agent is not derived, it is guessed with extra steps. So state the assumption
-    // instead, at the only level a producer can honestly make it: a base that cannot turn 120 degrees
-    // within two minutes is failing in a way worth reporting. Being generous costs nothing, because
-    // the sequence advances on MEASURED heading and a step that times out leaves it where it was.
-    // ★THE TIMEOUT CAN NOW BE DERIVED, BECAUSE THE RATE IS NO LONGER AN ASSUMPTION. The note that
-    // used to stand here said a number derived from a guess about the other agent "is not derived, it
-    // is guessed with extra steps" -- and it was right, while the producer had no way to state the
-    // rate. It states it now, through the contract, so the step time follows from a number both sides
-    // agree on. Four times the nominal step, floored at 30 s: generous, because a base has to
-    // accelerate into the turn and the sequence advances on MEASURED heading, so a step that times
-    // out simply leaves it where it was.
+    // Write the contract before inserting the node: orient with no completion predicate (reaching the bearing
+    // completes it). Step patience is 4x the nominal step duration from the contract's yaw rate, floored at 30 s.
     const float step_s = static_cast<float>(calib_.pivot_step_rad() / calib_.pivot_rate_rps());
     const float kStepPatienceS = std::max(30.0f, 4.0f * step_s);
     rc::affordance::write_contract(*G_, n,
@@ -3063,12 +2669,8 @@ bool RoomSceneGraph::ensure_calib_node()
 // robot currently know its own motion model" — and so the deliberate manoeuvre can be priced against
 // the free data rather than offered blind.
 //
-// ★THE ACTIVE HALF IS OFF UNLESS ASKED FOR, and even then it is not triggered by a threshold. The
-// offer carries its expected information gain in nats and competes in the controller's EFE selection
-// with every exploration cell; it wins only when knowing the motion model better is worth more than
-// the next thing the robot could look at, and it extinguishes itself as the posterior sharpens
-// because the quantity it advertises genuinely falls to zero. Measured in the unit test: 3.46 nats
-// cold, 0.01 nats after 400 s of ordinary turning, 3.70 nats after 400 s of driving straight.
+// The active half is gated by CALIB_PIVOT_ENABLED and competes in the controller's EFE selection
+// via its expected information gain in nats, extinguishing itself as the posterior sharpens.
 void RoomSceneGraph::dsr_update_calibration(const rc::RoomConcept::UpdateResult& res)
 {
     if (G_ == nullptr or not room_node_created_ or params_ == nullptr or room_concept_ == nullptr)
@@ -3128,13 +2730,8 @@ void RoomSceneGraph::dsr_update_calibration(const rc::RoomConcept::UpdateResult&
         const auto outcome = calib_manager_.last_outcome();
         calib_.on_outcome(outcome, theta);
         const auto cl = calib_.closure();
-        // ── HAND THE CLOSURE TO THE ESTIMATOR THAT PRICES THE MANOEUVRE ──────────────────────────
-        // Only on the edge where a NEW block closed, so one closure is offered exactly once. This is
-        // the feedback that was missing: the offer is priced from the batch estimator's information
-        // on k_omega, the batch estimator learned only from episodes, and episodes need the optimizer
-        // to fire — which it did on 1 cycle in 599 during a pivot. So the manoeuvre could not lower
-        // its own price and re-offered for ever. Queued, not applied: the estimator belongs to the
-        // localiser thread.
+        // Hand each newly closed block once to room_concept_'s batch estimator (queued for the localiser
+        // thread) so the authoritative k_omega information updates and lowers the offer's price.
         if (const std::size_t nclosed = calib_.pivot().closures().size(); nclosed > closures_seen_)
         {
             for (std::size_t i = closures_seen_; i < nclosed; ++i)
@@ -3161,14 +2758,8 @@ void RoomSceneGraph::dsr_update_calibration(const rc::RoomConcept::UpdateResult&
                        "the closure resolves ({:.2f}%) — not a measurement, and not quoted as one.\n",
                        cl.s_omega, cl.resolution * 100.0);
 
-        // ★★★AND ON DISK, BECAUSE THIS IS THE PRODUCT. Everything else in this file is a diagnostic;
-        // the closure is the MEASUREMENT the robot spent a two-minute detour to make, and it existed
-        // only as a terminal print — gone with the scrollback, unreadable by anyone not watching at
-        // the moment it happened, and impossible to compare across runs. Written whether or not it is
-        // `usable`, because "the pivot closed and resolved nothing" is a result about this robot too.
-        // Beside it goes the ONLINE estimator's own answer for the same quantity: the closure is
-        // map-free and survey-free, the estimator is neither, and the whole value of having both is
-        // the comparison. Reading one without the other was never the point.
+        // Append every closed pivot block (usable or not) alongside the online estimator's posterior to
+        // tmp/calib_closures.csv so map-free closures and online estimates can be compared.
         if (calib_.pivot().state() == rc::calib::PivotAffordance::State::Closed)
         {
             if (not calib_csv_open_)
@@ -3231,32 +2822,14 @@ void RoomSceneGraph::dsr_update_calibration(const rc::RoomConcept::UpdateResult&
             closures_seen_ = 0;
         }
         std::fflush(stdout);
-        // ★FALL THROUGH AND RE-ARM IN THIS SAME CYCLE. Returning here left the node in
-        // JustCompleted for one cycle, and JustCompleted is not claimable -- so the selector fell
-        // straight to the next candidate and the controller claimed IT. That candidate is a
-        // standpoint several metres away, so a ONE-CYCLE GAP IN THE OFFER COSTS AN ENTIRE COMPETING
-        // TRAVERSAL. Observed live 2026-08-24:
-        //   afford_calib (JustCompleted) gain 0.949 score  1.434   <- higher score, not claimable
-        //   afford_room  (Offered)       gain 0.181 score -0.278   <- selected
-        // The robot then drove 8.1 m and turned 269 deg before the pivot could offer its next step.
+        // Fall through and re-arm in this same cycle so the node does not sit in JustCompleted for one
+        // cycle (unclaimable) and let the selector pick a distant competing standpoint.
     }
-    // ★KEEP THE PRICE OF A STANDING OFFER CURRENT. The offer itself must not be republished while it
-    // stands -- one live offer at a time -- but its advertised gain is a valuation, and this producer
-    // recomputes it every cycle. Leaving the stale figure on the wire had afford_calib advertising
-    // 4.1745 nats while its true marginal value had fallen to 0.356, and the selector choosing on it.
+    // Keep the standing offer's advertised gain current each cycle without republishing the offer.
     calib_manager_.refresh_gain(G_, static_cast<float>(calib_.marginal_gain_nats()));
 
-    // ── WHY THERE IS (OR IS NOT) AN OFFER ─────────────────────────────────────────────────────────
-    // The consumer's transcript records what it was told; this records what this side DECIDED, which
-    // is the other half and the half that has been guessed at. Every early return below is a reason
-    // the pivot went quiet, and from outside they are indistinguishable -- the node simply sits there.
-    // Deduplicated on the text, so this is one line per change of reason, not per cycle.
-    // ★DEDUP ON A KEY, NOT ON THE TEXT, AND ONE KEY PER CHANNEL. Holding a single "last line" while
-    // TWO lines alternate defeats the dedup completely -- each one differs from the other, so both
-    // print every cycle. Measured: 18690 lines and 1.3 MB in eight minutes, 40 lines/s, for a trace
-    // whose whole purpose is to be one line per CHANGE. And the key must exclude quantities that
-    // merely drift: the state line carries the gain for reading, but a true gain moving in the third
-    // decimal is not a decision and must not re-print the line.
+    // Log producer decisions deduplicated per channel by decision-state key (excluding drifting gains)
+    // so alternating channels or minor gain changes do not spam the log.
     const auto say = [this](const std::string &channel, const std::string &key, std::string text)
     {
         auto &last = calib_last_reason_[channel];
@@ -3327,17 +2900,9 @@ void RoomSceneGraph::dsr_update_calibration(const rc::RoomConcept::UpdateResult&
     // offer is one cycle later; the contract can never be one cycle late.
     if (not ensure_calib_node()) return;
 
-    // ★★★THE CONTRACT IS REWRITTEN BEFORE EVERY OFFER, BECAUSE THE RATE IS NOT CONSTANT ANY MORE.
-    // The manoeuvre runs its blocks at different angular rates on purpose — a closure at rate w
-    // measures k + b/w, so one rate cannot separate the scale from the bias — which means the rate
-    // the consumer is asked to turn at CHANGES partway through, and so does the patience that rate
-    // implies. Writing the contract once at node creation would have left every block after the
-    // first executing at the FIRST block's rate, silently collapsing the two closures into one and
-    // making the separation a subtraction of two identical numbers, while every log still read
-    // correctly.
-    // ★It is safe to rewrite now, and was not before: the consumer latches the contract per
-    // (node_id, PROPOSAL) since 71a8c10, so it re-reads on every new bearing. Under the old node-id
-    // latch this write would have been ignored for the whole sequence.
+    // Rewrite the contract before every offer because blocks run at different angular rates (to separate
+    // scale from bias) and step patience depends on that rate. The consumer re-reads the contract per
+    // (node_id, proposal).
     if (const auto n = G_->get_node("afford_calib"); n.has_value())
     {
         auto node = n.value();
@@ -3353,9 +2918,8 @@ void RoomSceneGraph::dsr_update_calibration(const rc::RoomConcept::UpdateResult&
 
     // In the PUBLISHED room frame (identity unless this room is a promoted start-up proto).
     const Eigen::Vector2f calib_xy = T_pub_int_ * res.robot_pose.translation();
-    // ★ (controller Task 8 ruling 2) the affordance target yaw is the FORWARD heading (+x at 0, CCW) for every writer —
-    //   the NBV reach poses (common/nbv/viewpoint_score.h) and door_concept's orient azimuth. calib_bearing_rad_ is a BODY
-    //   angle (theta from room<-robot R, whose forward is +y), so the published facing is bearing + pi/2.
+    // Affordance target yaw is the forward heading (+x at 0, CCW). calib_bearing_rad_ is the body angle
+    // (theta from room<-robot R, whose forward axis is +y), so the published facing is bearing + pi/2 + gauge yaw.
     const float calib_yaw = calib_bearing_rad_ + static_cast<float>(M_PI_2)
                           + std::atan2(T_pub_int_.linear()(1, 0), T_pub_int_.linear()(0, 0));
     const bool published = calib_manager_.publish_target(
@@ -3369,10 +2933,7 @@ void RoomSceneGraph::dsr_update_calibration(const rc::RoomConcept::UpdateResult&
 
     if (published)
     {
-        // Only NOW is an offer live on the wire — see CalibChannel::mark_offered. Latching inside
-        // offer() instead deadlocked the channel: the node's creation cycle deliberately skips the
-        // publish, so the latch was set on an offer that never reached the graph and nothing could
-        // ever clear it.
+        // Mark offered only after publish_target succeeds; the creation cycle skips publishing.
         calib_.mark_offered();
         calib_armed_at_ms_ = static_cast<std::uint64_t>(res.timestamp_ms);
         rc::status::print("[calib] offering step {} of {}: turn to {:.0f} deg, worth {:.3f} nats\n",
@@ -3382,12 +2943,9 @@ void RoomSceneGraph::dsr_update_calibration(const rc::RoomConcept::UpdateResult&
     }
 }
 
-// ★ ENTRY RELOCALISATION (user 2026-11-01: "localization close to the walls will always be worse; that is the reason to switch to
-//   the room affordance just after crossing — bias it to the room centre, so we favour relocalization"). After a crossing the
-//   robot stands at the doorway, the walls close, the localiser at its weakest (warm16/19/20: R1 after the swap, residual
-//   0.07 m). The first afford_room in the room entered is the free standpoint nearest the room's centroid (area-weighted, the
-//   published outline), where the walls are far and all in view; once the robot is there (within the body's own reach of it)
-//   the normal planners take over. Returns true while it owns afford_room.
+// Entry relocalisation: after crossing into a new room, direct the first afford_room to the free
+// standpoint nearest the published outline's area-weighted centroid (away from doorway walls) until
+// reached, completed, or pose precision matches the reference. Returns true while it owns afford_room.
 bool RoomSceneGraph::dsr_update_entry_relocalisation(const rc::RoomConcept::UpdateResult& res)
 {
     if (not entry_reloc_ or fs_published_.size() < 3) return false;
@@ -3418,8 +2976,8 @@ bool RoomSceneGraph::dsr_update_entry_relocalisation(const rc::RoomConcept::Upda
     const Eigen::Vector2f t = *entry_reloc_target_pub_;
     const float reach = 0.5f * std::hypot(params_->ROBOT_WIDTH, params_->ROBOT_LENGTH);
     const bool at_centre = (robot_pub - t).norm() <= reach;
-    // The consumer's answer ends it too (entry_reloc.h; explore_spike1: the centre was handed back and never reached). The
-    // completion event is one-shot and the layout explorer is locked out while this runs, so it is consumed here.
+    // Also end on any consumer completion event (entry_reloc.h); the event is one-shot and consumed here
+    // while the layout explorer is locked out.
     const bool claim_completed = affordance_manager_.consume_completion_event();
     const float det = res.covariance.determinant();
     const float gain = entry_pose_ref_.gain(det > 0.f ? std::log(det) : std::numeric_limits<float>::quiet_NaN());
@@ -3448,15 +3006,12 @@ bool RoomSceneGraph::dsr_update_entry_relocalisation(const rc::RoomConcept::Upda
 void RoomSceneGraph::dsr_update_affordance(const rc::RoomConcept::UpdateResult& res)
 {
     if (!G_ || !room_node_created_) return;
-    // While the start-up proto is still proto, the layout is what is unknown, not the pose against a known
-    // layout: the live LAYOUT explorer drives afford_room. The EpistemicPlanner takes over at promotion,
-    // seeded with the promoted polygon (promote_startup_proto).
-    // TESTING BEHAVIOUR (2026-10-10): after promotion, while the refiner holds CONTESTED cells (edits that nearly pay),
-    // the layout explorer runs again with "contested cells a standpoint would see" as the gain — a look that decides
-    // an edit. Empty contested set = nothing to test = the pose planner as before.
-    // (and a partly remembered room until the explorer is `finished` — room_explored.h; P(explored) from each plan)
-    observe_camera_cover(res);   // what the ZED is offered of the boundary this frame (camera_coverage.h, Task 12)
-    if (dsr_update_entry_relocalisation(res)) return;   // just crossed: the room's centre first (user 2026-11-01)
+    // Routing for afford_room:
+    // - While proto, or after promotion while the refiner holds contested cells, or in a partially
+    //   remembered room, or during open camera coverage: the layout explorer drives afford_room.
+    // - Otherwise, the EpistemicPlanner drives afford_room (seeded at promotion).
+    observe_camera_cover(res);   // update ZED boundary coverage this frame (camera_coverage.h)
+    if (dsr_update_entry_relocalisation(res)) return;   // just crossed: target room centre first
     if (const float det = res.covariance.determinant(); det > 0.f) entry_pose_ref_.add(std::log(det));   // steady state only
     if (layout_explorer_owns_room()) { dsr_update_layout_affordance(res); publish_plan_explored(); return; }
     publish_explored(explored_.settled(room_node_name()));   // nothing left for the explorer: p = 1 (room_explored.h)
@@ -3524,30 +3079,11 @@ void RoomSceneGraph::dsr_update_affordance(const rc::RoomConcept::UpdateResult& 
         // ior_decay_time, so the cell is de-prioritised for a while and then genuinely retried.
         // ★No blacklist and no threshold: a cell refused only because the robot happened to be parked
         // on it comes back into play on its own once the robot has moved on.
-        // ★ GUARD ON HAVING A TARGET, NOT ON pub_ok_. pub_ok_ answers "did the LAST publish call
-        // re-arm the node", and once the node IS armed every subsequent publish correctly declines as
-        // a no-op — so pub_ok_ reads false on ~97% of cycles, including the one where the refusal
-        // arrives. Guarding on it skipped the de-prioritisation exactly when it was needed: the
-        // planner kept re-choosing the refused cell, publish_target declined it as unchanged, nothing
-        // was ever Offered again, and the refusal protocol's second half — "so the producer sends a
-        // NEW one" — never happened. The condition that matters is simply that we know which cell was
-        // refused.
-        // ★KEYED ON THE ARMED CELL. pub_tx_/pub_ty_ move on every publish ATTEMPT, declined ones
-        // included, so by the time a refusal is consumed they may name a cell the consumer was never
-        // offered — de-prioritising the wrong one and leaving the refused cell at full score.
-        // (5535c6f's point survives: the guard is on KNOWING the cell, never on pub_ok_.)
-        // ★★★A FACT ABOUT THE APPROACH IS NOT A FACT ABOUT THE WORLD. Infeasible ("the body does not
-        // fit at that pose") and Unreachable ("no route from where I am") are the consumer's own
-        // measurements, added 2026-08-19 to replace the silent standpoint substitution that reported
-        // them as SATISFIED. They are handled exactly as a refusal here, and that is deliberate: the
-        // planner wants the same thing from all three — stop proposing this cell for a while — and
-        // NOTHING WAS OBSERVED in any of them, so `observed` stays false and refresh_belief() is not
-        // called. The cell keeps its neglect: it is still unexplored, because it still is.
-        // ★The de-prioritisation is note_attempt/attempt_suppressor — a decaying SCORE term, never a
-        // stamp in the visit grid and never a blacklist — so a cell that was unreachable only because
-        // a door was shut or the robot was parked badly returns on its own once the suppressor decays.
-        // ★A cost, not an information update: this is rule 5 of the protocol design. A reachability
-        // failure may change what is cheap to look at; it must never change what is believed to be seen.
+        // Guard de-prioritisation on knowing armed_tx_/armed_ty_ (never on pub_ok_, which is false whenever
+        // publish_target declines as an unchanged no-op, and not on pub_tx_/pub_ty_, which move on declined attempts).
+        // Refused, Infeasible, Unreachable, and OutsideRoom are reachability failures with nothing observed:
+        // keep `observed` false (do not refresh_belief) and de-prioritise the armed cell via the decaying
+        // attempt suppressor without altering its neglect.
         const bool approach_failed = outcome == Outcome::Refused
                                   or outcome == Outcome::Infeasible
                                   or outcome == Outcome::Unreachable
@@ -3584,11 +3120,7 @@ void RoomSceneGraph::dsr_update_affordance(const rc::RoomConcept::UpdateResult& 
         // closing on it. Falls through to a fresh selection on the same cycle.
         if (!break_execution_stall(planner.robot_pos()))
         {
-            // Throttled progress report while the controller owns the claim. Counts THIS execution
-            // episode only (reset below when no claim is held) and reports the quantities the
-            // watchdog actually decides on — current distance, best approach so far, and seconds
-            // since that best improved. A previous version used a never-reset static cycle counter,
-            // which made a perfectly normal drive look identical to a deadlock.
+            // Throttled progress report for this execution episode (counter resets when no claim is held).
             if (++exec_hold_cycles_ % 90 == 0)
             {
                 const auto& t = planner.current_target();
@@ -3632,18 +3164,8 @@ void RoomSceneGraph::dsr_update_affordance(const rc::RoomConcept::UpdateResult& 
         {
             const bool a = G_->get_attrib_by_name<active_att>(n.value()).value_or(false);
             const bool p = G_->get_attrib_by_name<epistemic_pending_att>(n.value()).value_or(true);
-            // ★★★RULE 3: EVERY CLAIM IS A LEASE, AND A LEASE DOES NOT ASK PERMISSION.
-            // `break_execution_stall` already watches a claimed affordance — but it needs the planner
-            // to hold a target and it measures approach PROGRESS, so it cannot fire when the consumer
-            // has dropped its target and plan while still holding the claim. That is the measured
-            // failure: 12% of live records read `Executing` with the consumer holding no target at
-            // all, and the producer had no escape whatsoever. TLA+ agrees — with a stuttering consumer
-            // `ProducerLive` is VIOLATED even with the unclaimed-offer timeout, because that only
-            // covers Offered-and-unclaimed. An independent review named it before seeing either.
-            // ★So: an unconditional cap on how long a claim may be held, on OUR clock, regardless of
-            // what the consumer's internal state is or whether we can see it. Generous — well above
-            // any real approach and above EXEC_STALL_TIMEOUT_S, so it is a backstop for the case the
-            // progress watchdog structurally cannot see, never a competitor to it.
+            // Rule 3: cap how long a claim may be held on our clock regardless of consumer state,
+            // as a backstop above EXEC_STALL_TIMEOUT_S.
             constexpr std::uint64_t kExecutionLeaseMs = 45000;
             if (a and p and armed_at_ms_ != 0)
             {
@@ -3662,9 +3184,7 @@ void RoomSceneGraph::dsr_update_affordance(const rc::RoomConcept::UpdateResult& 
                 }
             }
 
-            // ★UNCLAIMED-OFFER TIMEOUT. `a` is the consumer's claim; if the node is still merely pending
-            // after this long, nobody is coming. Retire it and let select_target choose elsewhere —
-            // otherwise room waits on a consumer that has already declined, for up to 100 s (measured).
+            // Unclaimed-offer timeout: retire the offer if still pending and unclaimed after kOfferUnclaimedMs.
             constexpr std::uint64_t kOfferUnclaimedMs = 5000;
             if (p and not a and armed_at_ms_ != 0)
             {
@@ -3685,16 +3205,9 @@ void RoomSceneGraph::dsr_update_affordance(const rc::RoomConcept::UpdateResult& 
             if (not a and not p and armed_seen_live_)   // Completed, and we saw it live first
             {
                 const auto done = planner.current_target()->position;
-                // ★A COMPLETION IS EVIDENCE ABOUT THE CELL THAT WAS ARMED. This branch exists to catch
-                // a completion whose edge the 200 ms poll missed, but it reads a LEVEL, and the level
-                // says only "not pending" — it stays true until something re-arms. Retiring whatever
-                // the planner happens to hold on that basis charged a completion to a cell that was
-                // never offered, once per cycle. Measured 2026-08-19: (-1.50,-3.38) retired at ~20 Hz
-                // with the robot 1.32 m away.
-                // ★⚠DO NOT ADD AN `else clear_target()` HERE. I tried exactly that and it re-selected
-                // every cycle from candidates separated by less than the noise, flipping the published
-                // cell ~10x/s — 373 distinct cells in 97 s, far worse than the loop it replaced.
-                // Holding the target is correct; the publish path re-arms it when it differs.
+                // Level-triggered completion only retires the currently armed target, at most once.
+                // Hazard: do NOT add `else clear_target()` here; re-selecting every cycle causes rapid
+                // target flipping across near-equal candidates. Holding the target lets publish re-arm it.
                 const bool is_armed_target =
                     not std::isnan(armed_tx_) and not std::isnan(armed_ty_)
                     and (done - Eigen::Vector2f(armed_tx_, armed_ty_)).norm() < 0.05f;
@@ -3723,10 +3236,7 @@ void RoomSceneGraph::dsr_update_affordance(const rc::RoomConcept::UpdateResult& 
 
     if (not target_opt.has_value())
     {
-        // update_target() declined to produce one. Silent until now, which made this
-        // indistinguishable from "the publish path is not running at all". Two ways to get here:
-        // the planner is mid-dwell with a cleared target, or evaluate_targets bailed before the
-        // STARVED diagnostic (room bounds / robot state not yet set).
+        // Log when update_target() returns nothing (mid-dwell or unset room/robot state).
         if (++no_target_dbg_ % 90 == 0)
             rc::status::print("[planner] update_target() returned NOTHING — no affordance published "
                        "(dwell or unset room/robot state); {} cycles\n", no_target_dbg_);
@@ -3884,33 +3394,15 @@ bool RoomSceneGraph::break_execution_stall(const Eigen::Vector2f& robot_pos)
         return false;
     }
 
-    // ── INV-2: MEASURE PROGRESS AGAINST WHAT THE CONSUMER SAYS IT IS DRIVING TO ─────────────────
-    // ★★★THIS WATCHDOG WAS THE WRONG END OF A BROKEN PROTOCOL (2026-08-23). It measured
-    // distance-to-OUR-latest-publication, and we are free to republish whenever the next-best-view
-    // moves — which, for a viewpoint scored by information gain, is precisely when the robot arrives.
-    // So the sequence was: robot closes on proposal n; gain there collapses; we publish n+1 somewhere
-    // else; the consumer is mid-approach and holds n; the distance we are watching now GROWS; we call
-    // it "no approach progress" and abandon a target the robot was three millimetres from reaching.
-    // Measured that day, one 11.4 min run: 74 target moves, ALL with the robot inside 1 m, median
-    // 0.318 m; d_target bottomed at 0.253 m against the consumer's 0.25 m threshold; ZERO arrivals.
-    // ★The consumer now publishes the pose it is actually driving to — AFTER its own repairs, which we
-    // never used to see either — on an `executing` edge it owns. That is the only pose about which
-    // "is it making progress" is a meaningful question, so it is the one this clock watches.
-    // ★DEGRADATION: `claimed && !claim` means a consumer that has not been rebuilt against the new
-    // cortex header. It cannot tell us what it is doing, so we fall back to our own target exactly as
-    // before — worse, but honest, and it ends when that agent is rebuilt. Distinguishing this from
-    // "nobody is driving" is the whole reason read_executing reports the two separately.
+    // INV-2: measure progress against the consumer's `executing` edge pose (including consumer repairs),
+    // not our latest offer which may move as the robot arrives. Fall back to target_opt->position only
+    // when a consumer claims the affordance without publishing an executing pose.
     bool someone_claims = false;
     const auto claim = rc::AffordanceManager::read_executing(G_, aff_id, &someone_claims);
     const Eigen::Vector2f watched = claim.has_value() ? Eigen::Vector2f(claim->x, claim->y)
                                                       : target_opt->position;
-    // ── INV-4: A STALE EPOCH IS A DISAGREEMENT, AND IT IS OURS TO SETTLE ────────────────────────
-    // The consumer is executing an older proposal than the one we are offering. That is NOT a fault on
-    // either side — a proposal it accepted was legitimately superseded — and it is exactly the state
-    // that used to be invisible. We own the decision. We WAIT, because a viewpoint the robot is about
-    // to reach is worth more than a marginally better one it would have to drive to; the clock below
-    // still runs, against the right pose, so a consumer that genuinely cannot get there is still
-    // released. To preempt instead, publish a withdrawal — do not simply keep republishing and hope.
+    // INV-4: if the consumer is executing an older epoch than our current offer, wait (the stall clock
+    // still guards it against getting stuck). Preemption requires an explicit withdrawal.
     if (claim.has_value())
     {
         const int ours = rc::AffordanceManager::producer_epoch(G_, aff_id).value_or(claim->epoch);
@@ -3935,9 +3427,7 @@ bool RoomSceneGraph::break_execution_stall(const Eigen::Vector2f& robot_pos)
 
     const float dist = (watched - robot_pos).norm();
 
-    // (Re)arm on a fresh claim or on the WATCHED pose moving — which is now the consumer changing what
-    // it drives to, not us changing our mind. Re-arming on our own republish is what let this clock be
-    // reset by the very event it should have been immune to.
+    // (Re)arm on a fresh claim or when the watched pose moves.
     if (!stall_tracking_ || (watched - stall_target_).squaredNorm() > 1e-6f)
     {
         stall_tracking_      = true;
@@ -4086,11 +3576,7 @@ void RoomSceneGraph::log_table_landmarks()
         bool alive = true;
         int  age   = 0;   // table_frames_since_detection: 0 = fresh this cycle, grows while unseen
         {
-            // TYPE-ATTRIBUTED reads (CLAUDE.md): checked against the REGISTER_TYPE in dsr_attr_name.h at
-            // COMPILE time. The previous form looked the attribute up by string in the raw attrs() map and
-            // called Attribute::dec(), which consults the declared type not at all — so when the producer
-            // changed table_detection_alive from int to bool this threw "INT is not selected, selected is
-            // BOOL" at runtime instead of failing the build here.
+            // Type-attributed reads (CLAUDE.md): compile-time checked against dsr_attr_name.h.
             if (const auto v = G_->get_attrib_by_name<table_detection_alive_att>(n); v.has_value())
                 alive = v.value();
             if (const auto v = G_->get_attrib_by_name<table_frames_since_detection_att>(n); v.has_value())
@@ -4309,9 +3795,8 @@ void RoomSceneGraph::load_robot_body_dimensions_from_graph()
 }
 
 ///////////////////////////////////////////////////////////////////////////////
-// ── ONE FLOOR AND ONE WALL SET PER ROOM (2026-10-11, door crossing) ────────────────────────────────────
-// The first room keeps the historical names (floor, wall_<i>, meshes/floor.obj); a room entered through a door
-// prefixes its own name, so its walls neither collide with the first room's names nor are mistaken for them.
+// One floor and one wall set per room: room_1 uses unprefixed floor/wall_<i>/meshes/floor.obj;
+// other rooms prefix `<room_name>_` so walls and floors never collide across rooms.
 RoomSceneGraph::WallNaming RoomSceneGraph::wall_naming(const std::string& room_name)
 {
     const bool first_room = room_name == "room_1" or room_name == "room";
@@ -4366,11 +3851,8 @@ std::optional<std::uint64_t> RoomSceneGraph::insert_wall_node(DSR::Node& parent,
         qWarning() << "dsr_create_wall_nodes: failed to insert" << QString::fromStdString(name);
         return std::nullopt;
     }
-    // The pose is unchanged by the re-parenting: floor->room is the identity, so (mid, yaw)
-    // still reads in ROOM coordinates, which is what every consumer of a wall quad assumes.
-    // A wall's pose is a PARAMETER re-estimated by the layout, not a time series: cortex's static writer (one block, no stamps,
-    // rt_static) answers every timestamped query Exactly. The timed writer gave it a ring stamped "now", so every query at a
-    // capture stamp through a wall reported a clamp it had not earned (cortex 3345b8b, dsr_rt_api.h insert_or_assign_edge_RT_static).
+    // Floor->room is identity, so (mid, yaw) is in room coordinates. Use the static RT writer because a
+    // wall pose is a re-estimated parameter rather than a time series, so timestamped queries never clamp.
     rt_api_->insert_or_assign_edge_RT_static(parent, wall_id.value(),
                                              {mid.x(), mid.y(), params_->room_height * 0.5f}, {0.f, 0.f, yaw});
     return wall_id;
@@ -4404,9 +3886,8 @@ void RoomSceneGraph::sync_walls_to_polygon(const std::vector<Eigen::Vector2f>& p
             if (rot.has_value() and rot->get().size() >= 3) wp.yaw = rot->get()[2];
         }
         wp.length = G_->get_attrib_by_name<width_m_att>(w).value_or(0.f);
-        // A FOREIGN CHILD is any edge leaving the wall: room_concept hangs nothing from its walls, door_concept
-        // hangs its doors (RT wall->door). Its room-frame position (wall RT ∘ child RT; floor->room is the identity)
-        // is what matches the wall to an edge — the door is where it was seen, the wall may be stale (try32).
+        // Any outgoing edge from a wall is a foreign child (e.g. door_concept's RT wall->door); compute its
+        // room-frame position (wall RT o child RT; floor->room is identity) to match the wall to its new edge.
         const Eigen::Vector2f u(std::cos(wp.yaw), std::sin(wp.yaw)), v(-u.y(), u.x());
         for (const auto& [key, edge] : w.fano())
         {
@@ -4470,16 +3951,10 @@ void RoomSceneGraph::sync_walls_to_polygon(const std::vector<Eigen::Vector2f>& p
     trigger_layout_();
 }
 
-// ── P(THIS WALL IS REAL) → obj_exist_prob on the wall node (2026-11-12, for ltsm's per-edge extent) ───────────────────
-// A wall of the outline is either a wall or an edge the outline closed across space that holds none (clean53: the phantom
-// walls closing the DOOR_1 arm). Model: rc::walls::wall_real_prob (wall_support.h) — per one-cell stretch, where the run
-// of free cells that reaches the wall ENDS, scored "wall here" against "closed across empty space" with the refiner's own
-// fitted sigma / eps / ell and R_eff = A / P; never-observed stretches contribute nothing (occlusion is not absence) and an
-// unobserved wall reads the prior 1/2. It replaced the mean "seen" fraction along the wall, which read 0.7-0.9 on real
-// walls with furniture in front and ~0 on an edge only ever viewed edge-on (clean55/56 false recognitions).
-// Not published before the refiner's first fit (no sigma / eps / ell yet): the attribute stays as it was.
-// Skipped on a recalled visit — the raster restarts at the crossing, so most of a remembered room reads unobserved while
-// the remembered value (carried by ltsm with the node) is the better one.
+// Publish P(wall is real) as obj_exist_prob on each wall node (rc::walls::wall_real_prob, wall_support.h),
+// using the refiner's fitted sigma/eps/ell and R_eff = A/P; never-observed stretches contribute nothing
+// (unobserved walls read prior 0.5). Not published before the refiner's first fit, and skipped on a recalled
+// visit so the fresh doorway raster does not overwrite the remembered probabilities.
 void RoomSceneGraph::publish_wall_seen_prob()
 {
     if (not G_ or not free_space_.has_value() or recalled_visit_ or dsr_room_id_ == 0) return;
@@ -4536,8 +4011,7 @@ void RoomSceneGraph::dsr_create_wall_nodes()
     const int n = static_cast<int>(polygon.size());
     if (n < 3) { qWarning() << "dsr_create_wall_nodes: polygon has fewer than 3 vertices"; return; }
 
-    // One floor and one wall set per room (wall_naming): the guard below used to treat ANY wall in the graph as
-    // this room's and re-hang it onto this floor.
+    // Scope floor and wall lookup to this room only (wall_naming).
     const auto nm = wall_naming(room_node_opt->name());
     const bool first_room = nm.first_room;
     const std::string& prefix = nm.prefix;
@@ -4596,9 +4070,8 @@ void RoomSceneGraph::dsr_create_wall_nodes()
     }
 
 
-    // A room node without a `level` cannot parent an RT edge (DSR throws). A room ltsm has just swapped in can be visible
-    // before its attributes land (recog_try24: room_concept aborted on exactly this, right after RoomSwap). Not yet a room
-    // to build on — retry next cycle.
+    // A room node without a `level` cannot parent an RT edge (DSR throws). Defer floor/wall creation if a
+    // newly synced room node has not received its attributes yet.
     if (not G_->get_node_level(room_node_opt.value()).has_value())
     {
         qWarning() << "dsr_create_wall_nodes: room node" << room_node_opt->name().c_str() << "has no level yet — floor/walls deferred";
@@ -4676,10 +4149,8 @@ void RoomSceneGraph::dsr_create_wall_nodes()
 void RoomSceneGraph::cleanup_room_graph_nodes()
 {
     if (!G_) return;
-    // This agent's own intentions first, by name: other agents hang theirs from the room too (door_concept's
-    // aff_door_look_place_*), and only their producer may delete them (LIFECYCLE ownership; trace S2 — every
-    // S2 of 11-17/18 was this loop at teardown, room_concept stopping before door_concept). Deleting the room
-    // drops their has_intention edges; their owner removes the nodes on its own exit.
+    // Delete only this agent's own intentions by name; other agents own their own has_intention nodes
+    // (LIFECYCLE ownership) and remove them on their own exit. Deleting the room drops their edges.
     for (const char* name : kOwnIntentions)
         if (auto n = G_->get_node(name); n.has_value())
             G_->delete_node(n.value());
@@ -4696,12 +4167,8 @@ void RoomSceneGraph::cleanup_room_graph_nodes()
 }
 
 ///////////////////////////////////////////////////////////////////////////////
-// ── Overlays, resolved as soon as the graph can name the robot and the place ────────────────────
-// ★ CALLED BEFORE THE LAYOUT IS LOADED, on purpose. It used to live at the end of
-//   check_init_graph_is_valid(), which runs AFTER initialize_room_model_from_svg() — so the scenario
-//   overlay set RoomLayoutSvg long after the SVG had been read, and the whole scenario axis was
-//   inert while looking correct in the log. Idempotent, and still called from the old site, so
-//   neither ordering can silently drop it.
+// Resolve platform and scenario overlays from the robot node. Must be called BEFORE the SVG layout
+// is loaded so scenario overlays set RoomLayoutSvg in time; idempotent.
 void RoomSceneGraph::resolve_overlays_from_graph()
 {
     if (overlays_resolved_) return;
@@ -4751,23 +4218,8 @@ void RoomSceneGraph::resolve_overlays_from_graph()
     overlays_resolved_ = true;
     const std::string robot_name = robot_nodes.front().name();
     overlay_robot_name_ = robot_name;
-        // ── The platform overlay, applied HERE because this is where the robot names itself ──────
-        // One config for every robot: the shared 95% is written once, and the handful of values that
-        // are PHYSICAL — measured on one machine and meaningless on another — come from a per-robot
-        // section. Keeping two whole files apart so those few could differ is what let the rest
-        // drift, and the drift is what cost the time: a producer fix that landed and was ignored
-        // because a flag was true in one file and false in the other.
-        // ★ ANNOUNCED, never silent. A machine quietly running another machine's constants is the
-        //   failure this exists to prevent, so it says what it changed — and says so too when a
-        //   robot has no section, because "nothing was overlaid" and "the overlay did not match"
-        //   look identical in the values afterwards.
-        // ── SCENARIO: where the robot is, which is not what it is ───────────────────────────────
-        // ★ REFUSES TO START if the attribute is absent. Falling back to whatever layout happens to
-        //   be in the file would localise the robot against the wrong floor plan — and it would look
-        //   like a localiser fault, not a configuration one, because every number downstream stays
-        //   self-consistent. There is no safe default for "which building am I in".
-        //   Absent means robot_concept did not publish it: either it predates scenario_name, or its
-        //   own `scenario` key is unset. Both are fixed in one line, and neither is worth guessing.
+        // Apply scenario overlay (refuse to start if `scenario_name` is missing or unknown, so the agent
+        // never loads the wrong floor plan) and platform overlay (announce applied or unmatched sections).
         if (not params_->scenario_overlays.empty())
         {
             const auto sc = G_->get_attrib_by_name<scenario_name_att>(robot_nodes.front());
@@ -4871,9 +4323,7 @@ void RoomSceneGraph::check_init_graph_is_valid()
 }
 
 
-// ═══════════════════════════════════════════════════════════════════════════════════════════════════════════
-// LAYOUT REFINEMENT AFTER PROMOTION (2026-10-10, layout_refiner.h)
-// ═══════════════════════════════════════════════════════════════════════════════════════════════════════════
+// Layout refinement after promotion (layout_refiner.h).
 void RoomSceneGraph::update_outline_information(const std::vector<Eigen::Vector2f>& ring_pub, const std::vector<Eigen::Vector2f>& surf,
                                                 const std::vector<float>& cs, bool publish)
 {
@@ -4902,7 +4352,7 @@ void RoomSceneGraph::update_outline_information(const std::vector<Eigen::Vector2
 
 void RoomSceneGraph::step_layout_refiner(const rc::RoomConcept::UpdateResult& res)
 {
-    if (room_concept_->crossing()) return;   // the room left is frozen while one of its doors is crossed (v4, step 4)
+    if (room_concept_->crossing()) return;   // freeze the left room while one of its doors is crossed
     if (not free_space_.has_value() or not res.slam_pose_valid) return;
     resolve_lidar_origin();
     // ── accumulate at the SHADOW SLAM pose, never the SDF pose: the evidence must not depend on the model it judges ──
@@ -4922,24 +4372,15 @@ void RoomSceneGraph::step_layout_refiner(const rc::RoomConcept::UpdateResult& re
     const std::int64_t now = steady_ms();
     if (now - refine_last_ms_ < kRefinePeriodMs) return;
     refine_last_ms_ = now;
-    // ★ A RE-ENTERED ROOM IS NOT RE-REFINED FROM THE DOORWAY (2026-10-18). Its outline is the one refined during its
-    //   own survey; the free-space record restarts empty at the crossing, so five seconds later it holds only the
-    //   cone visible from the doorway, and every part of the outline outside that cone reads as claimed-but-unswept.
-    //   Live try54: 5 s after "room_1 RE-ENTERED", the refiner slid two edges ~0.3 m and cut a 4.1 m² notch, door_1
-    //   was then seated 2.1 m inside the room, the through-door returns became a 1.4 m misfit, and the localiser
-    //   searched itself 6 m away. Evidence still accumulates (it costs nothing and is the record a later survey
-    //   would start from); the remembered outline is just not edited on this visit.
+    // Update per-edge outline information on every visit (adding this visit's evidence to memory's prior),
+    // but withhold outline edits on a recalled visit because the free-space raster restarts empty at the doorway.
     std::vector<Eigen::Vector2f> surf, fr, fo; std::vector<float> cs, cf;
     free_space_->evidence_cells(surf, fr, &cs, &cf, &fo);
     const auto poly_pub = published_polygon();
     if (poly_pub.size() < 4) return;
-    // ★ THE OUTLINE'S POSTERIOR IS UPDATED ON EVERY VISIT, EDITED OR NOT (2026-12-05, outline_information.h): what this
-    //   visit's evidence says about each edge is added to what memory restored. Only the EDIT is withheld on a recalled
-    //   visit (below); the information about where the remembered walls are is exactly what that evidence measures.
     update_outline_information(poly_pub, surf, cs, true);
     if (recalled_visit_) return;
-    {   // the refiner's EXACT inputs, so a refinement can be replayed offline without re-deriving the evidence
-        // (a replay rebuilt from the LiDAR recording did not reproduce the live edits on synthetic room 2)
+    {   // Record the refiner's exact inputs so a refinement can be replayed offline without re-deriving evidence.
         if (not refine_in_bin_.is_open()) refine_in_bin_.open("tmp/refine_input.bin", std::ios::binary | std::ios::trunc);
         const auto put = [&](const auto& v) { refine_in_bin_.write(reinterpret_cast<const char*>(&v), sizeof(v)); };
         const auto put_pts = [&](const std::vector<Eigen::Vector2f>& P, const std::vector<float>* c)

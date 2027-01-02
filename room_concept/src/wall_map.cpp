@@ -118,28 +118,10 @@ namespace rc::wallmap
              n.x(), n.y(), tv.dot(t);
     }
 
-    // ─────────────────────────────────────────────────────────────────────────────────────────────
-    //  The room's reference direction θ0 — a mixture, searched globally.
-    // ─────────────────────────────────────────────────────────────────────────────────────────────
-    // A Manhattan wall lies at θ0 + kπ/2. QUADRUPLING the angle folds the four classes onto one
-    // circle, so the label k leaves the estimator instead of having to be guessed. What is left is
-    // a two-component mixture on that circle, and BOTH components are needed:
-    //   • a Manhattan component — von Mises about 4θ0, concentration κ = 1/(16 σ_M²), the same
-    //     slack the room↔wall factor allows a real wall;
-    //   • a UNIFORM component with the prior mass classify() already carries as manhattan_off_prior.
-    // A real room is full of directions that are not walls: chamfers, furniture edges, the oblique
-    // chord the segmenter fits across a corner. Without the uniform component they all vote, and on
-    // the real apartamento they drag θ0 from 0.87° to 1.73° and cost 0.075 IoU (measured). With it
-    // they land where they belong and stop voting.
-    //
-    // θ0 is then found by SEARCHING the whole quarter turn, not by descending from wherever the
-    // estimate happens to sit. That is the difference that matters. The old estimator — the first
-    // scan's oriented bounding box, refined by the mean residual INSIDE the current class
-    // assignment — is a local method twice over: the mean cannot cross a half-class (the residuals
-    // cancel there), and the Manhattan gate meanwhile refuses every wall that disagrees, so the
-    // evidence that would correct it never becomes a wall. One of the fifty rooms finished 36.5°
-    // out with 99% of itself observed. A global search over an outlier-tolerant likelihood has no
-    // such trap: the wrong angle is simply not the maximum.
+    // Global mixture search for theta0 on the quadrupled-angle circle (folding the four Manhattan
+    // classes): von Mises component about 4*theta0 (kappa = 1/(16*sigma_M^2)) plus uniform outlier
+    // component (manhattan_off_prior) so chamfers, furniture, and corner chords do not bias theta0.
+    // Searches the full quarter turn to avoid local-minimum class traps.
     void WallMap::update_theta0()
     {
         if (not params.theta0_posterior or not theta0_born) return;
@@ -256,23 +238,10 @@ namespace rc::wallmap
 
     float WallMap::theta0_sigma() const
     {
-        // Trust in θ0 comes from CONFIRMED walls agreeing with it: until a wall has real support,
-        // θ0 is only as good as the OBB prior (a non-convex first scan tilts it 15-20°), and gating
-        // structure against an unconfirmed θ0 re-creates the tilted-prior lock-out (measured:
-        // births=0 from frame 0, the rectangle culled to 2 walls).
-        // MEDIAN, not max: one confirmed off-axis wall must not hold the trust hostage — an
-        // oblique 22k-point junk wall admitted while the gate was annealing-wide kept the gate at
-        // 41° for ever through its own 15.6° error, re-admitting exactly its own kind (measured).
-        // With the posterior in force none of that is needed: its curvature already IS the trust,
-        // and it already shrinks when the directions disagree, over ALL of them and not just the
-        // ones this very gate let through.
-        // NOT the direction posterior's own width. The two answer different questions and only one
-        // of them is the gate's. update_theta0 measures how much the OBSERVED directions disagree
-        // with each other, which on an axis-aligned room is near zero from the first frame; the
-        // gate needs to know how far the WALLS still sit from their classes, which during the
-        // tilted-box transient is 15–20° and must stay tolerated until they anneal on. Substituting
-        // the first for the second evicted the box before a single real wall could be born
-        // (measured: the L room culled to 2 walls, no cycle at all).
+        // Median class disagreement of confirmed order walls (>= 500 pts), falling back to the OBB
+        // prior width until at least one wall is confirmed. Uses median (not max) so one off-axis wall
+        // cannot hold the Manhattan gate open, and measures wall-to-class lag (not update_theta0's
+        // segment dispersion) so tilted OBB walls can anneal onto their classes.
         std::vector<float> eps_list;
         for (const auto id : order)
             if (const auto* w = find(id); w != nullptr and w->points_seen >= 500 and w->k >= 0)
@@ -309,11 +278,8 @@ namespace rc::wallmap
         {
             const auto cls = classify(w.phi);
             w.k = cls.k;
-            // Strict mode has no class-less escape; the honesty moves into the VARIANCE — a wall
-            // far from its class gets a factor only as strong as its current agreement
-            // (max(σ², ε²)), so a tilted prior side ANNEALS onto its class as data rotates it
-            // instead of being yanked (the yank collapsed the spur-room map when strictness
-            // first landed: 15-20° OBB sides x a tight σ was a huge false residual).
+            // In strict mode, scale factor variance by max(sigma^2, eps^2) so a tilted wall anneals
+            // onto its class as data rotates it instead of being yanked by a tight prior.
             const float sig2 = params.manhattan_sigma_rad * params.manhattan_sigma_rad;
             w.manhattan_var = (w.k >= 0) ? std::max(sig2, cls.eps * cls.eps) : 0.f;
         }
@@ -321,14 +287,10 @@ namespace rc::wallmap
 
     void WallMap::enforce_manhattan()
     {
-        // Projection EM at the MAP layer (the solver stays soft): four solver-level hard-pin
-        // variants were measured worse — yank at birth, wholesale bin invalidation, a bistable
-        // anneal gate. The projection is continuous (walls sit within the annealed factor's 1-2
-        // degrees of their class), touches no solver state, and tilt is structurally impossible
-        // in anything built from the walls afterwards.
+        // Projection EM at the map layer (touches no solver state): project Manhattan walls onto
+        // their class axes about their extent centres.
         if (not params.manhattan_strict or not theta0_born) return;
-        // The M-step below is the mean residual INSIDE the current class assignment; update_theta0
-        // supersedes it (and is not conditioned on that assignment), so only one of the two runs.
+        // Skip the class-conditional M-step when update_theta0 owns theta0.
         if (not params.theta0_posterior)
         {
             float num = 0.f, den = 0.f;
@@ -341,15 +303,8 @@ namespace rc::wallmap
                 }
             if (den > 0.f) theta0 = wrap_pi(theta0 + num / den);
         }
-        // A wall is projected onto its class only if it credibly BELONGS to that class — the same
-        // two-component question update_theta0 asks of every segment, asked here of the wall. It
-        // matters only during the transient, and only because θ0 now gets there first: the four
-        // sides of the first scan's bounding box are 38° from their classes by construction, and
-        // projecting them the moment θ0 becomes right swings each one 38° about its own centre.
-        // The polygon that comes out crosses its own free space and the cull retires it — the spur
-        // room lost every wall it had on frame 1 (measured). Once the walls converge the
-        // responsibility is 1 to within float precision and the published polygon is exactly
-        // Manhattan again, which is what level 2 relies on.
+        // Under theta0_posterior, only project walls whose Manhattan component responsibility exceeds
+        // the uniform component so tilted initial OBB sides are not swung into free space mid-transient.
         const double kappa_m = 1.0 / (16.0 * static_cast<double>(params.manhattan_sigma_rad)
                                            * static_cast<double>(params.manhattan_sigma_rad));
         const double pi_m = 1.0 - std::clamp(static_cast<double>(params.manhattan_off_prior),
@@ -448,10 +403,8 @@ namespace rc::wallmap
             }
             return dmin;
         };
-        // FRESHNESS (the stub discriminator's rule): free space outside the polygon is evidence
-        // only if it was seen free AFTER the edge it decorates came into existence — the grid never
-        // forgets, so a room change leaves stale free cells where matter now stands (measured: the
-        // notched L-room was extruded back into its old notch, 0.94 m off).
+        // Freshness rule: exterior free space counts only if marked free after the decorated edge's
+        // born_ms (the grid never forgets stale free cells after a room change).
         const auto born_of_edge = [&](const std::vector<std::uint64_t>& woe, int e)
         {
             if (woe.empty()) return std::int64_t{0};
@@ -546,12 +499,8 @@ namespace rc::wallmap
                 return tp.x() * tn.y() - tp.y() * tn.x() > 0.f;
             };
             const size_t E0 = out.verts.size();
-            // The reach test must be looser than the clearance that produced the footprint: a cell
-            // may not come closer than `level2_clear_cells` to the perpendicular wall, so a genuine
-            // corner column's cells stop that far short of the corner and a tighter test can never
-            // fire (measured: one corner step in a whole run). Twice the clearance. A mid-edge
-            // feature that happens to sit near a corner is not mis-read as one for free — the step
-            // would claim the free gap between them as exterior, and the grid term charges for it.
+            // Reach tolerance = 2 * level2_clear_cells * cell so corner columns excluded by the edge
+            // clearance band still trigger a corner step (+2 edges).
             const float reach_tol = 2.f * params.level2_clear_cells * cell;
             const bool corner_hi = c == 1 and s1 > len - reach_tol and convex_at((static_cast<size_t>(e) + 1) % E0);
             const bool corner_lo = c == 1 and s0 < reach_tol and not corner_hi and convex_at(static_cast<size_t>(e));
@@ -607,20 +556,9 @@ namespace rc::wallmap
                     const bool got_hi = hi_side.size() >= 20 and not corner_hi;
                     if (got_lo) s0 = median(lo_side);
                     if (got_hi) s1 = median(hi_side);
-                    // ONE-SIDED VISIBILITY. A thin protrusion is normally seen from one side only —
-                    // measured on the generated rooms, 13 of 16 fits found returns on a single side.
-                    // The unseen face then keeps the padded cell box, and the step claims the air
-                    // beside the wall as if it were wall: the disagreement region came out half
-                    // matter and half free and the move was refused at −7.6 nats. When exactly one
-                    // side is seen and the box is wider than a wall, the unseen face is placed by
-                    // the thin-wall prior instead of by the cell grid. Evidence still decides: the
-                    // strip is then mostly matter and pays, or it is not and the move is refused.
-                    // The discriminator is ASPECT, not width. An 8 cm grid cannot measure a 13 cm
-                    // wall: its latched cluster comes out 0.32 m wide, so a width test either
-                    // rejects every spur or also accepts the real flat's 0.33 m pillars and shrinks
-                    // them (measured, −0.008 IoU). What separates them is that a spur is far deeper
-                    // than it is broad. A protrusion more than twice as deep as it is wide is a
-                    // piece of WALL, and the far face of a wall is one thickness away.
+                    // One-sided visibility on deep thin protrusions (aspect h > 2 * raw_width): when only
+                    // one side face has returns, place the unseen face at stub_thickness instead of keeping
+                    // the padded cell box.
                     if (c == 1 and not corner and got_lo != got_hi
                         and h > 2.f * raw_width
                         and s1 - s0 > 1.5f * params.stub_thickness)
@@ -852,13 +790,9 @@ namespace rc::wallmap
         const float bw = std::max(0.05f, params.exist_bin_m);
         const float lo_clamp = -1.5f * params.birth_nats, hi_clamp = 2.f * params.birth_nats;
 
-        // A TIP CAP is not judged by beams on its own line: it closes a wrapped thin wall at the
-        // opening where traffic passes, so beams cross its short window and fly on — refuting it
-        // 600 times per run while its 12 cm face collects no supports (measured: every flap death
-        // was a cap at lodds −6.9, frames=0). A beam beside the tip is CONSISTENT with the wrap;
-        // only a beam through the 8 cm body would refute it, which is below beam discrimination.
-        // A cap's evidence lives in its FACES: it dies when they do (heal), or when they stop
-        // being its twins (it then loses this exemption and every cull applies again).
+        // Exempt spur tip caps (between anti-parallel thin-wall twins): beams passing the opening
+        // beside a narrow cap refute it while its faces hold the evidence; it dies via heal_order
+        // when its twin faces go.
         std::set<std::uint64_t> cap_ids;
         {
             const int N = static_cast<int>(order.size());
@@ -921,21 +855,8 @@ namespace rc::wallmap
             const float testable = (first > last) ? 0.f
                 : std::min(w.s_max, w.bins_s0 + bw * static_cast<float>(last + 1))
                   - std::max(w.s_min, w.bins_s0 + bw * static_cast<float>(first));
-            // ── A SPAN RULE MUST NOT OVERRULE THE EVIDENCE ──────────────────────────────────────
-            // `testable < 2*bw` means "there is not enough of this wall left to test". For a LONG
-            // wall whose bins have all been refuted that is true and the kill is right. For a SHORT
-            // one it fires while the surviving bins are at the CONFIDENCE CLAMP. Measured 2026-09-19
-            // on the column the user added: a 1.29 m wall with bins [9.2, 9.2, -6.9, -6.9, -4.8] —
-            // two bins saturated at +9.2, 12947 points over 775 frames — was killed because the
-            // trimmed span came to 0.451 m against a 0.500 m floor. It died 49 mm short with its
-            // best evidence intact, which is why a column appears early in a run and then vanishes.
-            // The bias is structural: for a short wall seen obliquely, beams that graze its
-            // silhouette and return from the far wall are a large fraction of everything crossing
-            // its extent (that frame: sup 1.8 vs ref 13.3), so the shorter the wall the harder the
-            // geometry votes against it. Birth is priced in nats; this death was not priced at all.
-            // So: let the ledger decide. Kill on span only when nothing that survives is positive —
-            // then `exist_lodds` is negative anyway and the wall dies through the normal, priced
-            // path instead of being struck out by a geometric cutoff.
+            // Kill when no surviving bins remain, or when testable span < 2*bw (unless
+            // span_kill_respects_support is enabled and a surviving bin holds positive evidence).
             float best_surviving = -1e9f;
             if (first <= last)
                 for (int b = first; b <= last; ++b)
@@ -965,14 +886,9 @@ namespace rc::wallmap
             w.exist_lodds = *std::max_element(w.exist_bins.begin(), w.exist_bins.end());
         }
 
-        // Deaths: refuted through, and spliced OUT so the cycle heals immediately. Two passes:
-        // splice_out() runs heal_order(), which erases ANY wall the healed order no longer
-        // references — at any index, not only the one that died — so indexing `walls` while
-        // splicing walks off the end. Collect the ids first; a wall heal already removed is a
-        // no-op for splice_out. Spliced LAST-BORN FIRST (descending index), the order the old
-        // loop used: each heal depends on the neighbourhood the previous splice left, and the
-        // bench is bit-exact under this order and shifts (0.942 -> 0.821 on seed 424242) under
-        // the ascending one — the sweep is order-dependent, which is its own open item.
+        // Collect dead wall ids before splicing: splice_out() runs heal_order(), which may erase
+        // other unreferenced walls from `walls`. Spliced in descending order (last-born first);
+        // note that heal_order() is order-dependent across simultaneous deaths.
         std::vector<std::uint64_t> dead;
         for (const auto& w : walls)
         {
@@ -985,19 +901,8 @@ namespace rc::wallmap
             fr.deaths++;
             dead.push_back(w.id);
         }
-        // ── THE SAME FLOOR THE PRICED PATH ALREADY ASSERTS ──────────────────────────────────────
-        // try_down_jumps refuses to shorten the cycle below a rectangle ("never below the
-        // rectangle", :1880) and pays an MDL price for every -2 jump it does make. The existence
-        // channel bypassed both: it collected every wall at the log-odds clamp and spliced it out
-        // unconditionally, so a structure change that the economy would have refused went through
-        // for free. That is how a 6.00 x 4.00 m room was published as a TRIANGLE with the robot
-        // outside it (2026-09-18): two walls starved while the pose was wrong, existence killed
-        // them here, heal_order closed the cycle, and build_from accepts a 3-cycle because its only
-        // cardinality test is `n < 3`.
-        // Absence may retire a wall as an OBSERVER; it may not redefine what a room is. A wall held
-        // back here keeps its refuted log-odds, so if the cycle later grows past four the deletion
-        // happens then — nothing is forgotten, only the structural edit is deferred to the path that
-        // prices it.
+        // Respect the 4-edge floor (death_floor, matching try_down_jumps): a wall held here keeps
+        // its refuted log-odds so it is removed if the cycle later grows past four edges.
         for (auto it = dead.rbegin(); it != dead.rend(); ++it)
         {
             const bool in_cycle = std::find(order.begin(), order.end(), *it) != order.end();
@@ -1126,11 +1031,8 @@ namespace rc::wallmap
             const float t_from = params.stub_thickness + fgrid.cell, t_to = params.stub_thickness + 0.5f;
             for (float s = c.s_min + 0.5f * ds; s < c.s_max; s += ds)
             {
-                // No face, no question: a fresh connected-FREE cell ON the candidate line means no
-                // wall exists at this stretch at all — a candidate's extent can spill past the real
-                // wall's end into open room (measured: the notch candidate spilled 2 m, and the
-                // spill's genuinely-free far side mis-classed the whole face as a stub). Such
-                // columns are silent either way.
+                // Skip columns where a fresh connected-free cell lies directly on the candidate line
+                // (extent spill past the real wall end into open room).
                 {
                     const Eigen::Vector2f pl = n_c * c.d + t_c * s;
                     const int li = static_cast<int>((pl.x() - fgrid.x0) / fgrid.cell);
@@ -1159,10 +1061,8 @@ namespace rc::wallmap
             return (ntot > 0) ? static_cast<float>(net) / static_cast<float>(ntot) : 0.f;
         }();
         const bool wraps_behind = params.enable_stub_jumps and wrap_evidence > params.stub_free_behind_min;
-        // If the mirror face ALREADY EXISTS as a mapped wall overlapping C, fabricating another can
-        // only duplicate and wreck (measured: a 7 m fabricated twin of the space divider committed
-        // beside the real far face). The wrap-completion family — which uses the existing wall as
-        // the mirror — is then the only lawful stub-class move.
+        // Do not fabricate a new mirror face if an anti-parallel mapped wall already overlaps C;
+        // wrap-completion uses the existing wall as the mirror instead.
         bool mirror_exists = false;
         if (wraps_behind)
             for (const auto& w2 : walls)
@@ -1269,12 +1169,8 @@ namespace rc::wallmap
                     C.exist_bins[b] = std::min(2.f * params.birth_nats, params.birth_nats + c.bins[b]);
             }
 
-            // RUN REPLACEMENT: C substitutes a consecutive RUN of edges starting at E. The single-host
-            // moves cannot express "this 8-metre wall replaces the four junk edges currently standing
-            // in for it" — every local variant still crosses the rest of the run and fails validation
-            // (measured: a 25k-point real wall homeless through 792 rejections). Evidence-gated: the
-            // run's combined support must be LESS than the candidate's own, so a supported stretch of
-            // boundary can never be amputated by one loud line.
+            // Run replacement: substitute a consecutive run of edges starting at E when their
+            // combined point support is strictly less than the candidate's own.
             if (not antiparallel)
             for (int L = 1; L <= std::min(5, N - 3); ++L)
             {
@@ -1419,16 +1315,9 @@ namespace rc::wallmap
                 }
             }
 
-            // WRAP COMPLETION: C is the OTHER FACE of the host itself — an anti-parallel twin
-            // within thin-wall separation, with connected free space observed behind C while it
-            // existed. The fabricated-mirror stub above cannot serve here: the mirror ALREADY
-            // EXISTS as E, and splicing a copy beside it can only self-cross (measured: ~10k stub
-            // offers, ~10 survivors, every thin-wall far face homeless). Complete the wrap instead:
-            // a tip cap T between the two faces — [.., E, T, C, ..] or [.., C, T, E, ..] — with the
-            // neighbour wall optionally RESUMED after the return face (the spur springs from its
-            // line and the boundary continues along it). Tip end, tip normal, insertion side and
-            // resume are enumerated; validation + the corner-evidence gate + extent score choose,
-            // as for every other jump.
+            // Wrap completion: when C is the anti-parallel far face of host E within thin-wall
+            // separation and free space wraps behind C, insert a tip cap T between E and C (with
+            // optional neighbour resume) rather than fabricating a duplicate mirror.
             if (antiparallel and wraps_behind and std::abs(c.d + E->d) < 0.35f and E->has_extent)
             {
                 const Eigen::Matrix2f prior_info =
@@ -1598,11 +1487,8 @@ namespace rc::wallmap
                     rc::status::cprintf("[splice]   %s-variant nw=%zu ord=%zu why=%s score=%.2f host=%llu\n",
                                 v.is_stub ? "stub" : "bnd",
                                 v.new_walls.size(), v.ord.size(), why, score, (unsigned long long)host_id);
-                // Minimal overlap only — the old MAJORITY-of-extent bar froze a whole map: a
-                // collinear-MERGED candidate spanning two spaces can never place a majority on one
-                // edge (measured: 8261 valid variants refused, births 5). Wrong placements are now
-                // refused by the ORDER-QUANTIZED global acceptance below, on evidence, not extent
-                // fractions; the local score remains the RANKING among valid variants.
+                // Require minimal overlap (> 0.5 bin) so collinear-merged candidates are not rejected;
+                // order-quantized global acceptance below filters bad placements on evidence.
                 if (ok and score > 0.5f * params.exist_bin_m and better(score, v.new_walls.size()))
                     best_v = Best{score, v.new_walls, v.ord, host_id, v.is_stub};
             }
@@ -1613,29 +1499,17 @@ namespace rc::wallmap
                 rc::status::cprintf("[splice]   no stub variant survived for cand phi=%.3f d=%.3f\n", c.phi, c.d);
             return -1;
         }
-        // ── ORDER-QUANTIZED GLOBAL ACCEPTANCE (user design 2026-09-01) ──────────────────────────
-        // The winner must PAY for its order jump with evidence it newly explains where the two
-        // polygons disagree. Constant cost per +2 edges (geometric prior on polygon order), a
-        // parity surcharge for the odd (chamfer) jump — accumulated unmodelled evidence, not a
-        // local extent fraction, decides.
+        // Order-quantized global acceptance: the winner must pay for its new edges (edge_code_nats)
+        // plus surrendered support using newly explained evidence where the two polygons disagree.
         for (const auto& w : best_v.new_walls) walls.push_back(w);
         {
             const Polygon trial = build_from(best_v.ord);
-            // CURRENCY: a spur is a NARROW, ELONGATED NOTCH of three walls (face, cap, face), and
-            // its disagreement region is the thin wall body itself — which the grid cannot testify
-            // about (grazing traffic carves it fresh-free, so the grid delta goes NEGATIVE on
-            // exactly the real spurs). Matter claims pay in matter currency: the face candidate's
-            // own accumulated point evidence, already in nats. Area claims (every boundary splice)
-            // keep paying in grid nats. The discriminator and the geometry gates remain the guards.
-            const float dnats = best_v.is_stub ? c.evidence() : jump_delta_nats(poly_cur, trial, c.first_ms);   // ONE CURRENCY: bins, not per-point gain
+            // Stub claims pay in candidate bin evidence (thin wall bodies are carved by grazing beams
+            // in the grid); boundary splices pay in grid cell log-odds.
+            const float dnats = best_v.is_stub ? c.evidence() : jump_delta_nats(poly_cur, trial, c.first_ms);   // per-bin currency
             const int dorder = static_cast<int>(best_v.ord.size()) - static_cast<int>(order.size());
-            // A replacement (dorder == 0) changes no order, yet it still pays one pair: the free
-            // version was TRIED and measured — with zero toll a noise-level replacement committed
-            // against a transient baseline and amputated half a flat (IoU 0.865 → 0.460, seed
-            // 1001). The toll is not only an order prior; it is the noise floor of the evidence
-            // comparison itself.
-            // Code length of the lines this move names (Params doc): |dorder| new edges, at least
-            // the replacement's count; an odd jump's extra edge is off-class and names its angle.
+            // Code length of new edges: |dorder| edges floored at replace_code_edges (even replacements
+            // pay a noise floor); an odd jump's extra edge is off-class and pays for its angle too.
             const int new_edges = std::max(params.replace_code_edges, std::abs(dorder));
             const bool off_class = std::abs(dorder) % 2 == 1;
             float cost = static_cast<float>(new_edges) * edge_code_nats(true)
@@ -1660,13 +1534,8 @@ namespace rc::wallmap
                             and std::abs(w->d - w2->d) < 0.3f) { held_by = w2; break; }
                     if (held_by != nullptr)
                     {
-                        // FIX-S: a near-parallel twin HOLDS the host's support only as far as the host's own
-                        // observations agree with the twin's line. The host's information matrix is the
-                        // precision of its line given everything it absorbed, so the Gaussian evidence of
-                        // those observations under the twin's (phi, d) instead of the host's MAP line is
-                        // 1/2 r' I r nats — zero for an identical line, decisive for a 25k-point wall moved
-                        // 17 cm (measured live 2026-10-09: wall 2 replaced by a 3k-point twin at dd=0.17,
-                        // which then slid 1.4 m with the pose). A blanket waiver below 0.3 m was that hole.
+                        // A near-parallel twin holds the host's support only to the extent the host's
+                        // absorbed observations agree with the twin's line: 0.5 * r' * I * r nats.
                         const Eigen::Vector2f r(wrap_pi(w->phi - held_by->phi), w->d - held_by->d);
                         const float ev = 0.5f * r.dot(w->information * r);
                         if (std::isfinite(ev)) surrender += ev;
@@ -1736,15 +1605,9 @@ namespace rc::wallmap
                 float tip_s = corner_s;
                 float bin_nats = 0.f;   // the overshoot's accumulated existence evidence — the wrap's purse
                 int bi = static_cast<int>((corner_s - W.bins_s0) / params.exist_bin_m) + side;
-                // SOLID = observed support ABOVE the seed. Bins grown by extent are filled with the
-                // wall's seed (birth_nats on a confirmed wall) and an untested bin keeps it exactly,
-                // so `>= birth_nats` was true of 6.5 unobserved bins spilling into a doorway — enough
-                // to pay the toll with zero returns. Strictly above ⇒ an untested bin ends the run
-                // and pays nothing. The purse keeps each tested bin's FULL value on purpose: the
-                // 30-nat toll was calibrated in that currency (a confirmed bin holds 2·birth_nats),
-                // and netting the seed out (as surrender does at its own scale) left seed 1001's real
-                // spur with ≤3.1 nats — refused, IoU 0.967 → 0.932. Re-deriving toll and purse in
-                // one currency is review item #10, not this line.
+                // SOLID = observed support strictly above birth_nats (untested bins hold birth_nats
+                // and end the run). The purse keeps each tested bin's full value, matching the
+                // currency of the 30-nat toll.
                 while (bi >= 0 and bi < static_cast<int>(W.exist_bins.size())
                        and W.exist_bins[static_cast<size_t>(bi)] > params.birth_nats)
                 {
@@ -1777,11 +1640,8 @@ namespace rc::wallmap
                 }
                 if (ntot == 0 or static_cast<float>(net) / static_cast<float>(ntot) <= params.stub_free_behind_min)
                     continue;
-                // If the far face ALREADY EXISTS as a mapped wall overlapping this overshoot, the
-                // wrap is not ours to fabricate — a twin mirror beside it can only duplicate and
-                // churn (measured: 6 re-wraps of one wall in a run, each dying against the existing
-                // face, each death leaving a near-parallel spike). That rearrangement belongs to
-                // the global re-derivation.
+                // Skip fabricating a mirror if an anti-parallel mapped wall already overlaps this overshoot;
+                // global re-derivation handles rearranging an existing far face.
                 {
                     bool twin_exists = false;
                     for (const auto& w2 : walls)
@@ -1800,10 +1660,8 @@ namespace rc::wallmap
                     Eigen::Vector2f(1.f / (params.rect_prior_sigma_phi_rad * params.rect_prior_sigma_phi_rad),
                                     1.f / (params.rect_prior_sigma_d * params.rect_prior_sigma_d)).asDiagonal();
                 const std::uint64_t w_id = W.id;
-                // RESUME first: without it the mirror connects to whatever followed the host, and
-                // the wrap commits as an amputation — measured: the mirror ran 4.9 m to the bottom
-                // wall and cut off the west half of the flat (IoU 0.503). The spur is a narrow
-                // notch INTO the neighbouring boundary: that boundary resumes after the mirror.
+                // Try resuming the neighbouring boundary after the mirror first so the spur is a narrow
+                // notch rather than amputating the room beyond it.
                 for (const bool resume : {true, false})
                 for (int tsign : {+1, -1})
                 {
@@ -1882,19 +1740,8 @@ namespace rc::wallmap
                         walls.resize(walls_before);
                         continue;
                     }
-                    // The wrap pays the same order-jump toll as every splice: +4 edges = 2 pairs.
-                    // A marginal wrap (carved grid, few matter cells) no longer enters free, drifts
-                    // and dies — the flap's entry fee.
+                    // Price the wrap in overshoot existence-bin nats plus grid area delta against wrap_code_edges.
                     {
-                        // The wrap pays its +4 order toll in EXISTENCE-BIN nats — the very evidence
-                        // that triggered it. The grid delta is the WRONG currency here: grazing
-                        // aliasing carves a thin wall's own cells fresh-free, so releasing the body
-                        // from the interior went NEGATIVE on exactly the seeds whose spur was real
-                        // (measured: dnats −22..0 while 8 solid bins held ~72 nats). Bins are beam-
-                        // endpoint evidence, immune to cell carving, and stable — no flap re-entry.
-                        // ONE ENERGY: the overshoot's observed support (net of the seed) plus the
-                        // grid's area term — which excludes the cells on the wrap's own lines, so the
-                        // carved thin body no longer votes against a real spur.
                         const float e_grid = jump_delta_nats(poly, p2, 0);
                         const float dnats = bin_nats + e_grid;
                         const float cost = static_cast<float>(params.wrap_code_edges) * edge_code_nats(true);
@@ -1932,10 +1779,8 @@ namespace rc::wallmap
     {
         bool twin = false;
         for (const auto& w2 : walls)
-            // SIGNED thin separation: a genuine mirror's twin lies BEHIND it (w2.d + w.d = +thickness,
-            // by the mirror construction d_M = t0 − d_C); a phantom riding 0.2 m IN FRONT of a
-            // boundary wall has the twin on its far-space side (sum negative) — and its "far space"
-            // sample would be the toured room itself (measured: it shielded a frames=0 phantom).
+            // Signed thin separation: a genuine mirror's twin lies behind it (w2.d + w.d = +thickness > 0);
+            // a negative sum puts the twin on the outward side (phantom in front of a boundary wall).
             if (w2.points_seen > 0
                 and std::abs(wrap_pi(wrap_pi(w2.phi - w.phi) - kPi)) < 0.35f
                 and (w2.d + w.d) > 0.f and (w2.d + w.d) < 0.35f) { twin = true; break; }
@@ -1973,10 +1818,8 @@ namespace rc::wallmap
             if (w->points_seen > 0
                 and std::count(order.begin(), order.end(), order[static_cast<size_t>(i)]) <= 1)
                 return false;
-            // Wrap members are RENT-EXEMPT: a cap or mirror carries no points BY NATURE and its
-            // justification lives in the faces' existence bins — which a removal of cap or mirror
-            // would not surrender (measured: the bench evicted every spur on the carved seeds
-            // through exactly this hole, the carved body cells even PAYING for the eviction).
+            // Exempt wrap members (tip cap between anti-parallel thin twins, or mirror_backed wall):
+            // they carry zero points by nature while their twin faces hold the evidence.
             const auto* wa = find(order[static_cast<size_t>((i + N - 1) % N)]);
             const auto* wb = find(order[static_cast<size_t>((i + 1) % N)]);
             if (w->points_seen == 0                       // a real cap has no points BY NATURE —
@@ -2135,22 +1978,14 @@ namespace rc::wallmap
             }
         }
         last_obs_ts_ = timestamp_ms; last_obs_theta_ = pose.z();
-        // FIX-G2: THE BOUNDED POSE TERM of the per-segment gate (the consensus prior below stays flat). It is the product of
-        // the pose prior (what the estimator believes, pose_cov_eff) and the weak flat prior that keeps the
-        // consensus invertible along directions a scan cannot see: Lambda_p = Lambda_flat + Sigma_pose^-1.
-        // Precisions add, so no gate is ever wider than the pose posterior NOR wider than the flat prior —
-        // a ballooning posterior along an unobserved direction (measured 0.8 m, run_walhit) can no longer
-        // open the segment gate beyond what the consensus and the prior resolve. The old per-segment term
-        // H*pose_cov*H' was the unbounded version of this; the flat constants already existed (cmode_prior_*).
+        // Bounded pose covariance for the per-segment gate: combine pose_cov_eff with the flat prior
+        // (Lam_prior) in covariance form S1 - S1*(S1+S2)^-1*S1 so singular pose covariances stay valid
+        // while unobserved directions stay bounded by cmode_prior_*.
         Eigen::Matrix3f Lam_prior = Eigen::Matrix3f::Zero();
         {
             const float sx = params.cmode_prior_sigma_xy, sa = params.cmode_prior_sigma_phi;
             if (sx > 0.f and sa > 0.f) { Lam_prior(0, 0) = 1.f / (sx * sx); Lam_prior(1, 1) = 1.f / (sx * sx); Lam_prior(2, 2) = 1.f / (sa * sa); }
         }
-        // Combine in COVARIANCE form, (L1+L2)^-1 = S1 - S1 (S1+S2)^-1 S1: exact for a SINGULAR pose covariance
-        // (theta-theta reads 0 in the live recording), where inverting the pose covariance is impossible and a
-        // guard that skips it silently turns this term into the flat prior alone (measured: that made the
-        // per-segment gate 1 m wide and lost the pose on both recordings).
         Eigen::Matrix3f P_prior = Lam_prior.inverse();
         if (pose_cov_eff.allFinite())
         {
@@ -2200,18 +2035,9 @@ namespace rc::wallmap
             }
         }
 
-        // ── CORNER EXPLANATION: the model predicts its own segmenter artifact ─────────────────────
-        // Sequential RANSAC at a corner of the CURRENT polygon can fit one oblique chord through the
-        // tails of the two meeting walls. Such a segment is not evidence of an unmodelled wall — it
-        // is the predictable image of two MODELLED walls under the segmenter. It must neither
-        // associate (it would drag both walls) nor feed candidates (it would accumulate the homeless
-        // oblique mass whose housing was the inclined-wall failure). Signature: the modelled corner
-        // lies within its span, its direction is OBLIQUE to both walls (a mixture direction — a
-        // segment parallel to either wall is real evidence, e.g. a notch face), and the pair of
-        // walls explains one endpoint each while neither explains both. A real CHAMFER shares this
-        // signature and 3-30 points cannot separate them (measured: three likelihood-ratio variants
-        // inert or leaky) — so every silenced chord is preserved in the CORNER RESIDUE ledger, where
-        // a chamfer accumulates persistently for the postprocessing stage; artifacts stay weak.
+        // Corner explanation: suppress oblique segments straddling a modelled corner (one endpoint on
+        // each meeting wall, oblique to both) from associating or spawning candidates, and accumulate
+        // them in corner_residue so real chamfers persist for postprocessing.
         std::vector<char> corner_explained(static_cast<size_t>(S), 0);
         if (not order.empty())
         {
@@ -2276,19 +2102,9 @@ namespace rc::wallmap
                 }
         }
 
-        // ── COMMON-MODE MARGINALISATION ─────────────────────────────────────────────────────────
-        // Every segment in one scan shares ONE pose, so their innovations share a rank-3 component:
-        //     r_s = H_s*delta + eps_s ,  Sigma_joint = blkdiag(Sigma_s^loc) + H*Sigma_p*H'
-        // The gate used only the DIAGONAL 2x2 blocks of that, i.e. it tested S segments against S
-        // copies of one number. There is then no graded failure: when the shared error crosses the
-        // gate width EVERY segment fails in the SAME frame, nothing is left to correct the pose, and
-        // the failure is permanent. Measured 2026-09-18 at the collapse frame: dphi = -5.85, -5.76,
-        // -5.79, -5.77 deg on four walls — a spread of 0.09 deg about a common -5.8. After removing
-        // one SE(2) transform those four residuals are 0.8-1.5 cm and +-0.04 deg, i.e. the segments
-        // were never the problem.
-        // So: estimate the shared delta from the OTHER segments and test each segment against the
-        // residual after it. Leave-one-out is essential — a consensus that includes s would let a
-        // wrong segment explain itself away.
+        // Common-mode marginalisation: estimate the shared SE(2) pose error delta from all OTHER
+        // segments (leave-one-out) so a shared pose error does not fail every segment simultaneously
+        // while keeping each segment unable to explain itself away.
         Eigen::Matrix3f Lam_all = Eigen::Matrix3f::Zero();
         Eigen::Vector3f eta_all = Eigen::Vector3f::Zero();
         std::vector<Eigen::Matrix3f> Lam_s(static_cast<size_t>(S), Eigen::Matrix3f::Zero());
@@ -2296,19 +2112,9 @@ namespace rc::wallmap
         const bool cmode = params.common_mode_gate;
         if (cmode)
         {
-            // The pose prior keeps Lambda invertible along directions this scan cannot see (one
-            // wall, or two parallel walls, leaves a null direction — the prior is the honest answer
-            // there, not a degeneracy to guard against).
-            // ⚠ THE PRIOR ON delta MUST NOT BE THE POSE COVARIANCE. delta IS the pose error; using
-            // Sigma_p as its prior asserts "the pose is already right to within Sigma_p", which is
-            // exactly the claim that failed — the covariance is measured ~3x optimistic and the real
-            // error was 5.8 deg. A tight prior pins delta_hat at 0 and the whole construction
-            // collapses to today's gate. The prior here is deliberately WEAK: its only job is to keep
-            // Lambda invertible along directions this scan cannot see (one wall, or two parallel
-            // walls), where the honest answer is "unknown", not "zero".
-            // FIX-G2: the CONSENSUS prior stays FLAT. Combining it with the pose posterior (G1) was measured
-            // to collapse association on both live recordings: the agent's covariance reads 1-3 mm while
-            // parked, which pins delta at 0 and turns the leave-one-out test into the old gate (:2259 comment).
+            // Keep the consensus prior weak and flat (cmode_prior_*), NOT pose_cov: a tight pose
+            // prior pins delta near 0 and collapses the leave-one-out test back to the diagonal gate.
+            // Its sole role is keeping Lambda invertible along directions the scan cannot observe.
             Eigen::Matrix3f Lp = Eigen::Matrix3f::Zero();
             const float sx = params.cmode_prior_sigma_xy, sa = params.cmode_prior_sigma_phi;
             if (sx > 0.f and sa > 0.f)
@@ -2554,29 +2360,10 @@ namespace rc::wallmap
             if (nearest_idx >= 0 and nearest_chi2 <= params.assoc_chi2)
             {
                 auto& wl = walls[static_cast<size_t>(nearest_idx)];
-                // ── TWIN FUSION UPDATES THE GEOMETRY, NOT THE CONFIDENCE ────────────────────────
-                // A candidate that turns out to BE this wall is not new evidence about it — it is
-                // the same wall seen again, and its returns will be absorbed through the normal
-                // path as soon as they associate. Adding its information block ALSO MIXES TWO
-                // CURRENCIES: a candidate's information is the line fit's own (physical, ~1/sigma^2
-                // per point) while a wall's is accumulated through WallPointFactor's
-                // 0.5*inv_var*pda/N_slot, deflated by the slot's point count. Measured 2026-09-19:
-                // a 232-point candidate carried 3220 units against the wall's whole accumulated
-                // 740 — 13.9 per point versus 0.3, a ~46x ratio — so ONE fusion injected several
-                // times the wall's entire confidence and the carried sigma_d dropped from an honest
-                // 0.028 m to 0.012 m. The corner sigma reads that number, so the layout was being
-                // published on confidence it had not earned.
-                // ⚠ SUPPRESSING THE INFORMATION ENTIRELY IS WRONG, AND MEASURED SO. On a NOTCHED
-                // room a twin candidate covers a DIFFERENT STRETCH of the same wall, so its evidence
-                // is genuinely new and the wall starves without it: the selftest's "polygon re-closed
-                // on the notched room" check went 39 PASS/1 FAIL -> 38/2, worst corner sigma 0.635 m,
-                // Hausdorff 1.012, and the pre-existing Hausdorff failure worsened 0.408 -> 1.681 m.
-                // So the defect is the CURRENCY, not the contribution, and the honest fix is to
-                // convert the candidate's line-fit information into the wall's deflated units
-                // (divide by the publish path's k = 2*sigma_obs^2*N_slot/sigma_sensor^2) rather than
-                // to drop it. WallMap does not know sigma_obs or N_slot, so that conversion needs
-                // plumbing this flag deliberately does not invent.
-                // `twin_fuse_information = false` keeps the mean-only behaviour for experiments.
+                // Fuse a twin candidate into its wall. Note: candidate information is in raw line-fit
+                // units whereas wall information is deflated by WallPointFactor's slot point count;
+                // twin_fuse_information = false keeps the wall's prior information unchanged (experiment).
+                // TODO: convert candidate information into wall units before fusing.
                 if (params.debug_splice)
                     rc::status::cprintf("[twin-fuse] wall %llu info_d %.1f + cand info_d %.1f (cand npts=%d frames=%d) — mean fused, information UNCHANGED\n",
                                 (unsigned long long)wl.id, wl.information(1, 1), c.information(1, 1),
@@ -2639,10 +2426,8 @@ namespace rc::wallmap
         repair_if_crossing();
         try_spur_wraps(fr, timestamp_ms);
         try_down_jumps(fr, timestamp_ms);
-        // Zero-evidence micro-edges: a polygon edge shorter than ~2 grid cells whose wall carries
-        // essentially no observations asserts nothing — contour debris (a dilated stair-step)
-        // kinking the boundary. Its neighbours re-intersect when it goes. Validated with the bias
-        // compensation above (paired A/B).
+        // Prune zero-evidence micro-edges (< 0.2 m, < 50 pts) except spur tip caps between anti-parallel
+        // thin-wall twins, at most one per frame.
         {
             const Polygon pnow = build_polygon();
             if (pnow.closed)
@@ -2654,11 +2439,7 @@ namespace rc::wallmap
                     const auto* w = find(id);
                     if (w == nullptr or w->points_seen >= 50) continue;
                     if (std::count(order.begin(), order.end(), id) != 1) continue;
-                    // A TIP CAP is not debris: a short edge whose two neighbours are anti-parallel
-                    // twins at thin-wall separation is the structural cap of a spur wrap — the
-                    // model's only assertion of where the wall ENDS. It is short BY NATURE and
-                    // rarely collects returns (beams graze the tip edge-on); deleting it un-wraps
-                    // the spur (measured: the wrap died 14 frames after commit, eaten here).
+                    // Exempt spur tip caps (between anti-parallel thin twins): short and low-return by nature.
                     const auto* wa = find(pnow.wall_of_edge[(e + pnow.verts.size() - 1) % pnow.verts.size()]);
                     const auto* wb = find(pnow.wall_of_edge[(e + 1) % pnow.verts.size()]);
                     if (wa != nullptr and wb != nullptr
@@ -2668,12 +2449,8 @@ namespace rc::wallmap
                     break;   // one per frame; the rebuilt polygon decides the next
                 }
         }
-        // A ZERO-EVIDENCE wall whose edge runs through observed free space is refuted structure:
-        // it was never observed (points_seen == 0 ⇒ it has no existence bins for the step-back to
-        // kill — immortal by omission), yet beams provably cross its claimed line. The trial-time
-        // edge-free gate refuses NEW walls on this evidence; this is the same rule applied to
-        // STANDING structure (measured: an oblique frames=0 leftover cut a room corner diagonally
-        // for ever). One per frame; heal_order re-closes the cycle.
+        // Cull standing zero-evidence walls (points_seen == 0, so no existence bins exist) whose edge
+        // runs mostly through connected free space, exempting tip caps and mirror_backed walls (<= 1/frame).
         if (fgrid.ready())
         {
             if (comp_cache_ts_ != timestamp_ms)
@@ -2691,9 +2468,7 @@ namespace rc::wallmap
                                         (unsigned long long)w->id, why2);
                     };
                     if (std::count(order.begin(), order.end(), pz.wall_of_edge[e]) != 1) { skip("dup-in-order"); continue; }
-                    // TIP-CAP exemption (as in the micro-edge cleanup): a cap between anti-parallel
-                    // twins has 0 points BY NATURE — culling it un-wrapped the spur every frame
-                    // (measured: 986 wrap/death flaps in one bench run).
+                    // Exempt tip caps between anti-parallel thin twins (0 points by nature).
                     {
                         const auto* wa = find(pz.wall_of_edge[(e + pz.verts.size() - 1) % pz.verts.size()]);
                         const auto* wb = find(pz.wall_of_edge[(e + 1) % pz.verts.size()]);
@@ -2766,12 +2541,8 @@ namespace rc::wallmap
         // Classes follow the walls: an edge that converged onto a Manhattan direction after being
         // born off it (the tilted-OBB transient) regains its class — and its room factor — here.
         reclassify_all();
-        // GHOST SWEEP — the one order invariant that phi drift can break with no discrete event
-        // following (measured: a 45 m spike corner from a 49-pt ghost 1 m behind the true wall,
-        // whose absence evidence the boundary itself occludes for ever). Scan ONLY for that
-        // signature — adjacent, same-facing, near-parallel, claiming the same span — and retire
-        // the weaker from the cycle. Full heal_order() stays event-driven: running ALL its rules
-        // per frame collapses the wrap/jog machinery's staged insertions (measured: 0.956→0.820).
+        // Ghost sweep: retire the weaker of two adjacent, same-facing, near-parallel walls claiming
+        // the same span (<= 1/frame). Keep full heal_order() event-driven so staged insertions survive.
         for (size_t oi = 0; oi < order.size() and order.size() >= 3; ++oi)
         {
             const auto* A = find(order[oi]);
@@ -2932,12 +2703,8 @@ namespace rc::wallmap
                 const bool suspected = (h >= 1 and h <= 2);            // seen once or twice, unconfirmed
                 const bool contested = (h >= 3 and l < 0.5f);          // returns vs grazing passes disagree
                 if (not suspected and not contested) continue;
-                // The THIN-WALL signature, and only that: free space on two OPPOSITE sides of the
-                // cell. True for every unconfirmed gap along an interior wall (including the deep
-                // tip), false for the fringe of a boundary wall (unknown behind it). The previous
-                // filter — "no confirmed matter nearby" — self-limited: once a stretch confirmed,
-                // its neighbourhood suppressed the remaining gaps of the SAME wall (31/42 held with
-                // periodic holes, and the traced inlet stopped at the first leak).
+                // Thin-wall signature: free space on two opposite sides of the cell (distinguishes
+                // interior wall gaps from boundary fringes that have unknown space behind them).
                 const auto free2 = [&](int di, int dj)
                 { return fgrid.is_free(i + di, j + dj) or fgrid.is_free(i + 2 * di, j + 2 * dj); };
                 const bool thin = (free2(1, 0) and free2(-1, 0)) or (free2(0, 1) and free2(0, -1))
@@ -2951,19 +2718,8 @@ namespace rc::wallmap
     {
         if (not fgrid.ready()) return {};
         const int nx = fgrid.nx, ny = fgrid.ny;
-        // Free-for-flood: free AND not touching matter (one cell of dilation). An 8 cm wall on an
-        // 8 cm grid ALIASES across two cell columns — hits split, neither column confirms, and a
-        // 4-connected flood zigzags through the alternating gaps, truncating the traced inlet at the
-        // first leak. A genuinely traversable corridor is wider than one cell; a free cell whose
-        // 8-neighbourhood holds matter is wall surface, not passage.
-        //
-        // NOTE (bin-informed blocking, TRIED AND REVERTED 2026-09-01): letting walls' solid
-        // existence bins block the flood was measured twice — masking at >= birth_nats let every
-        // young wall's SEEDED bins wall off space wholesale (min IoU 0.931 -> 0.860); masking at
-        // 1.5x birth flapped inside the adoption feedback loop (bins mature -> block -> contour
-        // changes -> re-adoption resets them; 561 deaths in one run) and regressed the short spur
-        // on every seed. A viable version needs a LATCH that survives bin remapping, plus the
-        // downstream adoption trace — see the memory's short-spur campaign note.
+        // Free-for-flood: free and not 8-adjacent to occupied matter (one-cell dilation prevents
+        // 4-connected leaks through 8 cm thin walls aliased across two columns).
         const auto flood_free = [&](int i, int j) -> bool
         {
             if (not fgrid.is_free(i, j)) return false;
@@ -3041,12 +2797,7 @@ namespace rc::wallmap
                 const size_t id = static_cast<size_t>(fgrid.idx(i, j));
                 const float l = fgrid.lodds[id];
                 const bool matter = fgrid.hits[id] >= 3 or l > 1.5f;
-                // FIX-B (Fable, 2026-10-09): free passage is priced in the SAME currency and at the SAME latency as
-                // matter — graded by its log-odds from the first pass — instead of only once is_free (3 passes at
-                // -0.4) is reached, while matter already counts after 2 hits (+1.0 each > 1.5). With that asymmetry,
-                // at frame 2 amputating the unswept half of the seed box always GAINED nats (live run_walhit:
-                // "[down] removing 1 order entries, margin=1.4 nats" ⇒ a half-room locked in for 20 min). Replay,
-                // 21 RNG seeds, live flags: failures 10/21 -> 2/21, the live seed IoU 0.31 -> 0.76.
+                // Price fresh free space by its log-odds from the first pass (matching matter latency).
                 const bool fresh_free = l < 0.f and fgrid.hits[id] < 3 and fgrid.free_ms[id] >= fresh_ref_ms;
                 float w = 0.f;
                 if (matter) w = -std::max(l, 2.f);      // claiming matter as interior costs
@@ -3091,12 +2842,8 @@ namespace rc::wallmap
     {
         if (not trial_.open) return;
         const Polygon pnow = build_polygon();
-        // RE-SCORE THE ORIGINAL QUESTION on the newer grid. Not "is the evolved map better than the
-        // frozen one" — that comparison hands the challenger every splice, birth and death it
-        // happened to earn during the window and the incumbent none, and it showed: the
-        // apartamento's best seed fell 0.975 to 0.898 with deaths going 5 to 217, because a
-        // challenger only has to out-evolve a corpse. The two outlines that were actually in
-        // dispute are re-scored against the grid as it is now. Only the evidence has changed.
+        // Re-score the original disputed outlines (inc_verts vs cha_verts) on the current grid,
+        // keeping the proposal-time non-grid energy terms fixed.
         Polygon pinc; pinc.verts = trial_.inc_verts; pinc.closed = trial_.inc_verts.size() >= 3;
         Polygon pcha; pcha.verts = trial_.cha_verts; pcha.closed = trial_.cha_verts.size() >= 3;
         float var = 0.f;
@@ -3228,13 +2975,8 @@ namespace rc::wallmap
             if (chosen == 0)
             {
                 const Eigen::Matrix2f weak = Eigen::Vector2f(30.f, 15.f).asDiagonal();
-                // The traced contour runs through DILATED free space, ~1.5 cells inside the true
-                // wall; a wall created from it starts with that known bias removed (outward along
-                // its inward normal), and the point factors refine from there. Validated 3-seed
-                // paired A/B (2026-09-01): with this + micro-prune, IoU median 0.917 vs 0.774.
-                // Strict Manhattan: a contour run is stair-stepped by the grid; snap its line to
-                // the nearest Manhattan direction through the run's midpoint before creating the
-                // wall, so re-derivation cannot introduce oblique edges either.
+                // Offset the traced contour outward by 1.5 cells (dilated free space runs inside the wall)
+                // and snap to the nearest Manhattan direction when manhattan_strict is enabled.
                 float phi_w = phi_c, d_w = d_c;
                 if (params.manhattan_strict and theta0_born)
                 {
@@ -3290,11 +3032,9 @@ namespace rc::wallmap
                 created.push_back(conn);
                 return conn.id;
             };
-            // Single forward pass with true MERGING: two DISTINCT near-collinear walls adjacent in
-            // the sequence previously survived (only identical ids were collapsed) and closure
-            // failed on "edges parallel, no corner". Under 2.5 cells of separation — below any
-            // main-line feature — they are one line at grid resolution: the better-supported wall
-            // stands for both.
+            // Single forward pass with merging: collapse adjacent near-collinear walls within
+            // 2.5 cells (below grid resolution), keeping the better-supported wall, so closure
+            // does not fail on parallel adjacent edges.
             std::vector<std::uint64_t> ro;
             const auto push_entry = [&](std::uint64_t id, const Eigen::Vector2f& vj)
             {
@@ -3364,14 +3104,8 @@ namespace rc::wallmap
                 created.push_back(w);
                 id = w.id;
             }
-        // RECTILINEARIZE (strict Manhattan): snapping stair-stepped contour runs to the four
-        // directions leaves ADJACENT PARALLEL runs — build_from finds no corner between parallel
-        // lines and the cycle never closes (measured: closed=0 on 100% of re-derivations,
-        // iou_new=-1 — the primary estimator silently dead since strictness landed). Same-line
-        // neighbours merge; offset parallel neighbours get the implied perpendicular JOG through
-        // their junction; ANTI-parallel neighbours get the implied CAP — the contour thereby
-        // expresses notches and spurs natively, with no splice enumeration. Runs after candidate
-        // promotion so every entry resolves to a real wall.
+        // Rectilinearize after candidate promotion: merge near-collinear parallel runs (< 2.5 cells),
+        // insert perpendicular jogs between offset parallel runs, and insert caps between anti-parallel runs.
         rectilinearize();
         if (new_order.size() > 1 and new_order.front() == new_order.back()) new_order.pop_back();
         if (new_order.size() < 3)
@@ -3380,12 +3114,8 @@ namespace rc::wallmap
         // Adopt iff the new cycle explains the observed free space BETTER (grid IoU) — the global
         // free-energy comparison, evaluated on the evidence both cycles claim to explain.
         for (const auto& w : created) walls.push_back(w);
-        // ── WRAP PRESERVATION: a bin-backed wrapped thin wall (an anti-parallel pair at thin
-        // separation) must SURVIVE adoption. The trace caught a 2904-point, 26-bin face being
-        // discarded by an adoption that improved grid IoU 0.757→0.843 — the area criterion is
-        // blind to thin MATTER. Each lost evidence-backed pair is re-spliced into the contour
-        // cycle as the narrow notch [host, face, cap, face, host] before the comparison: the
-        // contour contributes topology, beam-confirmed walls are not erased for free.
+        // Wrap preservation: transplant any evidence-backed anti-parallel thin pair (>= 500 pts)
+        // missing as a pair from new_order so area-based adoption does not erase thin interior walls.
         {
             const auto near3 = [&](const WallLandmark* x, const WallLandmark* y)
             { return std::abs(wrap_pi(x->phi - y->phi)) < 0.2f and std::abs(x->d - y->d) < 0.3f; };
@@ -3399,9 +3129,8 @@ namespace rc::wallmap
                         or std::abs(fa->d + fb->d) >= 0.5f) continue;
                     const auto* fs = (fa->points_seen >= fb->points_seen) ? fa : fb;
                     if (fs->points_seen < 500) continue;                         // evidence-backed only
-                    // Lost as a PAIR: the new cycle must hold an anti-parallel thin pair matching
-                    // this one. Testing mere MEMBER presence was measured inert — the supported
-                    // face survives as a plain boundary edge while the wrap is gone.
+                    // Check for loss as a PAIR: the new cycle must hold a matching anti-parallel
+                    // thin pair, not just one surviving boundary face.
                     bool pair_present = false;
                     for (size_t k3 = 0; k3 < new_order.size() and not pair_present; ++k3)
                         for (size_t k4 = k3 + 1; k4 < new_order.size() and not pair_present; ++k4)
@@ -3418,9 +3147,8 @@ namespace rc::wallmap
                     if (params.debug_splice)
                         rc::status::cprintf("[wrap-keep?] lost pair (d=%.3f pts=%d / d=%.3f pts=%d) — searching anchor\n",
                                     fa->d, fa->points_seen, fb->d, fb->points_seen);
-                    // Anchor at the SURVIVING member's entry (the measured case); insert the cap
-                    // and the missing face beside it — tip end, cap sign, side and host-resume
-                    // enumerated, validation choosing.
+                    // Anchor at the surviving member's entry and insert the cap and missing face
+                    // beside it, letting polygon validation pick the valid variant.
                     int surv_pos = -1;
                     const WallLandmark* miss = nullptr;
                     for (size_t k3 = 0; k3 < new_order.size() and surv_pos < 0; ++k3)
@@ -3436,11 +3164,8 @@ namespace rc::wallmap
                         continue;
                     }
                     (void)miss;
-                    // TRANSPLANT the old wrap's own sub-path — the pair's cyclic arc (faces plus
-                    // the real cap between them) from the old, VALIDATED cycle — instead of
-                    // fabricating a cap at the missing face's raw extent end (measured: tip -5.83,
-                    // a 6 m slice, 118/128 variants self-crossing). Geometry is inherited;
-                    // orientation and neighbour-resume are enumerated; validation chooses.
+                    // Transplant the pair's validated sub-path (faces plus cap, <= 5 entries) from the
+                    // old cycle, trying orientations and neighbour resume modes until one builds cleanly.
                     int pa = -1, pb = -1;
                     for (size_t k3 = 0; k3 < order.size(); ++k3)
                     {
@@ -3542,11 +3267,7 @@ namespace rc::wallmap
                 }
             return (uni > 0) ? static_cast<float>(inter) / static_cast<float>(uni) : -1.f;
         };
-        // A re-derived cycle can self-cross (a stair-step run snapped onto two lines that meet the
-        // wrong way round). Until 2026-09-03 that failed closure and the cycle was refused unjudged
-        // — the referee found 118 of them on three seeds, some 0.5 IoU better than the incumbent.
-        // Repair it the way the published copy repairs itself: splice out the weakest crossing edge
-        // on a COPY, immediately, until it closes or nothing crosses.
+        // Optionally repair self-crossings on a copy (moving beams/decisions aside to avoid copying them).
         if (params.adopt_repair)
         {
             // The copy needs walls and grid, not the beam store or the decision log: move those
@@ -3571,17 +3292,8 @@ namespace rc::wallmap
         const Polygon pold = build_from(order);
         const float iou_new = grid_iou(pnew);
         const float iou_old = grid_iou(pold);
-        // SURRENDER: observed existence support the new cycle would erase. Counted once per wall
-        // (duplicate rides skipped), only ABOVE the birth seed, and only for walls whose LINE the
-        // new cycle does not hold anywhere. Until 2026-09-03 this was a VETO beside a grid-IoU
-        // margin of 0.02; the forward-model referee caught that judge refusing 127 re-derived
-        // cycles the truth preferred by 0.03-0.09 IoU. It is now a PRICE inside the one energy.
-        // A LINE CAN BE HELD AND STILL BE THROWN AWAY. Until now this asked only whether the new
-        // cycle keeps a wall's LINE anywhere, which a cycle that keeps one metre of a four-metre
-        // partition passes cleanly — and that is precisely how the flat lost three metres of its
-        // dividing wall while the price came out at zero. What is surrendered is support on the
-        // EXTENT that is dropped, so the bins are the unit: a bin whose position falls outside the
-        // span the new cycle holds is erased, and pays what it earned above its birth seed.
+        // Surrender: observed existence support above birth_nats erased by the new cycle (counted once
+        // per wall; per-bin when surrender_by_extent is true, else only when no matching line remains).
         float surrender = 0.f;
         for (auto it = order.begin(); it != order.end(); ++it)
         {
@@ -3622,27 +3334,9 @@ namespace rc::wallmap
         const float e_grid = pnew.closed and pold.closed ? jump_delta_nats(pold, pnew, 0, &e_var) : 0.f;
         const float code   = (static_cast<float>(pnew.verts.size()) - static_cast<float>(pold.verts.size())) * edge_code_nats(true);
         const float dE     = e_grid + support_in - surrender - code;
-        // The incumbent judge: a +0.02 grid-IoU margin protects a healthy incumbent from noise
-        // flapping; an incumbent whose own corner uncertainty fails the publish bar gets no such
-        // protection against a strictly healthier challenger no worse on IoU; and observed support
-        // above the surrender bar may not be erased. MEASURED 2026-09-03: the one energy agrees
-        // with the single-step truth far better (seed 7: 123/125 vs 42/150) and produces a WORSE
-        // map (0.940/0.793/0.919 vs 0.951/0.969/0.943) — a cycle +0.01 better now that creates 28
-        // thinly supported walls is adopted, they die, the cycle flaps. The margin and the veto are
-        // hysteresis that a single-step criterion cannot see.
-        // THE WAIVER, PRICED. What it buys is corner sharpness, and sharpness is a precision, so
-        // the gain has a natural size in nats: a 2-D corner carries two degrees of freedom, and
-        // tightening it from sigma_old to sigma_new is worth 2*ln(sigma_old/sigma_new). The edges
-        // the challenger adds already cost `code` in the same currency. Adopt when the first beats
-        // the second.
-        //
-        // Unpriced — "any improvement at all, however small" — this was the churn. On the
-        // apartamento the waiver fired 30 times on a challenger that moved the IoU by less than a
-        // thousandth and added four edges each time (29.3 nats of code for nothing); the new walls
-        // then died of no support, the down-jump removed the leftovers, and the re-derivation
-        // proposed the very same cycle again. 36 of 38 adoptions had NEGATIVE energy. A strict
-        // inequality on a continuous quantity is not a criterion: two re-derivations always differ
-        // in the fourth decimal, so one of them is always "healthier".
+        // Health waiver: allow adoption without the +0.02 IoU margin when the incumbent fails
+        // publish_corner_sigma and the challenger improves it; when adopt_waiver_priced is true,
+        // require 2*ln(sigma_old/sigma_new) > code.
         float waiver_gain = 0.f;
         if (pnew.closed and pold.closed and pnew.worst_corner_sigma > 0.f
             and pold.worst_corner_sigma > 0.f)
@@ -3652,12 +3346,10 @@ namespace rc::wallmap
             and pold.worst_corner_sigma > params.publish_corner_sigma
             and pnew.worst_corner_sigma < pold.worst_corner_sigma
             and (not params.adopt_waiver_priced or waiver_gain > code);
-        // THE MARGIN, IN NATS (judge 3). dE is a difference of grid evidence, and the grid is not
-        // the truth — a beam grazing a wall carves it fresh-free — so dE carries an error of its
-        // own, and jump_delta_nats now reports it. Adopt only when the improvement is larger than
-        // that error can explain. Judge 0 asks for a fixed slice of an overlap that cannot see a
-        // 0.13 m partition; judge 1 asks for nothing at all over a grid that lies. This asks the
-        // question both were reaching for, and its threshold is measured rather than chosen.
+        // Judge 3 adopts only when dE exceeds adopt_sigma_k * e_sigma (the uncertainty of the
+        // grid evidence difference reported by jump_delta_nats). Judge 2 adopts any closed cycle,
+        // judge 1 requires dE > 0, and judge 0 requires +0.02 grid IoU (or health_waiver) within
+        // adopt_surrender_nats.
         const float e_sigma = std::sqrt(std::max(e_var, 0.f));
         const bool adopt_ok = params.adopt_judge == 3
             ? (pnew.closed and dE > params.adopt_sigma_k * e_sigma)
@@ -3679,10 +3371,7 @@ namespace rc::wallmap
                         pold.worst_corner_sigma, pnew.worst_corner_sigma, waiver_gain, code,
                         health_waiver ? "waived" : "no");
         }
-        // ── ADOPTION-LOSS TRACE: does the adopted cycle LOSE a wrapped thin wall — an
-        // anti-parallel pair at thin separation — that the current cycle holds? Three fence
-        // variants proved the short-spur loss lives HERE, downstream of a solid fence (41/42
-        // latched cells, full frames, spur still gone): catch the discarding adoption in the act.
+        // Debug trace when an adopted cycle drops an anti-parallel thin-wall pair.
         if (params.debug_splice and adopt_ok)
         {
             const auto pairs_of = [&](const std::vector<std::uint64_t>& ord)
@@ -3718,16 +3407,8 @@ namespace rc::wallmap
             }
         }
         referee("adopt", adopt_ok, dE, 0.f, code, pold.verts, pnew.verts);
-        // ── THE SEQUENCE JUDGE ───────────────────────────────────────────────────────────────────
-        // Every judge above asks one question of one step, and the measurement says no such judge
-        // can work here: room 32 escapes a 36° error through a step worth 2.5 nats against a 33-nat
-        // standard deviation — indistinguishable from noise, and right. The incumbent judge refuses
-        // it, the energy judge takes it only because it refuses almost nothing, and a significance
-        // margin refuses it precisely because it is calibrated. So stop asking the step to justify
-        // itself and ask the SEQUENCE: adopt on trial, run the map on it, and keep it only if it
-        // still explains the grid better once the robot has looked again. The verdict is then
-        // passed on evidence that did not exist when the proposal was made, which is the one thing
-        // a per-step test can never have.
+        // Trial adoption: if the primary judge declines a closed cycle with dE > 0 and no trial is
+        // open, snapshot the incumbent and re-evaluate inc_verts vs cha_verts after trial_frames.
         bool trial_open_now = false;
         if (not adopt_ok and params.trial_adoption and not trial_.open
             and pnew.closed and pold.closed and dE > 0.f)
@@ -3955,11 +3636,7 @@ namespace rc::wallmap
         // Stored beams move with the frame: p' = R(−rot)(p − c).
         const Eigen::Matrix2f Rb = rot2(-rot);
         for (auto& b : beams) { b.o = Rb * (b.o - c); b.d = Rb * b.d; }
-        // The free-space grid moves with the frame too — until 2026-09-03 it did not, and every
-        // grid read after the agent's one-shot re-anchor (the stub discriminator, jump_delta_nats,
-        // frontiers, the re-derivation, level 2) was off by (c, rot). The bench never re-anchors,
-        // so it never showed. Resampled nearest-cell into a grid of the same size centred on the
-        // new origin: old point of a new cell centre p' is R(rot) p' + c.
+        // Resample the free-space grid into the re-anchored frame: old point p = R(rot) * p' + c.
         if (fgrid.ready())
         {
             FreeGrid g2;
