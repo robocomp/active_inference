@@ -193,33 +193,24 @@ static int proposal_nodes()
     return n;
 }
 
-/// room_concept accepts the proposal (Task 6 writes `state`), and the next cycle reads the verdict: the staging is committed.
-static bool accept(Fix &f)
+/// room_concept's accepted verdict as Task 20 writes it: the accepted T(P <- K) = the prior on the edge, and the fit's covariance
+/// (variances of x, y, yaw: as tight or loose as the pose the test proposed with).
+static bool accept(Fix &f, const Eigen::Vector3f &var = {0.04f, 0.04f, 0.01f})
 {
     auto n = live->get_node("proposal_room_3");
     if (not n) return false;
-    live->add_or_modify_attrib_local<state_att>(n.value(), std::string("accepted"));
-    live->update_node(n.value());
-    return f.sw.step() == ltsm::RoomSwap::Event::Accepted;
-}
-
-/// room_concept's accepted verdict as Task 20 writes it: the accepted T(P <- K) = the prior on the edge, and the fit's covariance.
-static void accept_with_fit(Fix &f)
-{
-    auto n = live->get_node("proposal_room_3");
-    if (not n) return;
     const auto par = live->get_attrib_by_name<parent_att>(n.value()).value_or(0);
     const auto e = live->get_edge(par, n->id(), "RT");
     const auto m = e.has_value() ? live->get_rt_api()->get_edge_RT_as_rtmat(e.value()) : std::nullopt;
-    if (not m.has_value()) return;
+    if (not m.has_value()) return false;
     std::vector<float> cov(36, 0.f);
-    cov[0] = 0.04f; cov[7] = 0.04f; cov[35] = 0.01f;
+    cov[0] = var.x(); cov[7] = var.y(); cov[35] = var.z();
     live->add_or_modify_attrib_local<rt_translation_att>(n.value(), std::vector<float>{(float)m->translation().x(), (float)m->translation().y(), 0.f});
     live->add_or_modify_attrib_local<rt_rotation_euler_xyz_att>(n.value(), std::vector<float>{0.f, 0.f, (float)std::atan2(m->linear()(1, 0), m->linear()(0, 0))});
     live->add_or_modify_attrib_local<rt_covariance_att>(n.value(), std::move(cov));
     live->add_or_modify_attrib_local<state_att>(n.value(), std::string("accepted"));
     live->update_node(n.value());
-    f.sw.step();
+    return f.sw.step() == ltsm::RoomSwap::Event::Accepted;
 }
 
 static Mat::RTMat se2(double x, double y, double th)
@@ -623,7 +614,7 @@ int main(int argc, char **argv)
         mem_node("object", "r3_door_old", K, ex, ey, std::atan2(face_truth.linear()(1, 0), face_truth.linear()(0, 0)) + 0.01, std::nullopt, {}, "door");
         Fix f;
         f.sw.swap(3, pose_tight(), live_P);
-        accept(f);
+        accept(f, pose_tight()[0].S.diagonal());
         f.sw.on_room_left("room_3");
         check(not mem->get_node("r3_door_3").has_value() and passage_count() == 1, "no new face: the existing one is adopted");
         const auto d = mem->get_node("r3_door_old");
@@ -647,7 +638,7 @@ int main(int argc, char **argv)
                  std::atan2(face_truth.linear()(1, 0), face_truth.linear()(0, 0)) + M_PI, std::nullopt, {}, "door");
         Fix f;
         f.sw.swap(3, pose_tight(), live_P);
-        accept(f);
+        accept(f, pose_tight()[0].S.diagonal());
         f.sw.on_room_left("room_3");
         check(not mem->get_node("r3_door_3").has_value(), "adopted although turned by pi");
         const auto T = mem->get_inner_eigen_api()->get_transformation_matrix("r3_room_3", "r3_door_old");
@@ -667,7 +658,7 @@ int main(int argc, char **argv)
         mem_node("object", "r3_door_far", K, face_truth.translation().x() + 2.0, face_truth.translation().y(), 0.0, std::nullopt, {}, "door");
         Fix f;
         f.sw.swap(3, pose_tight(), live_P);
-        accept(f);
+        accept(f, pose_tight()[0].S.diagonal());
         f.sw.on_room_left("room_3");
         check(mem->get_node("r3_door_3").has_value(), "a new face was written");
         const auto pw = only_passage();
@@ -685,7 +676,7 @@ int main(int argc, char **argv)
         put_edge(*mem, mem->get_node("r2_room_2").value().id(), mem->get_node("r2_door_3").value().id(), 4, 2, M_PI);
         Fix f;
         f.sw.swap(3, pose_tight(), live_P);
-        accept(f);
+        accept(f, pose_tight()[0].S.diagonal());
         f.sw.on_room_left("room_3");
         const auto [e, dth] = seam_err(truthA);
         check(e < 0.05 and dth < 0.05, "theta = pi door: seam within 5 cm / 0.05 rad (" + std::to_string(e) + ", " + std::to_string(dth) + ")");
@@ -696,7 +687,7 @@ int main(int argc, char **argv)
         reset(); build_memory(true); build_live(true);
         Fix f;
         f.sw.swap(3, pose_tight(), live_P);
-        accept(f);
+        accept(f, pose_tight()[0].S.diagonal());
         f.sw.on_room_left("room_3");
         // truth: T(K<-robot) T(robot<-P) T(P<-L), T(P<-L) from the L<->twin passage faces
         const Mat::RTMat truthB = se2(1.0, 2.0, 0.3) * se2(1.0, 2.0, -0.3) * (se2(1.0, 0.0, 1.0) * se2(4.0, 2.0, 0.0).inverse());
@@ -736,7 +727,7 @@ int main(int argc, char **argv)
                  std::atan2(face_truth.linear()(1, 0), face_truth.linear()(0, 0)), std::nullopt, {}, "door");
         Fix f;
         f.sw.swap(3, pose_tight(), live_P);
-        accept(f);
+        accept(f, pose_tight()[0].S.diagonal());
         f.sw.on_room_left("room_3");
         const auto T = mem->get_inner_eigen_api()->get_transformation_matrix("r3_room_3", "r3_door_old");
         const double now = T ? (T->translation() - face_truth.translation()).head<2>().norm() : 1e9;
@@ -759,7 +750,7 @@ int main(int argc, char **argv)
         live->update_node(P);
         Fix f;
         f.sw.swap(3, pose_tight(), live_P);
-        accept(f);
+        accept(f, pose_tight()[0].S.diagonal());
         f.sw.on_room_left("room_3");
         const auto [e, dth] = seam_err(truthA);
         // K_from_L = K_from_P * mouth^-1 with the mouth moved by 0.3 m along L's x => the seam moves by ~0.3 m
@@ -813,7 +804,7 @@ int main(int argc, char **argv)
         passage("passage_7", mem->get_node("r2_door_3")->id(), mem->get_node("r3_door_5")->id());
         Fix f;
         check(f.sw.swap(3, pose_k(), live_P), "swap accepted");
-        accept_with_fit(f);
+        accept(f);
         check(f.sw.state() == ltsm::RoomSwap::State::Adopted, "accepted: Adopted");
         const auto m = DSR::DSRGraph::get_node_edges_by_type(only_passage().value(), "match");
         const auto has = [&](const char *n) { const auto d = mem->get_node(n); return d.has_value() and std::ranges::any_of(m, [&](const auto &e) { return e.to() == d->id(); }); };
@@ -829,7 +820,7 @@ int main(int argc, char **argv)
         passage("passage_7", mem->get_node("r2_door_3")->id(), f9);
         Fix f;
         check(f.sw.swap(3, pose_k(), live_P), "swap accepted");
-        accept_with_fit(f);
+        accept(f);
         const auto m = DSR::DSRGraph::get_node_edges_by_type(only_passage().value(), "match");
         const auto has = [&](const char *n) { const auto d = mem->get_node(n); return d.has_value() and std::ranges::any_of(m, [&](const auto &e) { return e.to() == d->id(); }); };
         check(passage_count() == 1 and m.size() == 2 and has("r2_door_3") and has("r9_door_1"), "the passage keeps its own two rooms (r2, r9), no face of K added");
