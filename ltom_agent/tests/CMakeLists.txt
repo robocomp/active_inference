@@ -52,6 +52,15 @@ target_link_libraries(test_recall_publisher
   ${STATIC_LIBS} ${SPECIFIC_LIBS} ${QT_LIBRARIES} ${Ice_LIBRARIES})
 set_target_properties(test_recall_publisher PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
 
+# The reading side: recall candidates off ltom's recall nodes (common/recall_match/recall_candidates.h). Private DDS domain 65.
+add_executable(recall_candidates_test recall_candidates_test.cpp)
+target_compile_definitions(recall_candidates_test PRIVATE LTOM_ROOT_JSON="${CMAKE_CURRENT_LIST_DIR}/ltom_root.json")
+target_include_directories(recall_candidates_test PRIVATE ../../common $ENV{ROBOCOMP}/classes)
+target_link_libraries(recall_candidates_test
+  ${LIBS} dsr_core dsr_gui dsr_api fastcdr fastdds osgDB OpenThreads Eigen3::Eigen QGLViewer-qt6 Qt6OpenGLWidgets
+  ${STATIC_LIBS} ${SPECIFIC_LIBS} ${QT_LIBRARIES} ${Ice_LIBRARIES})
+set_target_properties(recall_candidates_test PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+
 add_executable(test_pref_publisher test_pref_publisher.cpp ../src/pref_publisher.cpp ../src/human.cpp ../src/repertory.cpp)
 target_compile_definitions(test_pref_publisher PRIVATE LTOM_ROOT_JSON="${CMAKE_CURRENT_LIST_DIR}/ltom_root.json")
 target_include_directories(test_pref_publisher PRIVATE ../../common $ENV{ROBOCOMP}/classes)

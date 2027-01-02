@@ -571,7 +571,7 @@ void SpecificWorker::initialize()
 			{"ricoh", params.BORESIGHT_YAW_RICOH}};
 		for (const auto& [cam, yaw] : boresights)
 		{
-			auto cn = G->get_node(cam);
+			auto cn = G->get_node_info(cam);
 			auto bn = G->get_node("body");
 			if (not cn.has_value() or not bn.has_value()) continue;   // ALWAYS check (CLAUDE.md)
 			const auto e = G->get_edge(bn.value().id(), cn.value().id(), "RT");
@@ -706,7 +706,7 @@ void SpecificWorker::initialize()
 		// Cold start: no driver has spoken yet, so there is no model to carry and the sensor
 		// fields stay ABSENT — which the schema defines as "unknown, keep your own constant",
 		// not as zero. They fill in as soon as a driver advertises one.
-		if (G->get_node(ad.node).has_value())
+		if (G->has_node(ad.node))
 		{
 			write_media_descriptor(ad.node, media_.descriptor_json(ad.keys));
 			qInfo() << "[Media] descriptor advertised on" << ad.node << ":"
@@ -895,7 +895,7 @@ void SpecificWorker::check_robot_identity()
 	if (robot_identity_checked_ or shutting_down_.load() or robot_name.empty())
 		return;
 	robot_identity_checked_ = true;
-	if (auto s = G->get_node(robot_name); s.has_value() and s->id() != canonical_robot_id_)
+	if (auto s = G->get_node_info(robot_name); s.has_value() and s->id() != canonical_robot_id_)
 		qWarning() << "[graph] robot node" << QString::fromStdString(robot_name) << "has unexpected id"
 		           << s->id() << "(expected" << canonical_robot_id_
 		           << ") — likely a stale node from an unclean previous exit; stop agents with SIGTERM, "
@@ -1559,7 +1559,7 @@ void SpecificWorker::build_media_groups()
 	const auto add_plane = [this](MediaGroup& g, std::string node,
 	                              const RoboCompMediaPlaneDDS::MediaPlaneDDSPrxPtr* prx)
 	{
-		if (not G->get_node(node).has_value())
+		if (not G->has_node(node))
 		{
 			qInfo() << "[MediaNeg]" << QString::fromStdString(g.tag) << ": no"
 			        << QString::fromStdString(node)
@@ -1861,7 +1861,7 @@ void SpecificWorker::open_stream_viewer(std::uint64_t node_id, const std::string
 	// lidar nodes (helios/bpearl). Each viewer builds its OWN subscriber via the shared factory here on
 	// the main thread (the required consumer pattern) and polls it itself.
 	std::string node_name;
-	if (auto n = G->get_node(node_id); n.has_value())
+	if (auto n = G->get_node_info(node_id); n.has_value())
 		node_name = n->name();
 	qInfo() << "[view-data] request for node" << QString::fromStdString(node_name)
 	        << "id" << node_id << "type" << QString::fromStdString(type);
@@ -2426,15 +2426,15 @@ std::string SpecificWorker::mount_overlay_path() const
 void SpecificWorker::apply_mount_overlay()
 {
 	namespace mo = rc::mount;
-	if (not G->get_node("body").has_value()) { qWarning() << "[mount] overlay: no body node"; return; }
+	if (not G->has_node("body")) { qWarning() << "[mount] overlay: no body node"; return; }
 	// ★ The callables are STORED (persist reuses them at shutdown): they capture `this` only and re-fetch
 	//   the body node and the RT api on every call. Never capture a stack local here.
 	const mo::EdgeIO io{
 		[this](const std::string& s) -> std::optional<mo::Mount>
 		{
-			auto bn = G->get_node("body");
+			auto bn = G->get_node_info("body");
 			if (not bn.has_value()) return std::nullopt;
-			auto cn = G->get_node(s);
+			auto cn = G->get_node_info(s);
 			if (not cn.has_value()) return std::nullopt;                // ALWAYS check (CLAUDE.md)
 			const auto e = G->get_edge(bn.value().id(), cn.value().id(), "RT");
 			if (not e.has_value()) return std::nullopt;
@@ -2449,7 +2449,7 @@ void SpecificWorker::apply_mount_overlay()
 		[this](const std::string& s, const mo::Mount& m)
 		{
 			auto bn = G->get_node("body");
-			auto cn = G->get_node(s);
+			auto cn = G->get_node_info(s);
 			auto rt = G->get_rt_api();
 			if (not bn.has_value() or not cn.has_value() or not rt) return;
 			// STATIC, NOT TIMESTAMPED: an extrinsic, not a state (see the boresight block above).

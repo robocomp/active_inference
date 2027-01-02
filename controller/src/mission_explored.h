@@ -27,10 +27,10 @@ namespace rc::mission
 /// that name, else the node that used to wear it), then read from that node.
 [[nodiscard]] inline std::optional<double> explored_belief(DSR::DSRGraph &G, const RoomAliases &aliases, const std::string &room)
 {
-    if (const auto live = G.get_node(room); live.has_value()) return explored_belief(G, room);
+    if (const auto live = G.get_node_info(room); live.has_value()) return explored_belief(G, room);
     const auto id = room_id_named(aliases, std::nullopt, room);
     if (not id.has_value()) return std::nullopt;
-    const auto node = G.get_node(*id);
+    const auto node = G.get_node_info(*id);
     return node.has_value() ? explored_belief(G, node->name()) : std::nullopt;
 }
 }   // namespace rc::mission

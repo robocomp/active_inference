@@ -1,6 +1,6 @@
 // Build (from room_concept/):
 //   g++ -std=c++23 -O2 -Isrc -I/usr/include/eigen3 tools/boxed_in_handoff_test.cpp src/layout_explorer.cpp \
-//       src/wall_map.cpp src/wall_segmenter.cpp -o /tmp/bih && /tmp/bih
+//       src/wall_map*.cpp src/wall_segmenter.cpp -o /tmp/bih && /tmp/bih
 //
 // Task X: a proto room right after birth, gainful standpoints all OUTSIDE the robot's grid component ("boxed in" by the
 // furniture layer). The handoff must publish the best candidate's OWN gain (in nats), never 0 — the controller's

@@ -33,7 +33,7 @@ std::optional<ForgetPlan> plan_forget(DSR::DSRGraph &mem, const std::string &roo
     std::deque<std::uint64_t> frontier{r->id()};
     const auto take = [&](std::uint64_t id)
     {
-        const auto c = mem.get_node(id);
+        const auto c = mem.get_node_info(id);
         if (not c.has_value() or c->type() == "root" or c->type() == "room") return;   // never another room
         if (in.insert(id).second) frontier.push_back(id);
     };
@@ -71,7 +71,7 @@ int forget(DSR::DSRGraph &mem, const ForgetPlan &plan)
     int removed = 0;
     const auto drop = [&](std::uint64_t id, std::string_view what)
     {
-        const auto n = mem.get_node(id);
+        const auto n = mem.get_node_info(id);
         if (not n.has_value()) return;
         const std::string name = n->name();
         if (mem.delete_node(id))

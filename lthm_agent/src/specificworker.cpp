@@ -122,7 +122,7 @@ void SpecificWorker::initialize()
         qFatal("lthm_agent needs [Agent.dsr] (the live graph, domain 0) and [Agent.lthm] (the memory graph, domain 7)");
     if (G.get() != G_dsr.get())
         qFatal("G does not alias the \"dsr\" graph: the [Agent.*] sub-tables are read in sorted order, \"dsr\" must stay first");
-    if (not G_memory->get_node("root").has_value())
+    if (not G_memory->has_node("root"))
         qFatal("the memory graph has no \"root\" node: check lthm_root.json and that the agent runs from its component root");
 
     // Heavy payloads are never read here.

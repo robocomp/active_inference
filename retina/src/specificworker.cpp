@@ -375,9 +375,8 @@ void SpecificWorker::initialize()
         rc::PerceptionWorker::Config wcfg;
         wcfg.name             = "zed";
         wcfg.perf_log         = params.PERF_LOG;
-        // Poll granularity for the pull loop, NOT a rate limit — a cycle that finds a frame runs at its
-        // own cost and never sleeps. At 15 ms this WAS the limiter once SAM2 came off: 25.3 ms of work
-        // against a 25 ms camera still gave a 49 ms loop, because a near-miss cost a full 15 ms sleep.
+        // Poll granularity for the pull loop, not a rate limit: a cycle that finds a frame runs
+        // immediately without sleeping.
         wcfg.target_period_ms = params.ZED_THREAD_PERIOD_MS;
         if (!zed_worker_->start(std::move(zed_stages), wcfg, [zed_src]() { return (*zed_src)(); }))
         {
@@ -456,21 +455,15 @@ void SpecificWorker::initialize()
             // Capture what the detector rejects. Costs one comparison per model row — the rows are
             // computed regardless of the threshold, so nothing extra is inferred.
             seg360->processor().set_probe_floor(params.YOLO_PROBE_FLOOR);
-            // Selective pass over the panorama. The 360 seg is this component's single largest GPU
-            // block (32 ms measured, 52% of the ricoh worker) and most of what it re-describes each
-            // frame has not changed. Round-robin keeps every direction on a guaranteed revisit period.
+            // Selective round-robin pass over the panorama strips to limit GPU load while guaranteeing
+            // every direction a bounded revisit period.
             seg360->set_strips_per_frame(params.RICOH_YOLO_STRIPS_PER_FRAME, ricoh_strips_);
             ricoh_stages.push_back(std::move(seg360));
         }
         if (params.RICOH_PUBLISH_MASKS)
-        // ── ADE20K on the SAME scheduled strip (Ricoh.semantic_enabled) ───────────────────────────
-        // ★THIS IS WHAT GIVES cabinet_concept AND hood_concept A PERIPHERAL CHANNEL AT ALL. Their labels
-        // come from YOLO-sem (class_id = 1000 + ade_id), and the ricoh's YOLO-seg accepted_labels holds
-        // neither "cabinet" nor "hood" — so gather() could never match a slice for them and their ricoh
-        // code, shared or not, was unable to fire once. Affordable because the round-robin freed ~20 ms:
-        // seg went 32.0 -> 12.2 ms measured, leaving ~38 of the 50 ms budget.
-        // Order matters: seg ADVANCES the shared strip window, this READS it, BearingStage runs last and
-        // turns every mask — YOLO-seg's and the semantic ones alike — into an azimuth.
+        // ADE20K pass on the scheduled strip (gives cabinet_concept and hood_concept a peripheral
+        // channel with class_id = 1000 + ade_id). Order matters: SegStage advances the shared strip
+        // window, this stage reads it, and BearingStage runs last to turn all masks into azimuths.
         if (params.RICOH_SEMANTIC_ENABLED and not params.SEMANTIC_SEG_MODEL_PATH.empty())
         {
             rc::semantic::YoloSemanticProcessor::Config scfg;
@@ -595,8 +588,6 @@ void SpecificWorker::initialize()
         }
     }
 
-    // Perception-rate regulator: floor = the user-configured pose decimation, ceiling =
-
     // All DSR semantic_grid exports (masks). Relayout is injected so the publisher stays
     // decoupled from the GUI (graph_viewers).
     graph_publisher_ = std::make_unique<GraphPublisher>(
@@ -606,12 +597,8 @@ void SpecificWorker::initialize()
     // Mask dump: the publisher copies what it publishes ONLY when the ZedDump will write it.
     graph_publisher_->set_capture_zed_masks(zed_frame_dump_.wants_masks());
 
-    // Decoupled render timer: only worth running when the 3D viewer exists. 50 ms (20 Hz) matches the
-    // viewer's repaint throttle, giving a stable 20 Hz refresh without re-running perception faster.
-    // Created stopped; started in Operating (so graph reads happen only after the join completes).
-    // Was gated on the 3-D GL widget existing; that widget now lives in the `viewer3d` agent, but this
-    // timer also drives the ricoh popup, the ZED window and the publish-hold watchdog — so it is
-    // unconditional. Gating it on a widget that moved out would have silently stopped all three.
+    // Unconditional 50 ms (20 Hz) render timer driving the Ricoh popup, ZED window, and publish-hold
+    // watchdog. Created stopped and started in Operating so graph reads happen only after join.
     {
         render_timer_ = std::make_unique<QTimer>(this);
         render_timer_->setInterval(50);
@@ -776,23 +763,10 @@ void SpecificWorker::initialize()
 
     restore_window_settings();
 
-    // ── WHAT THIS AGENT IS ACTUALLY RUNNING ────────────────────────────────────────────────────
-    //
-    // ★PUBLISHED AT THE END OF initialize(), NOT WHERE THE CONFIG IS PARSED. This agent's own keys
-    // are settled much earlier, but the SHARED presence unit reads its sixteen [Presence.*]/[Owns.*]
-    // keys when the coordinator is configured, further down this same function. Publishing before
-    // that armed the unread sweep on a registry those sixteen had not reached yet, and named every
-    // one of them "in the file, read by nothing" - confident false positives from the one check whose
-    // whole value is that it does not cry wolf. The rule is general: publish when the LAST reader has
-    // run, which is the end of startup, not the end of parsing.
-    //
-    // Prints only the DELTAS - values differing from the code default, plus every A/B arm even at its
-    // default - and writes the full table to etc/config_effective.csv, this run's own record of which
-    // arm it was. Config is read once at startup, so a file's mtime never says which run used it.
-    //
-    // declare_complete() CLAIMS that every config key this agent reads goes through a Reader, and it
-    // ARMS the unread sweep; check_registry_complete.sh retina is the grep that keeps the claim
-    // honest. Re-run it whenever a config read is added.
+    // Publish effective config deltas and etc/config_effective.csv at the end of initialize(), after
+    // presence_coordinator_.configure() and all other config readers have run, so the unread-key sweep
+    // sees every registered key. declare_complete() asserts every read goes through a Reader (checked
+    // by check_registry_complete.sh retina).
     rc::cfg::exempt_generated_prefixes();
     rc::cfg::registry().declare_complete("retina");
     rc::cfg::Reader(configLoader, "retina").publish("etc/config_effective.csv");
@@ -916,13 +890,9 @@ void SpecificWorker::on_render_tick()
                     if ((ricoh_model_overlay_enabled_ or ricoh_lidar_overlay_enabled_)
                         and ricoh_model_overlay_ and ricoh_scene_.valid)
                     {
-                        // FIX 2026-09-07: ricoh_scene_.room_T_ricoh was resolved by process_scene_frame()
-                        // at frame_ts_ms=0 ("latest" — see its comment), decoupled from when THIS
-                        // panorama (rres->frame.stamp) was actually captured. That mismatch is exactly
-                        // the offset reported between the projected model/lidar wireframe and the
-                        // panorama during motion. Recompute at the panorama's own capture stamp instead
-                        // (same forward pose-extrapolation the ZED masks path already gets); fall back
-                        // to the cached "latest" pose only if that resolution fails.
+                        // Resolve room_T_ricoh at this panorama's capture stamp using forward pose
+                        // extrapolation (matching the ZED masks path), falling back to the cached
+                        // latest pose in ricoh_scene_.room_T_ricoh only if stamp resolution fails.
                         Mat::RTMat room_T_ricoh_draw = ricoh_scene_.room_T_ricoh;
                         bool ricoh_pose_resolved_at_stamp = false;
                         if (robot_T_ricoh_.has_value())
@@ -936,12 +906,8 @@ void SpecificWorker::on_render_tick()
                                 ricoh_pose_resolved_at_stamp = true;
                             }
                         }
-                        // TEST 2026-09-07: quantify (a) whether the at-stamp resolution is actually firing
-                        // or silently falling back to the stale "latest" pose, (b) how far apart the two
-                        // poses are (the fix's actual effect size), and (c) the pipeline latency between
-                        // the panorama's OWN capture stamp and wall-clock "now" -- if THAT is large, the
-                        // remaining offset may be decode/DDS lag baked into ricoh_omni_dds's stamp_ms
-                        // itself, which no pose-interpolation fix downstream can correct.
+                        // Throttled (3 s) diagnostic comparing stamp-resolved vs latest Ricoh pose
+                        // (translation, yaw, pixel shift) and pipeline lag from panorama stamp to now.
                         {
                             static std::int64_t last_diag_ms = 0;
                             const std::int64_t now_ms = QDateTime::currentMSecsSinceEpoch();
@@ -979,15 +945,10 @@ void SpecificWorker::on_render_tick()
                             ricoh_model_overlay_->draw(pano, ricoh_scene_.boxes, room_T_ricoh_draw,
                                                        ricoh_scene_.poly_x, ricoh_scene_.poly_y, ricoh_scene_.room_height);
                     }
-                    // Monocular-depth ramp UNDER the seg silhouettes: it is a dense full-band layer, so
-                    // drawing it last would bury the detections. Per-strip normalised with the seam
-                    // lines drawn — see depth_processor.h for why it must not be read across a seam.
-                    // ★The RoomΔ overlay below is NOT part of this block. The room envelope is a purely
-                    // geometric prediction — it needs the polygon and the ricoh pose, and nothing from
-                    // the monocular model — so nesting it under the Depth toggle (as it was) made the
-                    // button silently inert whenever Depth was OFF or the LiDAR anchor was missing,
-                    // while the ZED window's identical button kept working. Only mode 2 (DIFF) has a
-                    // real dependency on the model, and it states it for itself.
+                    // Monocular-depth ramp drawn under seg silhouettes (per-strip normalised; see
+                    // depth_processor.h). Keep the RoomΔ overlay below independent of the Depth toggle:
+                    // mode 1 (predicted) needs only the room polygon and Ricoh pose; only mode 2 (diff)
+                    // depends on an anchored monocular depth map.
                     auto* dp = dynamic_cast<rc::DepthStage*>(ricoh_worker_->stage("depth"));
                     rc::depth::DepthMap shown;
                     bool have_model = false, corrected = false;
@@ -1005,16 +966,9 @@ void SpecificWorker::on_render_tick()
                             shown.log_depth = rres->depth->log_depth.clone();   // never touch the worker's buffer
                             const int sw = (shown.n_strips > 0) ? shown.log_depth.cols / shown.n_strips
                                                                 : shown.log_depth.cols;
-                            // ★Offset INTERPOLATED across azimuth, not applied per-view as a step.
-                            // b is fitted per view but the ROOM is continuous, so a piecewise
-                            // constant correction puts a discontinuity at every seam whose size is
-                            // exactly |b_i − b_{i+1}| — measured ~0.10 log ≈ a 10% depth step, which
-                            // is what survives after the big per-view jumps are removed. Treating
-                            // each b as SAMPLED AT ITS VIEW CENTRE and lerping circularly between
-                            // neighbours makes the field continuous by construction while still
-                            // reproducing the fitted value at each centre. This is display
-                            // smoothing over a quantity that is genuinely per-image, so it belongs
-                            // here at compose time and NOT in anything that feeds a belief.
+                            // Circularly interpolate per-view anchor offset b across azimuth between
+                            // view centres to avoid step discontinuities at strip seams (display
+                            // smoothing only; never fed into beliefs).
                             const int nv = std::max(1, shown.n_strips);
                             for (int y = 0; y < shown.log_depth.rows; ++y)
                             {
@@ -1053,19 +1007,11 @@ void SpecificWorker::on_render_tick()
                     cv::Mat room_log_range;          // metric ln(range); feeds the hover readout
                     if (ricoh_room_mode_ != 0 and dp and ricoh_scene_.valid)
                     {
-                        // CameraAPI carries the node's projection model AND its azimuth
-                        // sign/offset, so ray_from_pixel() is correct for whichever model the
-                        // ricoh declares, and it declares EQUIRECTANGULAR (shadow.json:520,
-                        // p3bot.json:1320), so that is the map used here. ⚠ The SIMULATOR does not
-                        // agree: webots-p3bot/protos/P3Bot.proto and webots-shadow/protos/
-                        // Shadow.proto render the 360 cameras with projection "cylindrical", whose
-                        // rows go as tan(elevation) instead of the angle. Azimuth is identical, so
-                        // the corner channel works either way and nobody noticed; elevation is not.
-                        // On the real Theta it is equirectangular — a cylindrical fit was tried and
-                        // did not work — so the mismatch is simulation-only, and anything that
-                        // depends on ELEVATION must settle it before trusting a bench result.
-                        // (This comment previously asserted the node declares cylindrical: it does
-                        // not. Corrected 2026-09-03.)
+                        // CameraAPI uses the projection model declared on the ricoh node
+                        // (EQUIRECTANGULAR in shadow.json / p3bot.json, matching the real Theta).
+                        // Warning: Webots protos (P3Bot.proto / Shadow.proto) render 360 cameras as
+                        // cylindrical (tan(elevation)), so elevation differs in simulation while
+                        // azimuth matches.
                         if (not ricoh_camera_api_)
                             if (const auto rn = G->get_node("ricoh"); rn.has_value())
                                 ricoh_camera_api_ = G->get_camera_api(rn.value());
@@ -1140,18 +1086,9 @@ void SpecificWorker::on_render_tick()
                         pano = dp->compose(pano, shown, params.RICOH_DEPTH_OVERLAY_ALPHA, corrected,
                                            params.RICOH_DEPTH_METRIC_LO_M, params.RICOH_DEPTH_METRIC_HI_M);
 
-                    // Hover readout = WHATEVER IS ON SCREEN, in metres, or nothing. The room envelope
-                    // is metric by construction; the monocular field is metric only once anchored
-                    // (uncorrected it is a per-view relative scale, and printing "3.4 m" off it would
-                    // be inventing a measurement). ★Must be reached on EVERY path, including the ones
-                    // that draw no depth at all — it is what CLEARS the readout. Left unreached (as it
-                    // was, being nested under the Depth toggle) the viewer kept its last cloned field
-                    // and went on reporting frozen metres with Depth OFF.
-                    // ★The MODEL side is offered only when ANCHORED. Handing over an uncorrected
-                    // field would print a per-view relative number next to a genuine metre reading
-                    // and invite subtracting one from the other — the Δ line would then be pure
-                    // fiction. Unanchored, the hover shows the room alone and says nothing about
-                    // the model, which is exactly what is known.
+                    // Hover readout in metres: must run on every path so turning overlays off clears
+                    // the readout. Pass shown.log_depth only when anchored so metric room range is
+                    // never paired with uncalibrated per-view relative depth.
                     const cv::Mat model_readout = (have_model and corrected) ? shown.log_depth : cv::Mat();
                     ricoh_viewer_->set_depth_readout(room_log_range, model_readout,
                                                      not room_log_range.empty() or not model_readout.empty());
@@ -1205,14 +1142,9 @@ void SpecificWorker::on_render_tick()
                             all.insert(all.end(), e.dets.begin(), e.dets.end());
                         }
 
-                        // ★ONE compose over everything, at ONE strength. Splitting this into a dimmed
-                        // "echo" pass and a solid "fresh" pass is what made the first version still
-                        // flicker: each box then pulsed bright→dim→dim→bright at the strip period. A
-                        // detection now looks the same for its whole life and simply disappears when it
-                        // goes unrefreshed for a full revolution.
-                        // pano is BGR; SegStage::compose is base-order-preserving and the popup viewer
-                        // converts BGR→RGB on display, so keep everything BGR. (The old BGR2RGB pre-swap
-                        // here double-converted once the producer began tagging its true RGB order.)
+                        // Compose all echoed detections in one pass at uniform strength (avoids
+                        // strip-period pulsing). Keep pano in BGR; SegStage::compose preserves channel
+                        // order and the popup viewer converts BGR→RGB on display.
                         pano = all.empty() ? pano : seg->compose(pano, all);
                     }
 
@@ -1367,12 +1299,8 @@ void SpecificWorker::compute()
     if (!frame.has_value())
         return;
 
-    // Cache the scene the Ricoh-360 overlays need (they render in on_render_tick, a different timer).
-    // Only when a toggle is on, to avoid per-frame copies otherwise. Same thread → no lock.
-    // ★RoomΔ is a THIRD consumer of this cache, not just Models/Lidar: it ray-casts poly_x/poly_y/
-    // room_height through room_T_ricoh. Leaving it out of this condition left `valid` false whenever
-    // Models and Lidar were both off, so RoomΔ silently fell through to the plain depth ramp — the
-    // same class of bug as nesting it under the Depth toggle. Every field it reads is gathered here.
+    // Cache the scene fields needed by on_render_tick whenever any Ricoh overlay (Models, Lidar, or
+    // RoomΔ) is active. Same thread, so no lock is needed.
     if (ricoh_model_overlay_enabled_ or ricoh_lidar_overlay_enabled_ or ricoh_room_mode_ != 0)
     {
         ricoh_scene_.boxes        = frame->graph_object_boxes;
@@ -1679,11 +1607,8 @@ void SpecificWorker::compute()
                 and rres->frame.stamp != last_ricoh_published_stamp_)
             {
                 ricoh_stamp = rres->frame.stamp;
-                // ★Log the 360 side too. The first run of detect_drops.csv came back with `source` = zed
-                // on all 34 832 semantic rows, because the only call sat on the ZED drain path — leaving
-                // the ONE camera whose drop behaviour we already know is defective (the min_area-over-the-
-                // full-canvas bug that was deleting the hood) unlogged. Placed on the PUBLISH path, not in
-                // the viewer block, so it records every frame rather than only while a popup is open.
+                // Log 360 detector drops on the publish path so every published panorama is recorded
+                // even when the popup viewer is closed.
                 log_detect_drops(rres->frame.stamp, /*is_360=*/true);
                 if (door_approach_log_.enabled() and rres->semantic_fresh and rres->semantic)
                     if (auto* r360 = dynamic_cast<rc::SemanticStage360*>(
@@ -1865,9 +1790,6 @@ void SpecificWorker::compute()
 
     const double compute_ms = perf_ms(perf_t0, std::chrono::steady_clock::now());
 
-    // (The homeostatic rate regulator lived here and was REMOVED — see specificworker.h for why.
-    //  Its one sound output, the source cadence, is now StreamRateMonitor::feed_hz(name).)
-
     // [perf] one row per real (fresh-frame) cycle: total + the model-inference breakdown.
     if (params.PERF_LOG)
     {
@@ -1955,7 +1877,7 @@ std::optional<SpecificWorker::SceneFrame> SpecificWorker::process_scene_frame(FP
             static std::uint64_t n_total = 0, n_clamp = 0, lag_sum = 0, lag_max = 0;
             static auto last_rep = std::chrono::steady_clock::now();
             const auto robot_n = G->get_node(robot_name);
-            const auto room_n  = G->get_node(room_name);
+            const auto room_n  = G->get_node_info(room_name);
             if (robot_n.has_value() && room_n.has_value())
                 if (auto e = G->get_rt_api()->get_edge_RT(robot_n.value(), room_n->id()); e.has_value())
                     if (auto ts = G->get_attrib_by_name<rt_timestamps_att>(e.value()); ts.has_value())
@@ -1985,16 +1907,9 @@ std::optional<SpecificWorker::SceneFrame> SpecificWorker::process_scene_frame(FP
         Mat::RTMat room_T_robot_lidar = room_T_robot.value();
         if (inner_eigen_api != nullptr && lidar_data->timestamp_ms > 0)
         {
-            // ── ONE QUERY: INTERPOLATE IN THE RING, EXTRAPOLATE PAST ITS EDGE (2026-09-09) ──────
-            // TimeQuery::Extrapolated walks the pose along the twist room_concept publishes in the
-            // same ring slot, replacing the rc::media::extrapolate_room_T_robot call that used to
-            // follow this — one of FOUR copies of that SE(2) step in this fleet, three of which had
-            // to have the same axis-assignment bug fixed on 2026-09-04.
-            // ★NO-OP WHEN THE ROBOT IS STATIC (twist ~ 0 => zero correction). The ~90 ms clamp only
-            // shifts the cloud when MOVING, worst under rotation.
-            // ★The 0.25 s horizon the old call carried is enforced here: cortex reports how far it
-            // walked and refuses to invent a cap, so past it we take the interpolated pose rather
-            // than predict across a stalled producer.
+            // Interpolate within the RT ring or extrapolate along the published twist past its leading
+            // edge (no-op when static). Cap extrapolation at 250 ms and fall back to Interpolated so a
+            // stalled pose producer is not extrapolated indefinitely.
             const auto time_query = not params.TRANSFORMS_INTERPOLATE_RT
                 ? DSR::RT_API::TimeQuery::Nearest
                 : DSR::RT_API::TimeQuery::Extrapolated;
@@ -2151,9 +2066,8 @@ void SpecificWorker::log_ricoh_depth_lidar_correlation(const rc::depth::DepthMap
         const double x = m, y = std::log(static_cast<double>(p.range));
         const float s_in_view = strip_w > 0
             ? std::clamp((u - (sid + 0.5f) * strip_w) / (0.5f * strip_w), -1.f, 1.f) : 0.f;
-        // ★t must come along now. It used to be irrelevant (base() ignored it), but once enrichment
-        // gives ct*t^2 support the anchor's b = mean(log_range) − mean(base) is WRONG unless base()
-        // sees the same t the map was fitted with. Same expression as the recorded sample below.
+        // Pass the same t_in_pano used in recorded samples so base() includes the ct*t^2 term when
+        // solving the anchor offset b = mean(log_range) - mean(base).
         const float t_in_pano = std::clamp((v - 0.5f * map.log_depth.rows) / (0.5f * map.log_depth.rows),
                                            -1.f, 1.f);
         Acc& a = acc[sid];
@@ -2161,10 +2075,8 @@ void SpecificWorker::log_ricoh_depth_lidar_correlation(const rc::depth::DepthMap
         if (depth_fit_map_.valid)
             a.sbase += depth_fit_map_.base(m, s_in_view, t_in_pano);
 
-        // STRIDE the recorded samples. A frame yields ~20k LiDAR hits and they are heavily redundant
-        // (neighbouring returns on one surface say the same thing), so keeping all of them cost 635 MB
-        // for 406 frames without adding information the fit can use. The correlation above still uses
-        // every hit — only what is WRITTEN is thinned.
+        // Stride recorded samples to thin redundant neighbouring LiDAR hits on disk; the per-frame
+        // correlation above still uses every hit.
         if (collecting and (kept_stride_++ % std::max(1, params.RICOH_DEPTH_SAMPLE_STRIDE)) == 0)
         {
             rc::depth::DepthSample smp;
@@ -2468,12 +2380,8 @@ std::string SpecificWorker::rebuild_depth_fit_map()
         return "dataset empty";
     }
     const std::size_t before = all.frame_count();
-    // ★Do NOT dedup a set built by the information selector. Pose novelty was the ADMISSION rule back
-    // when frames were taken on distance; with info_select on, every stored frame already earned its
-    // place by sharpening the parameters, and a second pass keyed on distance actively undoes that —
-    // measured 2026-08-06: it discarded 7 of 11 information-selected frames, 64% of the set, because
-    // the robot had not moved 10 cm between two genuinely informative views. Two admission criteria
-    // that disagree is one too many; the information one is strictly better informed.
+    // Skip pose-based dedup when RICOH_DEPTH_INFO_SELECT is on, since admitted frames were already
+    // selected by parameter information gain rather than pose spacing.
     const std::size_t removed = params.RICOH_DEPTH_INFO_SELECT ? 0 : all.dedup();
     const int n_views = std::max(1, params.RICOH_DEPTH_N_STRIPS);
     std::println("[depth-map] loaded {} frames / {} samples from {}; {} duplicate poses dropped",
@@ -2488,10 +2396,8 @@ std::string SpecificWorker::rebuild_depth_fit_map()
 
     depth_fit_map_ = m;
     m.save("etc/ricoh_depth_map.csv");
-    // ★Report BOTH residuals. `resid_rms` is the pooled fit (b constant per view) and is the
-    // PESSIMISTIC number — it charges the map for per-frame scale drift that the runtime's LiDAR
-    // anchor cancels. `resid_anchored` is what the system actually delivers. Showing only the first
-    // made the map look like it had not improved when the fix had already landed.
+    // Log both pooled (fixed b per view) and anchored (per-frame LiDAR-solved b, matching live
+    // execution) residuals.
     std::println("[depth-map] {} frames ({} duplicate poses dropped), {} samples\n"
                  "            a={:.3f}  cs={:+.3f}  ct={:+.3f}  r={:+.3f}\n"
                  "            resid pooled  {:.3f} (±{:.0f}%)   <- b fixed per view; not how it runs\n"

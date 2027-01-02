@@ -45,6 +45,12 @@ LIST(APPEND SOURCES
   ../src/svg_room_loader.cpp
   ../src/epistemic_controller.cpp
   ../src/room_scene_graph.cpp
+  ../src/room_scene_graph_proto.cpp
+  ../src/room_scene_graph_startup.cpp
+  ../src/room_scene_graph_layout.cpp
+  ../src/room_scene_graph_affordance.cpp
+  ../src/room_scene_graph_calibration.cpp
+  ../src/room_scene_graph_nodes.cpp
   ../src/room_scene_graph_explored.cpp
   ../src/room_scene_graph_late_recall.cpp
   ../src/proposal_adoption.cpp
@@ -111,6 +117,10 @@ set(RC_ESTIMATOR_SOURCES
   ${CMAKE_CURRENT_LIST_DIR}/corner_detector.cpp
   ${CMAKE_CURRENT_LIST_DIR}/wall_segmenter.cpp
   ${CMAKE_CURRENT_LIST_DIR}/wall_map.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/wall_map_manhattan.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/wall_map_evidence.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/wall_map_splice.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/wall_map_rederive.cpp
   ${CMAKE_CURRENT_LIST_DIR}/room_boxes.cpp
   ${CMAKE_CURRENT_LIST_DIR}/room_boxes_channel.cpp
   ${CMAKE_CURRENT_LIST_DIR}/pointcloud_center_estimator.cpp
@@ -303,11 +313,18 @@ set_target_properties(motion_calib PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_C
 
 # ── boxed_in_handoff_test ─────────────────────────────────────────────────────
 # Task X: the boxed-in handoff carries the candidate's own gain (nats). Standalone, EXCLUDE_FROM_ALL:
-#   g++ -std=c++23 -O2 -Isrc -I/usr/include/eigen3 tools/boxed_in_handoff_test.cpp src/layout_explorer.cpp src/wall_map.cpp src/wall_segmenter.cpp
-add_executable(boxed_in_handoff_test EXCLUDE_FROM_ALL ../tools/boxed_in_handoff_test.cpp)
+#   g++ -std=c++23 -O2 -Isrc -I/usr/include/eigen3 tools/boxed_in_handoff_test.cpp src/layout_explorer.cpp src/wall_map*.cpp src/wall_segmenter.cpp
+add_executable(boxed_in_handoff_test EXCLUDE_FROM_ALL ../tools/boxed_in_handoff_test.cpp ${CMAKE_CURRENT_LIST_DIR}/layout_explorer.cpp)
 target_include_directories(boxed_in_handoff_test PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../src)
 target_link_libraries(boxed_in_handoff_test ${LIBS})
 set_target_properties(boxed_in_handoff_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../../bin)
+
+# ── reanchor_trial_test ───────────────────────────────────────────────────────
+# Re-anchoring moves the two outlines on trial together with the walls.
+add_executable(reanchor_trial_test EXCLUDE_FROM_ALL ../tools/reanchor_trial_test.cpp)
+target_include_directories(reanchor_trial_test PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../src)
+target_link_libraries(reanchor_trial_test ${LIBS})
+set_target_properties(reanchor_trial_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../../bin)
 
 # ── stability_belief_test ─────────────────────────────────────────────────────
 # Room-birth stability belief (replaces the consecutive-frames counter). Header-only.

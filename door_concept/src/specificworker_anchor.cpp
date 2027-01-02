@@ -1,57 +1,26 @@
 /*
- * specificworker_anchor.cpp — door_concept OWNS the interaction anchor during a door passage.
+ * specificworker_anchor.cpp — door_concept owns the interaction anchor during a door passage.
  *
- * While the controller executes this door's `cross` (Task 19: offered only on a door believed OPEN), a shallow copy of the door (`door_N@robot`)
- * hangs from the robot node (common/interaction_anchor). Its pose is the OPENING in the robot frame, initialised
- * ONCE from the room frames (robot←room ∘ room←opening), then predicted by the body twist and corrected by the
- * bpearl rays and the door mask, both in the robot frame (door_anchor_update.h). The room frame is not read again
- * until the consumer accepts a NEW epoch of the same affordance — so a relocalisation, a proto-room promotion or a
- * room-frame door fit 0.45 m off (try63 leg 2) cannot move the target under the crossing.
+ * While executing `cross`, shallow copy `door_N@robot` hangs from the robot node (common/interaction_anchor),
+ * initialised once from room frames then predicted by body twist and updated in robot frame by bpearl/helios
+ * rays and door masks (door_anchor_update.h, door_wall_gap.h).
  *
- * ─── THE TRIGGER STATE MACHINE (one anchor per passage) ──────────────────────────────────────────────────────
- * The authoritative mark is the consumer-owned EDGE controller --[executing]--> affordance, read through
- * PragmaticAffordance::claimed()/claim() — which is AffordanceManager::read_executing, with the legacy
- * `active and epistemic_pending` fallback for a consumer that writes no edge. This agent NEVER writes that edge.
- *   SIDE     Task 21: every from_room (create, re-init, retry) puts the robot on the anchor's NEAR side (s < 0, +y through
- *            the opening): the side the cross leaves, else where the robot is — never the side an older belief had.
- *   CREATE   no anchor and some door's `cross` is claimed ⇒ from_room + Anchor::create (same P0: belief + localisation +
- *            σ_model). Task 19 (user decision): NOT on `approach` — approach and open run anchor-less on the room-frame
- *            standpoint; the anchor is born on an open door (rc::door::anchor_creation_claim).
- *   LINK     the claimed cross names the anchor (interaction_node_id). Re-asserted EVERY cycle: a consumer's
- *            whole-node update of the affordance can erase an attribute it never read. (No approach → cross relink.)
- *   RE-INIT  from_room again ONLY for a NEW passage: (i) the claimed affordance is the one already linked and its
- *            executing epoch changed (the consumer accepted a new proposal) — but NOT on a RETRY (Task 9: after a claim of
- *            this door's cross ENDED without the robot crossing, the next claim is the same passage tried
- *            again, and the corrected robot-frame belief is the one thing the retry must keep); or (ii) the first claim
- *            after a room-switch RELINK (a new door instance: the old belief is not carried into a new passage). The
- *            axes keep their side. The door's GEOMETRY (width, thickness, height, its wall run) is read from the room
- *            frame at the same two moments and nowhere else (Task 9: try66's belief jumped 0.15 m wider and 0.35 m along
- *            its wall as the leaf swung open, and the anchor followed it every cycle).
- *   PARK     the CROSS ended without succeeding (Unreachable, Infeasible,
- *            Timeout, aborted, released, re-offered — Task 9), or the door's instance is gone (merged): the anchor is
- *            kept, predicted and corrected — the passage may go on (open, then cross, or the cross again).
- *   ROOM     release_room(): a switch while the anchored door's CROSS is claimed KEEPS the anchor (Task 12 Fix E: crossing_through)
- *            and RELINKS it (the robot still crosses on it until through). Task 21: that passage is then OVER — the anchor is
- *            removed — as soon as this door is claimed again (any step: a new passage gets a FRESH anchor) or the predicted
- *            window is spent (it is no longer driven on), or by REMOVE (b). No anchor outlives its passage. A switch during
- *            approach/open of a PARKED cross retry RELINKS the anchor to the door re-identified in the new room, and marks it for re-init.
- *   REMOVE   (a) the cross claim of the anchored door ended SATISFIED while its instance lives: the robot is through,
- *                the passage's crossing is over; or the room switched during the cross (above);
- *            (b) nothing of this door's approach/open/cross is claimed AND THE SAME CONSUMER (the agent node of the
- *                claim we served, ExecutingClaim::agent_node_id) holds an `executing` edge to some other affordance:
- *                it has turned to something else (another object, or this door's `close`: the passage is ending).
- *                Other consumers' edges are not this passage's business. A legacy consumer (no edge, consumer
- *                unknown) never triggers it;
- *            (c) the agent exits (cleanup_owned_nodes), or the anchor node vanished under us.
- *   A parked anchor whose consumer holds NO executing edge is kept (a gap between two passage steps looks exactly
- *   like that); it is removed by (b) as soon as that consumer claims anything, and by (c).
- *   Room-less cycles (room_node_id_ == 0, mid-switch) still run the step: prediction and the robot-frame LiDAR need
- *   no room — only a re-init does, and it waits for one.
+ * Trigger state machine (one anchor per passage; reads consumer-owned `executing` edge, never writes it):
+ *   SIDE     from_room always places the robot on the anchor's near side (s < 0, +y through opening).
+ *   CREATE   on a `cross` claim only (rc::door::anchor_creation_claim); approach/open run anchor-less.
+ *   LINK     re-assert interaction_node_id every cycle (whole-node consumer updates can overwrite it).
+ *   RE-INIT  from_room again only on a new executing epoch (not a retry) or first claim after relink;
+ *            geometry (width, thickness, height, wall run) is read at the same moments only.
+ *   PARK     if `cross` ends unsatisfied (or door merges), keep predicting/updating for retry.
+ *   ROOM     switch during claimed `cross` keeps/relinks anchor (crossing_through) until re-claimed or
+ *            predicted window expires; switch during parked retry relinks and marks reinit_on_next_claim.
+ *   REMOVE   (a) `cross` ends Satisfied; (b) same consumer claims another affordance while passage idle;
+ *            (c) agent exits or anchor node vanishes.
  *
- * Every graph access here is on the main thread (compute()), ts==0 on the main-thread-owned inner_eigen_.
+ * Main-thread only (compute()); ts == 0 on main-thread inner_eigen_.
  */
 
-#include "door_anchor_leaf_plane.h"   // the anchor's leaf hypotheses on the believed leaf plane (Task 5b)
+#include "door_anchor_leaf_plane.h"
 #include "specificworker.h"
 #include "door_wall_gap.h"
 
@@ -64,46 +33,30 @@
 #include <print>
 
 #include "door_anchor_update.h"
-#include "door_anchor_open.h"   // Task 11: the anchor's beams as φ evidence; the wait pose
-#include "door_phi_posterior.h"   // rc::door::phi_grid — the door's own φ grid
-#include "../../common/graph_provenance/creation_stamp.h"   // rc::provenance::now_ms — the clock read_affordance_anchor checks
+#include "door_anchor_open.h"
+#include "door_phi_posterior.h"   // rc::door::phi_grid
+#include "../../common/graph_provenance/creation_stamp.h"   // rc::provenance::now_ms
 #include "../../common/room_resolve/room_resolve.h"
 #include "../../common/rt_twist/rt_twist.h"
 
 namespace
 {
-// log(p / (1 − p)) for a probability that may sit at 0 or 1 (an all-or-nothing frame): bounded at ±log(1e4), the
-// float resolution of the published hypotheses' weights.
+// Bounded logit for probabilities near 0 or 1 (±log(1e4)).
 float logit_clamped(float p)
 {
     const float q = std::clamp(p, 1e-4f, 1.f - 1e-4f);
     return std::log(q / (1.f - q));
 }
-// ★ σ_model (fix round 1, controller ruling): the room-frame-vs-sensor DISCREPANCY the anchor exists to absorb —
-//   the error a confident room-frame chain can still carry and that neither the door belief nor the localisation
-//   covariance can see (try63 leg 2: the door belief's σ_s was 0.04 m with the door 0.45 m off):
-//   lateral 0.3 m  — a door fit can sit a jamb's width off along its wall;
-//   depth   0.2 m  — the room polygon line vs the wall's mid-plane, plus the wall's thickness;
-//   yaw     0.1 rad — a wall direction from a few metres of polygon edge.
-// ADDED to the door belief's variance and to the projected localisation covariance (rc::door::anchor_prior_cov):
-// independent sources add — no max, no floor.
+// Room-frame-vs-sensor model discrepancy added in anchor axes (lateral 0.30 m, depth 0.20 m, yaw 0.10 rad)
+// alongside belief variance and projected localisation covariance (rc::door::anchor_prior_cov).
 const Eigen::Vector3f kSigmaModel(0.30f, 0.20f, 0.10f);
-// Ray preselection (door_anchor_update.h asks the caller for the doorway NEIGHBOURHOOD): a beam whose segment
-// passes within this distance of the predicted opening centre. COST, not information — rays farther away cannot
-// cross the opening or its jambs, and add ~linear time to the free-energy evaluation. Not a decision level on
-// the pose (no ray near the opening is ever dropped).
+// Ray preselection reach (m) around predicted opening centre (compute filter only).
 constexpr float kRayReachM = 2.0f;
-// The wall band in z (robot frame: the base is at floor level, ROBOT_GEOMETRY.md): above the floor, below the
-// lintel. Defines WHICH surfaces the model describes (walls, jambs, the leaf), as select_doorway_rays does;
-// floor returns of the downward bpearl dome are not wall-plane measurements.
+// Wall-band floor cutoff in robot frame (m; robot base is at floor level, ROBOT_GEOMETRY.md).
 constexpr float kFloorBandM = 0.05f;
-// ⚑ FLAGGED (Task 7, fix 3) — a PUBLICATION level, not a model term: the RT edge Shadow→anchor is rewritten only on
-// cycles whose update consumed evidence with P(door in view) ≥ this. Between observations the anchor is predicted
-// internally and not published, so the controller's kAnchorStaleMs rule retires it from driving (the room route
-// takes over) instead of servoing on a dead-reckoned target nobody is looking at.
+// ⚑ FLAGGED: publication level — rewrite robot→anchor RT edge only when P(door in view) >= this.
 constexpr float kPublishViewLevel = 0.5f;
-// ⚑ FLAGGED (Task 7, fix 1) — the zed's depth range for the camera's visibility term: the camera node carries the
-// field of view (cam_rgb_width / cam_rgb_focalx, or cam_fov) but no range attribute.
+// ⚑ FLAGGED: ZED depth range (m) for camera visibility (camera node advertises FOV, not range).
 constexpr float kZedMaxRangeM = 8.0f;
 
 // Bring a robot-frame point captured `age_s` ago into the robot frame of NOW: the robot moved by the body twist
@@ -183,8 +136,7 @@ SpecificWorker::anchor_from_room(const rc::DoorInstance& inst,
     const auto& ap = inst.aperture;
     const Eigen::Vector2f c = ap.centre_xy();
     const Eigen::Vector2f p_robot = T_room_robot->translation().head<2>().cast<float>();
-    // ★ Task 21: the robot's NEAR side, always — the side the cross leaves (latched), else where the robot is. Never the side
-    //   an older belief had (try89 leg 3: a re-init kept leg 2's side ⇒ s +1.78, the normal flipped). rc::door::anchor_near_side.
+    // Always place the robot on the anchor's near side (latched cross side, else current robot side).
     const auto axes = rc::door::anchor_opening_axes(
         ap.wall_u, ap.across_u(), rc::door::anchor_near_side(inst.cross_side_latched, ap.across_u().normalized().dot(p_robot - c)));
     const Eigen::Vector2f ux = axes.ux, uy = axes.uy;
@@ -264,7 +216,7 @@ std::optional<float> SpecificWorker::door_wall_node_yaw(const rc::DoorInstance& 
 {
     if (not G or inst.wall_node_id == 0) return std::nullopt;
     const std::string room = rc::room::current_room_frame(*G);
-    const auto room_n = room.empty() ? std::nullopt : G->get_node(room);
+    const auto room_n = room.empty() ? std::nullopt : G->get_node_info(room);
     const auto wn = G->get_node(inst.wall_node_id);
     if (not room_n.has_value() or not wn.has_value() or wn->type() != "wall") return std::nullopt;
     const auto parent_id = G->get_attrib_by_name<parent_att>(wn.value());
@@ -289,11 +241,8 @@ bool SpecificWorker::create_passage_anchor(rc::DoorInstance& inst, const rc::pra
     const auto init = anchor_from_room(inst, &axis_sign);
     if (not init.has_value())
         return false;   // no room / robot transform this cycle: try again next cycle
-    // ★Fix round 1: the anchor is BORN STALE. Anchor::create writes the RT edge at the pose's stamp, and the room-frame
-    //  initialisation is not an observation: stamped `now` it was driven on and drawn for up to kAnchorStaleMs with no
-    //  sensor evidence. Its edge is stamped one tick past the staleness horizon instead, so the node always has a pose
-    //  but the controller refuses it until the first update with P(door in view) ≥ kPublishViewLevel rewrites it. The
-    //  internal belief keeps stamp `now` (the prediction's clock).
+    // ⚠ Born stale: stamp RT edge past kAnchorStaleMs so the controller refuses it until the first
+    // update with P(door in view) >= kPublishViewLevel rewrites it; internal belief keeps stamp `now`.
     rc::interaction::RelPose born = init.value();
     born.stamp_ms = init->stamp_ms - rc::interaction::kAnchorStaleMs - 1;
     auto a = rc::interaction::Anchor::create(*G, inst.node_id, aff.node_id(), agent_id, born);
@@ -356,13 +305,9 @@ void SpecificWorker::remove_passage_anchor(std::string_view why)
     passage_anchor_.reset();
 }
 
-// The door's geometry as the anchor's model needs it — width, thickness, height and its wall RUN in anchor coordinates —
-// read from the door instance (its room-frame belief). Task 9: called when the pose is (re)initialised from the room and
-// at no other time, for the same reason the pose is: try66 leg 1's belief jumped from w 1.06 to 1.22 and 0.35 m along
-// its wall when the leaf swung open, which moved the run's end INSIDE the opening's half-width, and the anchor (reading
-// it every cycle) lost its wall there. The one exception is an UNKNOWN run (no wall associated yet ⇒ ⚑ the flagged
-// default, the aperture ± one width each side): the first known run is taken once — that is first information about the
-// wall, not a refit of it.
+// Read door geometry (wall gap width, clear width, thickness, height, wall run in anchor coords).
+// Called only on room-frame (re)init (plus once when an unknown run first resolves; unknown run
+// defaults to ⚑ FLAGGED ±1.5*width) so room-frame belief jumps do not shift anchor geometry mid-passage.
 void SpecificWorker::anchor_geometry_from_door(const rc::DoorInstance& inst, PassageAnchor& pa) const
 {
     pa.width     = inst.aperture.w;   // the WALL GAP: the anchor update's thin-wall opening
@@ -384,25 +329,19 @@ void SpecificWorker::anchor_geometry_from_door(const rc::DoorInstance& inst, Pas
     pa.wall_u_max = hi;
 }
 
-// A RETRY's claim (fix round 1, controller ruling): neither kept blindly (a diverged belief would never be re-initialised)
-// nor replaced (try66: the room init 0.15 m / 18° off, its normal flipped). The belief is BROADENED by σ_model — the same
-// room-vs-sensor discrepancy term P0 carries (kSigmaModel), added in the anchor's axes — and fused with the room
-// initialisation (its P0, which already holds σ_model) as one Gaussian product, the yaw innovation wrapped. A good belief
-// moves by at most a fraction of the room's error and its beams pull it back within frames; a diverged one is pulled
-// toward the room and, broadened, can be re-acquired by its beams.
+// Retry claim fusion: broaden the existing belief by σ_model in anchor axes and fuse with room init
+// (or replace outright if the existing belief sits on the far side > pi/2 away).
 void SpecificWorker::retry_broad_prior(const rc::DoorInstance& inst, PassageAnchor& pa, std::string_view kind)
 {
     float near_sign = pa.axis_sign;
-    const auto r = anchor_from_room(inst, &near_sign);   // Task 21: the robot's near side, not the belief's
+    const auto r = anchor_from_room(inst, &near_sign);   // robot's near side
     if (not r.has_value())
     {
         record_anchor_state(pa, "retry kept: no room transform");
         std::print("door_concept: [anchor] {}@robot re-claimed for {} — a retry; no room transform: belief kept\n", pa.door_name, kind);
         return;
     }
-    // Task 21: a belief on the OTHER side (its axes π from the near-side frame) is not the same quantity — fusing them would
-    // average two yaws π apart. It is replaced by the near-side initialisation (it cannot happen within one passage: the
-    // anchor is born near-side and the latched side holds for the attempt).
+    // Replace outright if belief yaw is > pi/2 from near-side frame (cannot average opposite yaws).
     if (std::abs(rc::interaction::wrap_pi(r->x.z() - pa.pose.x.z())) > float(M_PI_2))
     {
         record_anchor_state(pa, "retry re-initialised: far side");
@@ -412,24 +351,15 @@ void SpecificWorker::retry_broad_prior(const rc::DoorInstance& inst, PassageAnch
         pa.init_pose = r.value();
         pa.axis_sign = near_sign;
         pa.bias = {};
-        pa.leaf_run.reset(); pa.seq = ++anchor_seq_;   // a re-initialised belief: the leaf is seeded from the room frame again
+        pa.leaf_run.reset(); pa.seq = ++anchor_seq_;
         pa.view_lost_llr = 0.0;
-        pa.lost = {};   // Task D-B: a re-initialised belief starts the lost mode at its prior
+        pa.lost = {};
         refresh_anchor_geometry(inst, pa);
         pa.retry = false;
         return;
     }
-    // ★ Fix round 1 (I-2): weighted by P(the robot is OUT of the doorway band). Inside the band the room initialisation is the
-    //   worst view of the opening there is, and a belief broadened there re-acquires an ALIAS (try70 leg 5: fused at the mouth,
-    //   two frames later the update sat 74–86° off with the leaf playing the wall). w = 1 − P(in band) scales both the
-    //   broadening and the room's information: K = w·P_b (w·P_b + R)⁻¹, continuous, 0 inside the band (the belief stands).
-    // ★ Regression fix (try73 leg 1, attempt 3): the band is the doorway where the ROOM's view is worst — so the room is refused
-    //   only when the robot is in the band by BOTH estimates (independent: P_in = P_in(belief)·P_in(room)). try73's belief
-    //   put the robot at s −0.07 with σ 0.02 m while it truly stood 1.87 m out; the room said so (1.63 m away) and the
-    //   belief-only band refused it (weight 0.00), leaving the anchor in its depth alias for the whole attempt.
+    // Weight room-init fusion by P(out of doorway band by both belief and room) and blend by P(belief_lost).
     const float w_out = rc::door::retry_weight_out_of_band(pa.pose, r.value(), cfg_.pragmatic.cross_clearance_m);
-    // ★ Task 17 (try78 leg 2): …and the belief is the SUSPECT when it and the room disagree far beyond their covariance
-    //   (rc::door::belief_lost): with P(lost) the room's initialisation is the answer, a continuous mixture (retry_reinit).
     Eigen::Vector3f innov = r->x - pa.pose.x;
     innov.z() = rc::interaction::wrap_pi(innov.z());
     const auto lost = rc::door::belief_lost(pa.pose, r.value(), pa.clear_width, pa.view_lost_llr);
@@ -441,15 +371,13 @@ void SpecificWorker::retry_broad_prior(const rc::DoorInstance& inst, PassageAnch
     dx.z() = rc::interaction::wrap_pi(dx.z());
     pa.pose.x = fused.x;
     pa.pose.P = fused.P;
-    pa.view_lost_llr = 0.0;   // Task 17 add-on: a new belief, a new visibility record
-    pa.lost = {};   // Task D-B: a re-initialised belief starts the lost mode at its prior
+    pa.view_lost_llr = 0.0;
+    pa.lost = {};
     pa.bias = {};
-    pa.leaf_run.reset(); pa.seq = ++anchor_seq_;   // a re-initialised belief: the leaf is seeded from the room frame again   // Task 10: the fused belief carries no bias bookkeeping — it restarts from this P
-    // Fix round 2: one fusion per retry claim (a later claim_rose in the same passage is not pulled again unless another
-    // claim fails), and nothing seen before it may be published as "predicted" after it.
+    pa.leaf_run.reset(); pa.seq = ++anchor_seq_;
     pa.retry = false;
     pa.seen_once = false;
-    pa.init_pose = r.value();   // Task 11 fix 4: nothing seen since this retry ⇒ the room's initialisation is the wait pose
+    pa.init_pose = r.value();
     pa.init_pose.stamp_ms = pa.pose.stamp_ms;
     pa.mode = rc::door::AnchorPublish::None;
     record_anchor_state(pa, "retry fused");
@@ -583,15 +511,11 @@ void SpecificWorker::step_passage_anchor()
             if (const auto st = rc::rt::robot_twist_sim_stamps(*G, rnode.value()); st.has_value())
                 sim_clock_.observe(st->first, st->second);
 
-    // ── CREATE ───────────────────────────────────────────────────────────────────────────────────────────────
+    // ── CREATE (on claimed `cross` only; approach/open run anchor-less) ────────────────────────────────────
     if (not passage_anchor_.has_value())
     {
         for (auto& [id, inst] : instances)
         {
-            // ★ Task 19 (user decision): the anchor is created on the CROSS claim only — offered only while the door is
-            //   believed passable, i.e. OPEN. Approach and open run without one (the controller uses the room-frame
-            //   standpoint, as before the anchor); most anchor failures built up while it was updated against a shut door
-            //   and a swinging leaf. rc::door::anchor_creation_claim.
             const rc::pragmatic::PragmaticAffordance* aff =
                 rc::door::anchor_creation_claim(inst.aff_cross.claimed(), inst.aff_approach.claimed()) ? &inst.aff_cross : nullptr;
             if (aff != nullptr and aff->node_id() != 0)
@@ -615,12 +539,8 @@ void SpecificWorker::step_passage_anchor()
     const bool crs_pub = crs or pa.crossing_through;
     const bool opn = inst != nullptr and inst->aff_open.claimed();
 
-    // ── REMOVE (a): the crossing's own claim ended SATISFIED — else PARK it for the retry (Task 9) ────────────────
-    // ★try66 leg 2: every Unreachable of the cross removed the anchor ("the cross claim ended (completed)"), the re-claim
-    //  hung a new one born stale from the room — 0.15 m and 18° from the corrected belief, and, with the robot already
-    //  past the wall plane, with its normal flipped (the room init puts the robot on −y): the controller was told to turn
-    //  155° in the doorway. A cross that ended without the robot crossing is the same passage, to be tried again.
-    if (inst != nullptr and pa.cross_was_claimed and not crs)   // Task 19: the cross is the only claim an anchor serves
+    // ── REMOVE (a): remove if `cross` ended Satisfied; else park for retry ─────────────────────────────────
+    if (inst != nullptr and pa.cross_was_claimed and not crs)
     {
         const auto& ended = inst->aff_cross;
         const auto outcome = ended.outcome();
@@ -661,7 +581,7 @@ void SpecificWorker::step_passage_anchor()
                 and e.to() != mine[0] and e.to() != mine[1] and e.to() != mine[2]
                 and not claim_holds_.holds_affordance(e.to()))   // the crossed door's kept cross (claim_hold.h): the same crossing
             {
-                const auto n = G->get_node(e.to());
+                const auto n = G->get_node_info(e.to());
                 remove_passage_anchor(std::format("the consumer now executes '{}'", n.has_value() ? n->name() : "?"));
                 return;
             }
@@ -747,14 +667,8 @@ void SpecificWorker::step_passage_anchor()
     std::optional<rc::rt::Twist> twist;
     if (robot.has_value())
         twist = rc::rt::robot_body_twist(*G, robot.value());
-    // ★ Task 9 (try66 leg 1): the twist is per SIMULATION second on a simulator, so every interval it is integrated over —
-    //   the prediction's dt and the captures' ages below — is producer SIM time (rc::rt::SimClockRate; the wall clock on
-    //   real hardware). Integrated over the wall clock, the anchor's prediction ran 6 % long in translation and 14 % in
-    //   rotation in a sim at ~0.94× real time: a 290° spin left it 15° / 1.1 m off with σ 0.3° / 7 mm, and its own
-    //   overconfident prior then rejected the beams that would have corrected it — 0 of 332 leg-1 frames published.
-    //   Fix round 1/2: the interval is the producer's SIM time between the pose's stamp and now, both mapped by the CURRENT
-    //   consecutive twist samples (rc::rt::SimClockRate::interval_s) — a paused simulator integrates nothing, a restart
-    //   cannot freeze it, and an anchor created before the first sample is predicted like any other.
+    // ⚠ Integrate body twist over producer SIM time (rc::rt::SimClockRate::interval_s), not wall time,
+    // so simulator clock-rate skew or pauses do not over-integrate prediction or capture ages.
     auto sim_age_s = [&](std::int64_t wall_then) { return float(sim_clock_.interval_s(wall_then, now)); };
     if (twist.has_value() and pa.pose.stamp_ms > 0 and now > pa.pose.stamp_ms)
     {
@@ -806,15 +720,8 @@ void SpecificWorker::step_passage_anchor()
         pa.wall_u_max = 1.5f * pa.width;
     }
 
-    // ── Task D-B (rtD1h leg 5): THE LOST CHECK ON EVERY CYCLE OF A CLAIMED CROSS (door_anchor_open.h AnchorLostMode) ────────
-    //    The retry's belief_lost / retry_reinit ran only when the controller retried: rtD1h leg 5's anchor sat on an alias
-    //    1.4 m / 84° off from its FIRST update for 46 s, published as drivable, while the room-frame door was right to 7 cm.
-    //    Now a two-mode filter (door_anchor_open.h AnchorLostMode): its transitions happen at UPDATES (the prior's reach of an
-    //    alias) and its view evidence per NEW view — on every update, claimed or not, so the mode is current whenever the
-    //    check runs. While the cross is claimed (not past the room switch: crossing_through's room init is the next room's)
-    //    the room initialisation (the same anchor_from_room the creation and the retry use) mixes into the tracker's prior by
-    //    the IMM weight BEFORE the update, its disagreement is scored ONCE as a snapshot AFTER it, and the PUBLISHED pose — and
-    //    its P(door in view) — are the two modes combined.
+    // Two-mode lost filter (door_anchor_open.h AnchorLostMode): while cross is claimed (before room switch),
+    // IMM-mix room init into prior before the update and combine published pose + p_view after the update.
     const bool lost_active = inst != nullptr and crs and not pa.crossing_through;
     std::optional<rc::interaction::RelPose> lost_room;
     if (lost_active)
@@ -856,10 +763,7 @@ void SpecificWorker::step_passage_anchor()
         rays = rc::door::select_anchor_rays(pa.pose, pa.width, pa.thickness, kFloorBandM, pa.height, lidar_origin,
                                             sweep_now, kRayReachM);
         wall_pts = sweep_now;
-        // THE WALL ABOVE THE LINTEL (2026-11-01, user: "the wall as the only visible certain cue for the door depth"): the
-        // helios returns higher than the opening (pa.height, the door's aperture), moved to now like the bpearl's and within
-        // the same reach of the opening. A rising helios beam can cross the wall plane above the lintel only if it ENDS
-        // above it, so this is the exact candidate set, not a cut. update_door_anchor's Model::lintel does the rest.
+        // Helios returns above the lintel (moved to now, within kRayReachM) feed wall_pts for wall-then-hole.
         if (pa.height > 0.f and not lidar_ingestor_->sweep_helios_robot().empty())
         {
             const float age_h = sim_age_s(lidar_ingestor_->helios_robot_stamp_ms());
@@ -989,46 +893,28 @@ void SpecificWorker::step_passage_anchor()
             // the grid while parked), and the "not as believed" branch still finds a leaf that moved.
             leaf.phi       = std::clamp(pa.leaf_run.valid() ? pa.leaf_run.phi() : inst->phi_est, 0.f, phi_max);
             leaf.phi_sigma = std::max(0.f, pg.phi_sigma_rad);
-            // ★THE DOOR'S OWN POSTERIOR, NOT A UNIFORM (try103 leg 3). With p_hinge = p_swing = 0.5 all four hinge × swing
-            //   placements weigh the same, so a 79°-rotated anchor frame always had a placement whose swung leaf explained
-            //   the REAL wall: on its first update the anchor locked onto the leaf as its wall (e −1.75 m, heading +105°)
-            //   and never recovered (Mahalanobis² 234 at the retry). The log-odds are relative to the jamb/side they were
-            //   last signed against (hinge_llr_ref / swing_llr_ref); read them against the belief stated here. They are the
-            //   ε-capped, per-viewpoint-pooled leaf channel's (6f267858), so bounded and honest about their evidence.
+            // Door's own hinge/swing posteriors signed relative to leaf.hinge / leaf.swing.
             const auto sigm = [](float x) { return 1.f / (1.f + std::exp(-x)); };
             const bool hinge_same = not inst->hinge_llr_ref.has_value() or *inst->hinge_llr_ref == inst->leaf.hinge;
             const bool swing_same = not inst->swing_llr_ref.has_value() or (*inst->swing_llr_ref > 0.f) == (inst->leaf.swing > 0.f);
             leaf.p_hinge   = sigm(hinge_same ? inst->hinge_llr : -inst->hinge_llr);
             leaf.p_swing   = sigm(swing_same ? inst->swing_llr : -inst->swing_llr);
         }
-        // Floor returns (below the wall band) are told apart by z: in the visibility they PASS, never end (Task 8).
-        // The ray-likelihood update keeps its other jobs (the leaf's posterior, P(door in view), the evidence) on the bpearl
-        // rays, as before the Helios; its POSE is not the anchor's any more (below).
+        // update_door_anchor provides leaf posterior, P(door in view), and ray counts; pose is computed below via wallgap.
         auto [post, e] = rc::door::update_door_anchor(pa.pose, pa.width, pa.thickness, pa.wall_u_min, pa.wall_u_max,
                                                       lidar_origin, rays, mask_pts, cam, pa.p_open_belief, leaf, kFloorBandM,
                                                       &staging, &pa.bias);
-        // ★ THE POSE: FIND THE WALL, THEN THE HOLE IN IT (spec 2026-11-01 door-wall-then-hole; door_wall_gap.h). The wall's
-        //   direction from the prior (the room's), its offset from the points that can only be that wall (above the lintel,
-        //   beside the opening); then the opening as the door-sized gap among the points ON the wall plane. Offline on
-        //   pingpong33/34's records (wall_gap_replay): lateral 0.01-0.09 m and yaw ~1 deg where the ray-likelihood pose went
-        //   0.6-0.8 m sideways and up to 82 deg in room_1's corridor stub. No point memory (it smeared in replay): the pose's
-        //   own recursion is the memory.
+        // Pose via wall-then-hole (door_wall_gap.h): wall direction from room/wall node (minus positional kSigmaModel.z),
+        // wall offset from above-lintel/beside-opening points, then opening gap on the wall plane.
         {
             rc::door::wallgap::Params wp;
             wp.width = pa.width; wp.thickness = pa.thickness; wp.lintel = pa.height; wp.floor_z = kFloorBandM;
-            // THE WALL'S DIRECTION FROM THE ROOM, EVERY FRAME (the design's step 1; 2026-11-01, pingpong37 leg 4: with the
-            // anchor's own previous yaw as the prior, each frame's small slope correction compounded and the yaw walked 22-36
-            // deg at the doorway, where the Helios no longer sees above the lintel). The room's view of this door in the
-            // robot frame (anchor_from_room: the door's wall direction and the robot's pose in the room) gives an ABSOLUTE
-            // direction, ~1 deg from the localiser's heading; only its yaw is used (its position is the room-frame node's,
-            // tenths of a metre off), aligned to the anchor's axes modulo pi.
             rc::interaction::RelPose wg_prior = prior_pose;
             if (inst != nullptr)
                 if (const auto rv = anchor_from_room(*inst, nullptr, false); rv.has_value() and std::isfinite(rv->x.z()))
                 {
                     float yaw = rv->x.z();
-                    // the room's CURRENT wall (its wall node), not the door model's wall_u authored at the belief's birth:
-                    // rotate the room-given yaw by their difference (mod pi; the anchor's axis sign is the same for both)
+                    // Align to the room's current wall node yaw (mod pi) rather than birth-time wall_u.
                     if (const auto wy = door_wall_node_yaw(*inst); wy.has_value())
                     {
                         float dw = rc::interaction::wrap_pi(wy.value() - inst->aperture.yaw());
@@ -1037,11 +923,7 @@ void SpecificWorker::step_passage_anchor()
                     }
                     if (std::abs(rc::interaction::wrap_pi(yaw - prior_pose.x.z())) > float(M_PI_2)) yaw = rc::interaction::wrap_pi(yaw + float(M_PI));
                     wg_prior.x.z() = yaw;
-                    // Its spread is the LOCALISER's heading (+ the door's yaw belief): anchor_from_room's yaw variance less the
-                    // model term kSigmaModel.z (5.7 deg) — that term is the room-frame-vs-sensor discrepancy of the opening's
-                    // POSITION, not of the wall's direction. Kept whole (pingpong39), the loose prior let the noisy per-frame slope
-                    // win and the anchor's yaw swung -25..+23 deg live; at leg 6's switch it was +7 deg and the placement
-                    // inherited it (4.35 m / 179 deg relocaliser jump).
+                    // Subtract positional kSigmaModel.z^2 so yaw prior reflects localiser heading uncertainty.
                     if (std::isfinite(rv->P(2, 2)))
                         wg_prior.P(2, 2) = std::max(1e-6f, rv->P(2, 2) - kSigmaModel.z() * kSigmaModel.z());
                     pa.wall_yaw_prior = wg_prior.x.z();
@@ -1056,12 +938,8 @@ void SpecificWorker::step_passage_anchor()
         ev = e;
         if (e.leaf_post)
         {
-            // The running estimate starts at door_concept's belief (the leaf carried from the crossing). A frame updates it
-            // only when the leaf swings to the ROBOT's side of the plane. A leaf on the far side cannot block the approach and
-            // the robot's sensors do not resolve it from here: pingpong35 leg 2, door_2's frames (P(door in view) ~0.92) said
-            // phi ~0 for a leaf open 90 deg on the far side, the published leaf crept to 49 +- 47 deg across the opening and
-            // the servo stopped. ⚑ A modelling simplification (the far-side leaf is unobserved), not a fit; why the far-side
-            // frames read 0 is still open.
+            // Seed running leaf angle from door_concept's belief; update only when leaf swings toward
+            // the robot's side (⚑ modelling simplification: far-side leaf treated as unobserved).
             if (inst != nullptr and inst->ai2_initialized) pa.leaf_run.seed(inst->phi_est);
             // the robot's side of the plane: its origin along the anchor's normal n = (-sin yaw, cos yaw) (< 0: the near side)
             const float s_robot = std::sin(prior_pose.x.z()) * prior_pose.x.x() - std::cos(prior_pose.x.z()) * prior_pose.x.y();
@@ -1081,15 +959,8 @@ void SpecificWorker::step_passage_anchor()
         if (pa.view_llr_stamp_ms > 0)
             pa.view_lost_llr += rc::door::view_lost_llr_step(ev.p_view, 1e-3 * double(now - pa.view_llr_stamp_ms),
                                                              1e-3 * double(rc::interaction::kAnchorPredictMs));
-        // ★ Task 11 fix 2 (fix round 1): the anchor's own beams as evidence about the LEAF ANGLE, at the POSTERIOR it is
-        //   about to publish, tempered by that posterior's p_view — scored under the swung leaf over door_concept's own φ
-        //   grid, for the believed jamb and the other (rc::door::anchor_phi_loglik), and handed to the door's estimate_phi,
-        //   which ADDS it to its φ likelihood once. NOT a shut-vs-not ratio fused into P(passable): an AJAR leaf passes
-        //   that test (review: 30° read P 0.989) and fails this one, because passable_logit asks the clear span.
-        // ★ Fix round 1 (I-3): only a frame whose pose is being PUBLISHED as seen (p_view ≥ kPublishViewLevel, the same level)
-        //   is evidence about the leaf. An ALIASED pose (try70 leg 5: 60–86° off, p_view 0.33–0.48) scores the beams against a
-        //   wrong opening, and the hinge and swing log-odds accumulate with no forgetting — one such stretch could flip and
-        //   latch them. The publication test is the model's own judgement of whether this frame sees THIS doorway.
+        // Feed anchor beams into door_concept's phi/hinge/swing likelihood only when p_view >= kPublishViewLevel
+        // (prevents aliased poses from polluting accumulating hinge/swing log-odds).
         if (not rays.empty() and inst != nullptr and inst->ai2_initialized and leaf.known
             and rc::door::anchor_frame_is_leaf_evidence(ev.p_view, kPublishViewLevel))
         {
@@ -1244,15 +1115,8 @@ void SpecificWorker::step_passage_anchor()
     }
     else if (mode == rc::door::AnchorPublish::None and pa.last_seen_ms < now - rc::interaction::kAnchorStaleMs)
     {
-        // Fix round 2 (try68): NOT seen, nothing to drive on — but the belief, predicted by odometry, still says where to
-        // LOOK. Written NOT DRIVABLE (final review I-2: the drivable mark cleared FIRST, then the pose stamped `now` — an
-        // older "born stale" stamp was re-sorted or DROPPED by the RT history ring, so the last predicted block stayed
-        // fresh for ~kAnchorStaleMs): the controller never drives on it, and its wait turns toward the opening where it
-        // is NOW, not where it was last published (try68: a pose
-        // published once, 22 s and a full turn earlier — the controller turned toward it, faced a wall, and waited 40 s).
-        // ★ Task 11 fix 4: the last SEEN pose carried by odometry, else the room initialisation carried the same way —
-        //   NEVER pa.pose, the posterior p_view just refused to publish (try66 L2: it follows a wedge's odometry 81–89° off,
-        //   and the wait-turn swung hard at the jamb toward it). rc::door::wait_pose.
+        // Write non-drivable wait pose (clear drivable FIRST, then write monotonically stamped pose)
+        // using wait_pose(seen_pose or init_pose, NEVER unverified pa.pose).
         rc::interaction::RelPose out = rc::door::wait_pose(pa.seen_once, pa.seen_pose, pa.init_pose);
         out.stamp_ms = now;
         wrote = pa.anchor->set_drivable(*G, false) and pa.anchor->write(*G, out)
@@ -1276,11 +1140,7 @@ void SpecificWorker::step_passage_anchor()
                                                          sy * 0.5f * pa.thickness, pa.axis_sign * near, sy, pa.clear_width,
                                                          std::clamp(pa.leaf_run.valid() ? pa.leaf_run.phi() : inst->phi_est, 0.f, phi_max),
                                                          pa.leaf_run.valid() ? pa.leaf_run.sigma(cfg_.pragmatic.phi_sigma_rad) : inst->phi_sigma,
-                                                         // hinge and swing: door_concept's OWN belief (log-odds ±60 after a few views from both
-                                                         // sides). The frames' own hinge/swing flip all-or-nothing when the leaf is seen THROUGH
-                                                         // the opening from the far side, and their average sat near ½: pingpong33 leg 2 put the
-                                                         // MAP leaf (P 0.42) on the robot's side, in room_2, and the jamb guard stalled on it. Only
-                                                         // the ANGLE was stale in the room-frame belief (83 vs 90 deg); it alone comes from the rays.
+                                                         // Hinge/swing from door_concept's belief (per-frame rays flip when viewed from far side).
                                                          inst->hinge_llr, inst->swing_llr);
             // Task 5b: onto the leaf plane door_concept believes in (DoorBeliefState::d, relative to the wall the anchor
             // registers) — the controller's known-obstacle leaf and this agent's model are one (door_anchor_leaf_plane.h).
@@ -1306,7 +1166,7 @@ void SpecificWorker::step_passage_anchor()
     // that writes no edge (the claim just ended): "not stated", never a stale number (fix round 2).
     if (lost_room.has_value()) { if (wrote) pa.anchor->set_lost_prob(*G, pa.lost.p); }
     else pa.anchor->clear_lost_prob(*G);   // written only on a change
-    const bool alive = wrote or G->get_node(pa.anchor->id()).has_value();
+    const bool alive = wrote or G->has_node(pa.anchor->id());
     if (not alive)
     {
         std::print("door_concept: [anchor] {}@robot vanished from the graph — forgetting it\n", pa.door_name);

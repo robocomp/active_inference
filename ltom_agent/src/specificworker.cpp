@@ -125,7 +125,7 @@ void SpecificWorker::initialize()
         qFatal("ltom_agent needs [Agent.dsr] (the live graph, domain 0) and [Agent.ltom] (the memory graph, domain 5)");
     if (G.get() != G_dsr.get())
         qFatal("G does not alias the \"dsr\" graph: the [Agent.*] sub-tables are read in sorted order, \"dsr\" must stay first");
-    if (not G_memory->get_node("root").has_value())
+    if (not G_memory->has_node("root"))
         qFatal("the memory graph has no \"root\" node: check ltom_root.json and that the agent runs from its component root");
 
     // Heavy payloads are never read here.
@@ -289,7 +289,7 @@ void SpecificWorker::compute()
     // A "for now" preference lives as long as the chat does: no chat_intention node = the chat is gone.
     if (pref_pub_)
     {
-        if (not G->get_node("chat_intention").has_value()) book_.drop_session_preferences();
+        if (not G->has_node("chat_intention")) book_.drop_session_preferences();
         pref_pub_->sync(book_.active_preferences(),
                         [this](std::uint64_t uid) { return repertory_->live_name_for_memory(uid); });
     }

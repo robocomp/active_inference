@@ -42,12 +42,14 @@ struct MaskNodeRef
         {
             if (edge.type() != "RT")
                 continue;
-            const auto child = G.get_node(key.first);
-            if (not child.has_value() or child->type() != "semantic_grid")
-                continue;
-            if (not G.get_attrib_by_name<mask_frame_id_att>(child.value()).has_value())
-                continue;   // a semantic_grid that is not a mask node ("semantic", "skeleton", …)
-            out.push_back({child->id(), child->name(), cam.name(), cam.id()});
+            // By id, WITHOUT get_node: a mask node carries every mask's points and pixels, and every consumer asks this each
+            // cycle. `mask_frame_id` alone tells a mask node: only the retina writes it, and only there.
+            if (not G.get_attrib_by_name<mask_frame_id_att>(key.first).has_value())
+                continue;   // not a mask node ("semantic", "skeleton", …), or gone
+            const auto name = G.get_name_from_id(key.first);
+            if (not name.has_value())
+                continue;   // deleted between the two reads
+            out.push_back({key.first, *name, cam.name(), cam.id()});
         }
     return out;
 }

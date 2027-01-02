@@ -176,8 +176,8 @@ void ChatSession::start()
     QObject::connect(&gpu_timer_, &QTimer::timeout, &ctx_, [this]() { poll_gpu(); });
     QObject::connect(&fleet_timer_, &QTimer::timeout, &ctx_, [this]()
     {
-        // ★ The tool answered "starting" before the outcome was known: the model hears how it ended (live 2026-10-24:
-        //   only the window heard "no executable", and the model told the person the agent was starting).
+        // Report the final start/stop outcome to the model once known, since the initial tool
+        // response only announced that the action was starting.
         if (auto end = tick_fleet(); end.has_value())
         {
             // The concept loop's own start or stop: its outcome is the loop's next event, and the loop tells the person.
@@ -453,8 +453,8 @@ void ChatSession::on_user_text(const QString& text)
             card.reset();
         }
     }
-    // A claim card (human_claim) lives for one message too, and binds ONLY a plain yes. With a mission card also
-    // waiting, the NEWER card takes the yes and the other is dropped: never both (spec 2026-11-11-human-model).
+    // A claim card (human_claim) lives for one message and binds only a plain yes. If a mission card
+    // is also waiting, the newer card takes the yes and the other is dropped (never both).
     std::optional<ClaimCard> claim = std::exchange(pending_claim_, std::nullopt);
     const auto drop_claim = [&](const char* why)
     {
@@ -499,8 +499,7 @@ void ChatSession::on_user_text(const QString& text)
         mission_control(*act, text);
         return;
     }
-    // 1a. a plain yes to agent_control's question: carried out here, not by the model (which answered "yes" by saying
-    //     the agent was stopped without calling the tool, eval 2026-10-19).
+    // 1a. A plain yes to agent_control's confirmation is executed directly here rather than sent to the model.
     if (const auto& pend = fleet_confirmations_.pending(); pend.has_value() and fleet::is_yes(text.toStdString()))
     {
         const QJsonObject args{{"action", q(std::string(fleet::to_string(pend->action)))}, {"agent", q(pend->agent)}};
@@ -560,8 +559,7 @@ void ChatSession::on_user_text(const QString& text)
         show_request(*show, text);
         return;
     }
-    // 1e. "go to chair_34" for an object only the long-term memory has: the skill's recipe, built here and shown as a
-    //     card (remembered_goto.h). Left to the models it failed both ways live (2026-11-10).
+    // 1e. "go to <object>" for an object known only to long-term memory: build its recipe card directly (remembered_goto.h).
     if (const auto name = rc::chat::go_to_object_name(text.toStdString()); name.has_value())
         if (remembered_goto_card(*name, text))
         {
@@ -894,8 +892,8 @@ QJsonArray ChatSession::tools_json() const
                                             {"description", "what the person asked for, every step, with the names "
                                                             "from the STATE (door_1, room_2, chair_1)"}}}},
         QJsonArray{"request"}));
-    // HERE on purpose, measured with check_llm_tools (2026-12-28): the model is sensitive to where this tool stands. Among the
-    // movements it changed how `imagine` is filled; at the end "what do you see?" was answered without looking.
+    // Keep track_person at this position in the tool list; moving it among movement tools or to the end
+    // degrades model tool selection for imagine and visual queries.
     tools.append(tool_def("track_person",
         "Turn on the spot to keep facing a person while they move, without driving. ONLY when their own words ask for it "
         "(keep looking at me, watch her for a minute, no me pierdas de vista); never your own idea, never for \"follow me\". "
@@ -1182,11 +1180,8 @@ void ChatSession::push_history(QJsonObject m)
     trim_history(history_, cfg_.max_history, cfg_.history_trim_to);
 }
 
-// ★ THE STATE GOES LAST. ollama reuses the processed prompt up to the first token that differs from the previous
-//   request. The STATE changes every turn, so inside the leading system message it forced the whole prompt —
-//   description, rules, tools, history — to be processed again on every request: 1.8 s at 11k tokens on the RTX
-//   5070 Ti, against 44 ms with the STATE as a trailing system message (measured 2026-10-17). The model reads a
-//   trailing system message (qwen3-vl renderer; checked the same day: it answers from it, and invents without it).
+// Place STATE as a trailing system message so ollama reuses the cached prompt prefix
+// (system description, rules, tools, and history) across turns instead of reprocessing it.
 QJsonArray ChatSession::messages_for_request() const
 {
     QJsonArray msgs;
@@ -1218,15 +1213,12 @@ void ChatSession::ask_model(bool followup, bool offer_tools)
         if (const auto line = rc::chat::remembered_rooms_line(*topo, digest_.facts.room); not line.empty())
             state_extra_ += q(line) + "\n";
     state_extra_ += q(alive_line(system_.agents())) + "\n";   // the names from the graph, so none are made up
-    if (human_.name.has_value())   // ltom's human_1: the one person at the chat (spec 2026-11-11-human-model)
+    if (human_.name.has_value())   // ltom's human_1: the person at the chat
         state_extra_ += QStringLiteral("You are talking to %1 (%2).\n").arg(q(*human_.name), q(human_.role.empty() ? std::string("developer") : human_.role));
     state_extra_ += QStringLiteral("last move/turn sent from this chat: ") +
                     (last_relative_.empty() ? QStringLiteral("none") : q(explain_relative_command(last_relative_))) + "\n";
-    // ★ A follow-up carries the SAME tools as the turn before it. ollama reuses the processed prompt only up to the first
-    //   token that differs, and the template writes the tools right after the system prompt: dropping them on the
-    //   follow-up and restoring them on the next message reprocessed the whole history twice per tool round (873 ms of
-    //   a 1086 ms cold prompt on the 5070 Ti, measured 2026-10-22; several seconds on a Jetson). With the tools on offer
-    //   the 8b still answered 35/35 follow-ups in words; a call it makes anyway is never run (on_done).
+    // Keep the same tools on follow-ups so ollama's prompt cache prefix stays intact (the template
+    // places tools right after the system prompt). Any tool call emitted on a follow-up is ignored in on_done.
     const QJsonArray tools = offer_tools ? tools_json() : QJsonArray{};
     // Token guard: ollama silently truncates a prompt over num_ctx, which could cut the system prompt. Estimate the
     // request (system + tools + STATE + history) and drop blocks of history from the front while it is over budget.
@@ -1269,14 +1261,13 @@ void ChatSession::ask_model(bool followup, bool offer_tools)
             const QString content = strip_think(turn_.content);
             if (turn_.tool_calls.isEmpty())
             {
-                // What the model says after a tool result is shown, not kept: the call and its result already hold what
-                // happened, and the 8b copies its own follow-ups ("I am approaching table_7 … I will stop in front of
-                // it") as the answer to the next request, with no call (live 2026-10-19: 0/5 calls replayed with
-                // them in the history, 5/5 without).
+                // Post-tool follow-up text is shown to the user but not stored in history: the tool call and
+                // result already record what happened, and keeping follow-up prose causes the model to copy
+                // it on subsequent requests instead of calling tools.
                 if (not content.isEmpty())
                 {
-                    // A claim no tool backs is kept as a plain note, never as the words (history_reply): kept, the
-                    // words are what the model copies for its next claim (chat_e2e21).
+                    // Store an unbacked claim as a plain note rather than verbatim words so the model does
+                    // not mimic it on later turns.
                     const MissionClaim verdict =
                         wake_turn_ ? MissionClaim::Fine
                                    : check_mission_claim(content.toStdString(), pending_mission_.has_value() or planner_.has_value(),
@@ -1287,8 +1278,8 @@ void ChatSession::ask_model(bool followup, bool offer_tools)
                                                                                  : q(history_reply(content.toStdString(), verdict))}});
                     if (verdict != MissionClaim::Fine) handle_claimed_mission(content, verdict);
                 }
-                // Tokens came but neither words nor a call: ollama dropped a tool call it could not parse (a draw script
-                // with 'Today\'s' in it is not JSON, eval 2026-10-19). Ask once more; then say so instead of silence.
+                // Tokens arrived with neither text nor a tool call (unparseable tool JSON dropped by ollama):
+                // retry once, then inform the user instead of staying silent.
                 else if (st.eval_count > 0 and lost_answers_++ == 0) ask_model(turn_.followup);
                 else if (not turn_.followup) window_->append_system(QStringLiteral("the model's answer could not be read; please ask again"));
                 return;
@@ -1300,8 +1291,7 @@ void ChatSession::ask_model(bool followup, bool offer_tools)
                 std::vector<std::string> names;
                 for (const auto& c : turn_.tool_calls)
                     names.push_back(c.toObject().value("function").toObject().value("name").toString().toStdString());
-                // plan_mission only PROPOSES a card (the person still says yes): it runs, once per message (chat_e2e14:
-                // dropped here while the model said "It will start when you say yes" — no card existed).
+                // Allow plan_mission once on a follow-up since it only proposes a confirmation card.
                 if (followup_plan_runs(names, pending_mission_.has_value() or planner_.has_value(), followup_plan_taken_))
                 {
                     followup_plan_taken_ = true;
@@ -1319,11 +1309,8 @@ void ChatSession::ask_model(bool followup, bool offer_tools)
             verbatim_ = {};
             round_calls_ = turn_.tool_calls.size();
             const bool image = handle_tool_calls(turn_.tool_calls);
-            // EVERY call of the round refused: the person hears the refusal as it is. Left to the model's follow-up it was
-            // paraphrased into a false limitation (live 2026-11-02: "I do not have a way to imagine things"). A mixed round
-            // (a refusal beside a movement, a picture, a draw to repair) goes through the normal follow-up. The words are
-            // shown, not kept in history: the tool message already holds the refusal, and the model replays kept
-            // post-tool words as the answer to the next request (see above).
+            // When every call in the round is refused, show the refusal verbatim rather than letting a
+            // follow-up paraphrase it. Mixed rounds use the normal follow-up. Shown only, not kept in history.
             if (not planner_.has_value() and verbatim_.all_refused(round_calls_))
                 if (auto said = verbatim_.take(); said.has_value())
                 {
@@ -1370,8 +1357,7 @@ void ChatSession::handle_claimed_mission(const QString& content, MissionClaim ve
 {
     if (verdict == MissionClaim::Repair)
     {
-        // Once: the model is told what is true and gets the tools back (chat_e2e13: "I have started the mission to cross
-        // door_24" with nothing sent; the person's "yes" then had no card to answer).
+        // Once per turn, tell the model nothing was planned or sent and re-offer tools so it can actually call them.
         claim_repaired_ = true;
         log_.write("mission_claim_repair", QJsonObject{{"said", content}});
         push_history({{"role", "tool"}, {"tool_name", "mission_check"},
@@ -1409,8 +1395,7 @@ bool ChatSession::handle_tool_calls(const QJsonArray& calls)
         QJsonObject args = fn.value("arguments").toObject();
         if (fn.value("arguments").isString())   // some templates send the arguments JSON-encoded
             args = QJsonDocument::fromJson(fn.value("arguments").toString().toUtf8()).object();
-        // ★ A robot event's turn: nobody asked for an action, so none runs without the person's yes (final review C1).
-        //   The tool list already leaves them out; a call the model makes anyway is refused here, with what to do instead.
+        // On a robot-event turn, refuse any action tool not allowed in wakes (defense in depth behind the filtered tool list).
         if (wake_turn_ and not allowed_in_wake(name.toStdString()))
         {
             log_.write("wake_call_refused", QJsonObject{{"tool", name}, {"args", args}});
@@ -1424,8 +1409,8 @@ bool ChatSession::handle_tool_calls(const QJsonArray& calls)
             push_history({{"role", "tool"}, {"tool_name", name}, {"content", refused}});
             continue;
         }
-        // ★ Given names (2026-12-08): a name the person gave ("the reading chair", "kitchen") is the object or room it
-        //   names in every tool's reference arguments. human_claim resolves its own (its `name` is the new name).
+        // Resolve user-given names (e.g. "the reading chair", "kitchen") to canonical object/room IDs in
+        // reference arguments; human_claim resolves its own because its `name` argument is the new name.
         if (name != "human_claim")
             for (const char* key : {"object", "room", "target", "to", "where", "door"})
                 if (const QString v = args.value(key).toString(); not v.isEmpty())
@@ -1491,8 +1476,8 @@ QString ChatSession::answer_query(const QString& name, const QJsonObject& args)
     else if (QString m = answer_memory(name, args); not m.isEmpty()) out = std::move(m);
     else if (name == "find_objects" or name == "where_is")
     {
-        // An answer that carries remembered objects is said AS IT IS: its rooms, ages and "it may have moved" are the
-        // point, and the model's rewording lost them (live 2026-11-10). The tool sets the mark; nothing reads the text.
+        // Emit answers containing remembered objects verbatim so rooms, ages, and "may have moved" caveats
+        // are not dropped by model paraphrasing.
         bool from_memory = false;
         const std::string asked = args.value(name == "find_objects" ? "subtype" : "name").toString().toStdString();
         if (const auto cls = rc::chat::my_class(asked); cls.has_value())
@@ -1667,15 +1652,15 @@ QString ChatSession::do_imagine(const QJsonObject& args)
     w.body_half_width = body_half_width_;
     w.robot_height_m = robot_height_m_;
     w.body_note = body_note_;
-    if (const auto room = G_->get_node(w.scene.room); room.has_value())
+    if (const auto room = G_->get_node_info(w.scene.room); room.has_value())
     {
         const auto robots = G_->get_nodes_by_type("robot");
         if (not robots.empty()) w.robot_sigma_m = edge_sigma_m(*G_, room->id(), robots.front().id());
         for (const auto& d : w.scene.doors)
-            if (const auto n = G_->get_node(d.name); n.has_value())
+            if (const auto n = G_->get_node_info(d.name); n.has_value())
                 if (const auto sg = edge_sigma_m(*G_, room->id(), n->id()); sg.has_value()) w.door_sigma_m[d.name] = *sg;
         for (const auto& o : w.scene.objects)
-            if (const auto n = G_->get_node(o.name); n.has_value())
+            if (const auto n = G_->get_node_info(o.name); n.has_value())
                 if (const auto sg = edge_sigma_m(*G_, room->id(), n->id()); sg.has_value()) w.object_sigma_m[o.name] = *sg;
     }
     if (const auto topo = remembered_topology(); topo.has_value()) w.topology = *topo;
@@ -1705,8 +1690,7 @@ QString ChatSession::do_imagine(const QJsonObject& args)
             // "if you moved the chair 20 cm away from the wall": distance, signed, positive = away from the other thing
             const auto dv = args.value("distance");
             if (dv.isUndefined() or dv.isNull() or (dv.isString() and dv.toString().trimmed().isEmpty()))
-                // gemma drops `distance` 3/3 (Orin eval 2026-11-01) although the person said it: tell the MODEL to retry
-                // with the person's own number; only if they gave none should it ask them.
+                // Ask the model to retry with the user's stated distance if omitted; only ask the user if none was given.
                 return q(std::format("REJECTED: move needs distance. Call imagine again with distance = how far the person "
                                      "said to move {} (e.g. \"20 cm\", positive = away from the other thing); if they said "
                                      "no distance, ask them.", mv));
@@ -1753,8 +1737,7 @@ QString ChatSession::do_imagine(const QJsonObject& args)
     }
     // succeed: `from` is a room NAME (empty = the current room); the destination is `to`. The mission IR's destination is
     // not consulted: an empty `to` goes through as the answer's own ASK.
-    // The model sometimes names the destination `target` and puts the door in `from` (eval 2026-11-01, 3/3): a `from`
-    // that is a passage (or a door a passage carries) is the via, and `target` stands in for an empty `to`.
+    // Tolerate a model putting the destination in `target` and a passage/door in `from` by mapping them to `to` and `via`.
     std::string from = str("from"), via = str("via"), to = str("to");
     if (to.empty()) to = str("target");
     if (via.empty() and not from.empty() and rc::chat::resolve_passage(w.topology, from).has_value()) { via = from; from.clear(); }
@@ -1945,9 +1928,8 @@ QString ChatSession::do_approach(const QJsonObject& args)
     const auto o = pick_object(digest_.objects, what);
     if (not o.has_value()) return refuse(o.error());
     last_approach_target_ = o->name;
-    // ★ THE OBJECT PROPOSES (owner rule 2026-12-08): the robot acts on an object only through the affordance its own agent
-    //   publishes. The chat resolves the person's words to one of the node's listed sides and CLAIMS it by command; it
-    //   never computes a standpoint. No node, or no side on it = the object offers no approach: the mission fails here.
+    // The robot acts on an object only through the affordance its own agent publishes: resolve the
+    // requested side from the affordance node and claim it by command, never computing a standpoint here.
     std::vector<ApproachSide> sides;
     if (const auto aff = G_->get_node("aff_" + o->name + "_approach"); aff.has_value())
     {
@@ -1977,7 +1959,7 @@ QString ChatSession::do_approach(const QJsonObject& args)
         .arg(q(claim->command), q(o->name), where.empty() ? QString{} : QStringLiteral(" (%1)").arg(q(where)));
 }
 
-// ── the human at the chat (spec 2026-11-11-human-model) ─────────────────────────────────────────────────────────
+// ── the human at the chat ───────────────────────────────────────────────────────────────────────────────────────
 double ChatSession::front_half_fov_deg() const
 {
     // The person sees through the front camera (the chat's camera view): its half field of view from the intrinsics.
@@ -2183,7 +2165,7 @@ QString ChatSession::do_human_claim(const QJsonObject& args)
         rc::reported::Report rep{.predicate = *pred};
         if (rc::reported::family_of(*pred) == rc::reported::Family::door)
         {
-            // Only a live door node of the current room: the only doors door_concept folds and scores (I2, final review).
+            // Only live door nodes in the current room are folded and scored by door_concept.
             const std::vector<std::string> live(digest_.facts.doors.begin(), digest_.facts.doors.end());
             std::vector<std::string> known = live;
             if (const auto topo = remembered_topology(); topo.has_value())
@@ -2272,7 +2254,7 @@ std::string ChatSession::place_of(const rc::chat::OpenQuestion& qn, rc::chat::P2
         if (px.has_value() and py.has_value())
             for (std::size_t i = 0; i < std::min(px.value().get().size(), py.value().get().size()); ++i)
                 poly.push_back({px.value().get()[i], py.value().get()[i]});
-        for (const auto& d : G_->get_nodes_by_type("door"))
+        for (const auto& d : G_->get_nodes_info_by_type("door"))
             if (const auto t = rt->get_translation(rn, d.id()); t.has_value())
                 doors.emplace_back(d.name(), rc::chat::P2{static_cast<float>(t->x()), static_cast<float>(t->y())});
         break;
@@ -2403,7 +2385,7 @@ QString ChatSession::do_track_person(const QJsonObject& args)
     const std::string said = last_user_text_.toStdString();
     const auto who = pick_person(people, asked, said);
     if (not who.has_value()) return refuse(who.error());
-    if (not G_->get_node("aff_" + *who + "_track").has_value()) return refuse(*who + " cannot be kept in view now (they offer no track)");
+    if (not G_->has_node("aff_" + *who + "_track")) return refuse(*who + " cannot be kept in view now (they offer no track)");
     std::optional<double> seconds;   // a number, or a string holding one
     if (const auto v = args.value("seconds"); v.isDouble()) seconds = v.toDouble();
     else if (v.isString() and not v.toString().trimmed().isEmpty())
@@ -2498,7 +2480,7 @@ constexpr int kMaxPlanFixes = 2;   ///< planner re-asks with the checker's error
 
 bool ChatSession::name_exists(std::string_view name) const
 {
-    if (G_ and G_->get_node(std::string(name)).has_value()) return true;
+    if (G_ and G_->has_node(std::string(name))) return true;
     // a remembered room (named after the legs that lead into it) or a passage of the long-term memory (topology.h)
     if (rc::chat::is_remembered(remembered_now(), name)) return true;
     if (const auto topo = remembered_topology(); topo.has_value()) return rc::chat::remembered_name(*topo, name);
@@ -2507,7 +2489,7 @@ bool ChatSession::name_exists(std::string_view name) const
 
 std::optional<rc::chat::RememberedPlace> ChatSession::remembered_place(std::string_view name) const
 {
-    if (G_ and G_->get_node(std::string(name)).has_value()) return std::nullopt;   // live: it offers its own approach
+    if (G_ and G_->has_node(std::string(name))) return std::nullopt;   // live: it offers its own approach
     for (const auto& o : remembered_now().objects)
         if (o.name == name and not o.room.empty())
             return rc::chat::RememberedPlace{.pose = {.room = o.room, .x = o.x, .y = o.y},
@@ -2517,7 +2499,7 @@ std::optional<rc::chat::RememberedPlace> ChatSession::remembered_place(std::stri
 
 bool ChatSession::remembered_goto_card(const std::string& name, const QString& text)
 {
-    if (G_ and G_->get_node(name).has_value()) return false;   // live: the planner's ordinary approach
+    if (G_ and G_->has_node(name)) return false;   // live: the planner's ordinary approach
     const auto mem = remembered_now();
     const auto it = std::ranges::find(mem.objects, name, &rc::chat::RememberedObject::name);
     if (it == mem.objects.end() or it->room.empty()) return false;
@@ -2605,8 +2587,7 @@ void ChatSession::run_planner()
     log_.write("planner_request", QJsonObject{{"model", model}, {"request", planner_->request},
                                               {"said", planner_->from_wake ? QString{} : planner_->request_text},
                                               {"fixes", planner_->fixes},
-                                              // what the planner was told: a plan is judged against this, not a guess
-                                              // (live 2026-11-10 the log could not show whether it had the poses)
+                                              // log the exact STATE passed to the planner so plans can be judged against it
                                               {"state", state}});
     const bool ok = llm_->chat(msgs, {}, LlmClient::Callbacks{
         .on_token = [this](const QString& tok) { if (planner_.has_value()) planner_->reply += tok; },
@@ -2695,8 +2676,8 @@ void ChatSession::on_planned(const QString& reply)
 
 QString ChatSession::planner_state() const
 {
-    // ★ The planner has no tools: the way to a remembered room is given to it, legs in order (topology.h ways_line), and
-    //   the STATE's "(call route_to …)" is dropped from its copy (planner_state_text, final review I6).
+    // The planner has no tools: supply ordered legs to remembered rooms (topology.h ways_line) and strip
+    // "(call route_to ...)" hints from its STATE copy (planner_state_text).
     std::string ways;
     if (const auto topo = remembered_topology(); topo.has_value()) ways = rc::chat::ways_line(*topo, digest_.facts.room, prefs_);
     if (const auto places = rc::chat::remembered_places_line(remembered_now()); not places.empty())
@@ -2960,7 +2941,7 @@ QString ChatSession::draw_now(CanvasJob job, bool savable)
     canvas_job_ = std::move(job);
     canvas_savable_ = savable;
     canvas_live_ = canvas_job_.live;
-    if (savable) auto_save_canvas_script();   // every model-written drawing that ran is kept (owner 12-19)
+    if (savable) auto_save_canvas_script();   // keep every model-written drawing script that ran
     return {};
 }
 
@@ -3021,7 +3002,7 @@ QString ChatSession::show_lidar(const std::string& which_raw)
     else if (which.find("bpearl") != std::string::npos or which == "dome" or which == "lower") sensors = {"bpearl"};
     canvas_stop();
     lidars_.want(sensors);
-    const bool any = G_->get_node("helios").has_value() or G_->get_node("bpearl").has_value();
+    const bool any = G_->has_node("helios") or G_->has_node("bpearl");
     log_.write("draw_lidar", QJsonObject{{"which", q(which)}, {"sensor_nodes", any}});
     if (not any) return QStringLiteral("ERROR: the robot has no 3-D LiDAR nodes (helios / bpearl) in the graph");
     canvas_lidar_ = true;
@@ -3136,8 +3117,7 @@ QString ChatSession::do_draw(const QString& tool, const QJsonObject& args)
     };
     if (stock == "lidar")
     {
-        // One sensor only when the PERSON named it: qwen3-vl passes 'helios' for "let me see the lidar points" 5/5,
-        // whatever the tool description says, and the person then sees half the robot's LiDAR without asking.
+        // Filter to a single LiDAR sensor only when the user's message explicitly named it.
         QString which = show_arg.trimmed().toLower();
         QString asked;
         for (auto it = history_.rbegin(); it != history_.rend(); ++it)
@@ -3442,8 +3422,7 @@ void ChatSession::tick_status()
                                                      : QStringLiteral("'%1' %2").arg(q(shown), q(state));
         if (not event.empty()) line += " — " + q(event);
         // A mission's end is already in the window as its progress lines (✓ / ✗ / ■): only the model is told here.
-        // ★ Except a mission the controller REFUSED before its first step (final review I2): it has no progress lines
-        //   at all, so the line is shown and the model is woken to tell the person (it said nothing about it yet).
+        // Exception: a mission refused before its first step has no progress lines, so show it and wake the model.
         const auto refused = about_mission ? mission_refused_note(state, step, sent_title()) : std::nullopt;
         if (not about_mission or refused.has_value()) window_->append_robot(line);
         if (refused.has_value())
@@ -3478,7 +3457,7 @@ void ChatSession::on_mission_progress(rc::mission::Progress now)
         log_.write("wake_queued", QJsonObject{{"kind", q(kind)}, {"mission", static_cast<qint64>(now.serial)}, {"note", q(note)}});
         wakes_.push(std::move(note), std::move(fixes));
     };
-    // A watch's firings (spec 2026-11-14): one report wake per new object, its report text naming that object.
+    // Watch firings: one report wake per newly detected object, naming that object.
     auto topics = new_reports(before, now, mission_ir_);
     for (auto& w : new_watch_reports(before, now, mission_ir_)) topics.push_back(std::move(w.topic));
     if (not topics.empty())
@@ -3545,9 +3524,8 @@ void ChatSession::drain_wakes()
 
 std::string ChatSession::physical_room() const
 {
-    // ★ The SAME rule as the controller's `bind` (room_resolve.h physical_room, final review I1): the room whose robot
-    //   RT is still LIVE is where the pose is being published, i.e. where the robot is, even while ltsm's `current`
-    //   names the room it has just left. Otherwise the identity rule (= the digest's room).
+    // Same physical-room rule as the controller (room_resolve.h): the room whose robot RT edge is still
+    // live is where the pose is being published, even if ltsm's `current` still names the previous room.
     if (not G_) return digest_.facts.room;
     const std::string here = rc::room::physical_room_name(*G_);
     return here.empty() ? digest_.facts.room : here;
@@ -3612,8 +3590,7 @@ QString ChatSession::do_agent_control(const QJsonObject& args)
     const auto d = fleet::decide(*action, *agent, fleet_policy_, fleet::tour_running(fleet_lock_path(), kProc), not pids.empty(),
                                  confirmed);
     if (d.kind == fleet::Decision::Kind::refuse) return reply(QStringLiteral("refused: ") + q(d.text));
-    // ★ No OK for a launch that cannot happen (live 2026-10-24): checked before the person is asked to confirm a
-    //   restart, and before its SIGTERM.
+    // Verify the target executable exists before requesting restart confirmation or sending SIGTERM.
     if (*action != fleet::Action::stop)
         if (const auto missing = fleet::missing_executable(fleet::agent_executable(cfg_.fleet_dir, *agent)))
             return reply(QStringLiteral("NOT DONE: ") + q(*missing) +

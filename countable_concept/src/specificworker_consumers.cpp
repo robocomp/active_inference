@@ -164,7 +164,7 @@ void SpecificWorker::update_identity_links()
     std::vector<rc::RecallCand> cands;
     {
         std::set<std::string> live_names;
-        for (const auto& n : G->get_nodes_by_type("object"))
+        for (const auto& n : G->get_nodes_info_by_type("object"))
             if (n.name().starts_with(prefix)) live_names.insert(n.name());
         cands = rc::recall_candidates(*G, *room, cfg_.concept_class, static_cast<std::uint32_t>(G->get_agent_id()),
                                       scene_graph_->identity_last(), live_names, cfg_.class_p_label_true);   // XP1: unstated = π_cls

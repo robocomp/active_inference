@@ -38,7 +38,7 @@ done
 
 # ── standalone one-file selftests (header-only units under src/) ───────────────────────────────
 declare -A STANDALONE_EXTRA=(
-    [layout_explorer_selftest]="src/layout_explorer.cpp src/wall_map.cpp src/wall_segmenter.cpp"
+    [layout_explorer_selftest]="src/layout_explorer.cpp src/wall_map.cpp src/wall_map_manhattan.cpp src/wall_map_evidence.cpp src/wall_map_splice.cpp src/wall_map_rederive.cpp src/wall_segmenter.cpp"
 )
 STANDALONE=(free_space_polygon_selftest layout_explorer_selftest image_edge_frame_selftest stride_span_selftest
             motion_noise_vc_selftest surprise_selftest

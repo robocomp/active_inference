@@ -30,6 +30,13 @@ LIST(APPEND SOURCES
   ../src/controller_obstacle_model.cpp
   ../src/controller_obstacle_tracker.cpp
   ../src/controller_session.cpp
+  # controller_session.cpp split into 7 TUs (same class, one internal header)
+  ../src/controller_session_planning.cpp
+  ../src/controller_session_route.cpp
+  ../src/controller_session_execute.cpp
+  ../src/controller_session_door_cross.cpp
+  ../src/controller_session_affordance.cpp
+  ../src/controller_session_diagnostics.cpp
   # Task 8: the local look-ahead motion policy drives the base ([Policy] Enabled) — the session's drive + the pure policy.
   ../src/controller_policy_drive.cpp
   ../src/local_policy/local_policy.cpp

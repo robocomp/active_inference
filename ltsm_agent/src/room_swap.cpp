@@ -198,7 +198,7 @@ bool RoomSwap::swap(std::uint64_t known_room_id, const rc::recog::PoseMix &pose_
     const Eigen::Matrix3d S_robot = best->S.cast<double>();
     if (not twin.has_value() and crossed != 0)
     {
-        const auto d = live_->get_node(crossed);
+        const auto d = live_->get_node_info(crossed);
         const auto Lid = rc::room::current_edge_room(*live_);
         const auto Ln = Lid.has_value() ? live_->get_node(Lid.value()) : std::nullopt;
         if (d.has_value() and Ln.has_value())
@@ -335,7 +335,7 @@ void RoomSwap::abandon(std::string_view why)
 void RoomSwap::retry_carries()
 {
     std::erase_if(carry_, [&](const Carry &k) {
-        if (not mem_->get_node(k.prev_face).has_value()) return false;     // its room is not archived yet: nothing to write
+        if (not mem_->has_node(k.prev_face)) return false;     // its room is not archived yet: nothing to write
         const bool ok = carry_over(k.prev_face, known_id_);
         if (ok)
             qInfo().noquote() << QString::fromStdString(std::format("[swap] deferred carry-over of {} into {} written (the previous room is archived now)", k.prev_face, known_mem_));
@@ -404,7 +404,7 @@ void RoomSwap::commit()
     // twin a promotion may have written for P while the verdict was open.
     std::string twin = prov_twin_;
     if (twin.empty() and prov_rid_.has_value())
-        if (const auto t = mem_->get_node(std::format("r{}_{}", prov_rid_.value(), prov_name_)); t.has_value() and t->name() != known_mem_)
+        if (const auto t = mem_->get_node_info(std::format("r{}_{}", prov_rid_.value(), prov_name_)); t.has_value() and t->name() != known_mem_)
             twin = t->name();
     if (withdraw_ and not twin.empty()) drop_withdrawn_passages(twin);
     if (not twin.empty()) drop_subtree(twin);
@@ -593,7 +593,7 @@ bool RoomSwap::carry_over(const std::string &prev_room_face, std::uint64_t known
     {
         const std::string name0 = "r" + std::to_string(known_room_id) + "_" + it->base;
         std::string name = name0;
-        while (mem_->get_node(name).has_value()) name += "_x";
+        while (mem_->has_node(name)) name += "_x";
         DSR::Node f;
         f.type("object"); f.name(name);
         mem_->add_or_modify_attrib_local<object_subtype_att>(f, std::string("door"));
@@ -649,7 +649,7 @@ void RoomSwap::on_evicted(const Candidate &cand, bool ok)
 
 int RoomSwap::remove_owned()
 {
-    const int n = proposal_.id() != 0 and live_->get_node(proposal_.id()).has_value() ? 1 : 0;
+    const int n = proposal_.id() != 0 and live_->has_node(proposal_.id()) ? 1 : 0;
     proposal_.withdraw();
     return n;
 }

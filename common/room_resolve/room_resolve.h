@@ -68,7 +68,7 @@ inline CurrentEdges current_edges(DSR::DSRGraph& G)
     CurrentEdges c;
     for (const auto& e : G.get_edges_by_type("current"))
     {
-        const auto dst = G.get_node(e.to());
+        const auto dst = G.get_node_info(e.to());
         if (not dst.has_value() or dst->type() != "room")
             continue;
         ++c.count;
@@ -91,13 +91,13 @@ inline std::optional<std::uint64_t> current_edge_room(DSR::DSRGraph& G)
 inline std::vector<RoomFact> room_facts(DSR::DSRGraph& G)
 {
     std::vector<RoomFact> rooms;
-    for (const auto& r : G.get_nodes_by_type("room"))
+    for (const auto& r : G.get_nodes_info_by_type("room"))
         rooms.push_back({.id = r.id(), .proto = is_proto(G, r.id())});
     for (const auto& e : G.get_edges_by_type("RT"))
     {
         auto it = std::ranges::find(rooms, e.to(), &RoomFact::id);
         if (it == rooms.end()) continue;
-        if (const auto src = G.get_node(e.from()); not src.has_value() or src->type() != "robot") continue;
+        if (const auto src = G.get_node_info(e.from()); not src.has_value() or src->type() != "robot") continue;
         const bool retired = not G.get_attrib_by_name<valid_att>(e).value_or(true);
         it->rt = retired ? RoomFact::Rt::Retired : RoomFact::Rt::Live;
     }
@@ -212,7 +212,7 @@ inline bool is_proto_mirror(DSR::DSRGraph& G, const DSR::Node& node)
     const auto p = G.get_attrib_by_name<parent_att>(node);
     if (not p.has_value())
         return false;
-    const auto pn = G.get_node(p.value());
+    const auto pn = G.get_node_info(p.value());
     if (not (pn.has_value() and pn->type() == "room"))
         return false;
     // ★ …OR the TWIN of the face crossed (spec 2026-10-29 Rev 3, link 3: `exit` this door -> a door), under a room `current`

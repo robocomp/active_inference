@@ -14,6 +14,7 @@
 #include "../../common/config_report/config_read.h"   // rc::cfg::Reader (SHARED)
 #include "../../common/room_resolve/room_resolve.h"   // rc::room::current_room (proto-aware, deterministic)
 
+#include "../../common/room_resolve/room_follow.h"    // rc::room::read_outline
 #include "../../common/diag_log/rotating_csv.h"   // keep the previous run instead of wiping it
 #include "../../common/nbv/graph_obstacles.h"   // rc::nbv::sensor_from_graph / collect_graph_obstacles
 
@@ -468,10 +469,19 @@ void SpecificWorker::step_epistemic(rc::HumanInstance& inst)
     if (not std::isfinite(worst_info))
         worst_info = 1e-3f;
 
+    const auto room_id = rc::room::current_room(*G);
+    const auto outline = room_id.has_value() ? rc::room::read_outline(*G, *room_id) : std::vector<Eigen::Vector2f>{};
     auto prop = epistemic_planner_.compute(person_xy, camera_xy, worst_info,
-                                           rc::nbv::sensor_from_graph(*G, inner_eigen_.get()));
+                                           rc::nbv::sensor_from_graph(*G, inner_eigen_.get()), {}, outline);
     if (not prop.valid or not prop.is_finite())
+    {
+        // An offer already published points at a place that is no longer a viewpoint: withdraw it, unless the
+        // controller is executing it.
+        if (const auto aid = inst.affordance.node_id(); aid != 0)
+            if (const auto an = G->get_node(aid); an.has_value() and not G->get_attrib_by_name<active_att>(an.value()).value_or(false))
+                inst.affordance.remove();
         return;
+    }
 
     if (inst.epistemic_cooldown > 0)
         prop.epistemic_gain = 0.0f;

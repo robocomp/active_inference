@@ -81,7 +81,7 @@ void LidarPlaneReader::ensure_subscribers()
     // the next pass.
     for (auto& p : preferred_planes_)
     {
-        if (not p.sub and not G_->get_node(p.node).has_value())
+        if (not p.sub and not G_->has_node(p.node))
         {
             // Grace before speaking: at t=0 the sensor nodes may not have synced from the persistent
             // server yet, and a not-yet-synced node must not read as a missing sensor. A REPORTING

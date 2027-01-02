@@ -75,7 +75,7 @@ std::uint64_t RingSceneGraph::ensure_rig_node(RigKey key, const RingBelief& beli
         // before the CRDT registry has caught up with the first insert_node.
         int max_n = name_high_water_;
         const auto plen = cfg_.node_prefix.size();
-        for (const auto& n : G_->get_nodes_by_type("metaconcept"))
+        for (const auto& n : G_->get_nodes_info_by_type("metaconcept"))
             if (n.name().rfind(cfg_.node_prefix, 0) == 0)
                 try { max_n = std::max(max_n, std::stoi(n.name().substr(plen))); } catch (...) {}
         const std::string name = cfg_.node_prefix + std::to_string(max_n + 1);

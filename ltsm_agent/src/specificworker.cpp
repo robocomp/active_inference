@@ -179,7 +179,7 @@ void SpecificWorker::initialize()
 
     // The memory graph is seeded from ltsm_root.json, so it must already hold its root. A DSR graph
     // without a node named "root" breaks get_node_root(), and with it the whole RT API.
-    if (not G_ltsm->get_node("root").has_value())
+    if (not G_ltsm->has_node("root"))
         qFatal("LTSM graph has no \"root\" node -- check ltsm_root.json and that the agent was "
                "started from the component root (the path is resolved against the CWD).");
 
@@ -275,7 +275,7 @@ void SpecificWorker::initialize()
         // ★ FIXTURE MANIPULATION, domain 3 only: the pose covariance a JSON-seeded edge cannot carry
         // (see tools/make_proto_stage_fixture.py). σ = 5 cm in x/y, 0.02 rad in yaw, robot (PARENT) frame.
         const auto robot = G_dsr->get_node("Shadow");
-        const auto proto = G_dsr->get_node("room_2");
+        const auto proto = G_dsr->get_node_info("room_2");
         Eigen::Matrix<double, 6, 6> cov = Eigen::Matrix<double, 6, 6>::Zero();
         cov(0, 0) = cov(1, 1) = 0.05 * 0.05;
         cov(5, 5) = 0.02 * 0.02;
@@ -478,8 +478,8 @@ void SpecificWorker::compute()
     G_ltsm->insert_node(node);
 
     // Cross-checks need the live graph; on a memory-only run there is nothing to leak into.
-    const bool leaked_to_dsr  = G_dsr and G_dsr->get_node(name).has_value();        // must stay false
-    const bool leaked_to_ltsm = G_ltsm->get_node("Shadow").has_value();             // must stay false
+    const bool leaked_to_dsr  = G_dsr and G_dsr->has_node(name);        // must stay false
+    const bool leaked_to_ltsm = G_ltsm->has_node("Shadow");             // must stay false
     qInfo() << "[ltsm_agent probe]" << name.c_str()
             << " ltsm.size=" << static_cast<int>(G_ltsm->size())
             << " dsr.size="  << (G_dsr ? static_cast<int>(G_dsr->size()) : -1)
@@ -588,7 +588,7 @@ void SpecificWorker::finish_eviction(const ltsm::Outcome &out, const ltsm::Candi
     // Fold whatever this door has accumulated into the passage node now that one exists to carry it.
     // Before this moment the episodes live only in the CSV, which is the durable record anyway.
     if (passages and not out.door_name.empty() and not out.mem_doorway.empty())
-        if (const auto dw = G_ltsm->get_node(out.mem_doorway); dw.has_value())
+        if (const auto dw = G_ltsm->get_node_info(out.mem_doorway); dw.has_value())
             passages->fold_into(dw->id(), out.door_name);
 
     // THE FENCE IS THE SAVE POINT. The copy is verified and `current` has moved, so this is the one
@@ -628,7 +628,7 @@ bool SpecificWorker::step_promotion()
     if (const auto via = rc::exit_fact::entered_through(*G_dsr, robot_room.value()); via.has_value())
     {
         std::vector<std::uint64_t> faces;
-        for (const auto &n : G_dsr->get_nodes_by_type("object"))
+        for (const auto &n : G_dsr->get_nodes_info_by_type("object"))
             if (rc::exit_fact::is_door(*G_dsr, n.id())) faces.push_back(n.id());
         if (not rc::exit_fact::twin_written(*G_dsr, robot_room.value(), faces))
         {
@@ -643,7 +643,7 @@ bool SpecificWorker::step_promotion()
     // The geometric evidence is kept for the LOG only (and to fill the candidate's record).
     ltsm::PromotionReading r;
     r.proto_id = robot_room.value();
-    if (const auto n = G_dsr->get_node(r.proto_id); n.has_value()) r.proto_name = n->name();
+    if (const auto n = G_dsr->get_node_info(r.proto_id); n.has_value()) r.proto_name = n->name();
     if (const auto r_body = body_radius(); r_body.has_value())
         for (const auto &e : evictor->promotion_evidence(r_body.value()))
             if (e.proto_id == r.proto_id) { r = e; break; }
@@ -675,7 +675,7 @@ bool SpecificWorker::step_promotion()
         // a room entered without one.
         if (const auto via = rc::exit_fact::entered_through(*G_dsr, r.proto_id); via.has_value())
         {
-            for (const auto &n : G_dsr->get_nodes_by_type("object"))
+            for (const auto &n : G_dsr->get_nodes_info_by_type("object"))
                 if (rc::exit_fact::twin_of(*G_dsr, n.id()) == via) { cand->old_door_id = via.value(); cand->new_door_id = n.id(); break; }
         }
         else if (live_passage)
@@ -685,7 +685,7 @@ bool SpecificWorker::step_promotion()
         // Measured on the LIVE graph before anything moves: the old door as the new room sees it. After the
         // transaction the old room is gone, so this is the only independent reference the stage has.
         if (cand->old_door_id != 0)
-            if (const auto d = G_dsr->get_node(cand->old_door_id); d.has_value())
+            if (const auto d = G_dsr->get_node_info(cand->old_door_id); d.has_value())
                 if (const auto t = G_dsr->get_inner_eigen_api()->get_transformation_matrix(cand->new_room_name, d->name());
                     t.has_value())
                     door_in_new_before_ = t->translation();
@@ -787,7 +787,7 @@ void SpecificWorker::check_eviction(const ltsm::Outcome &out, const ltsm::Candid
         //   has no face of the door — leaves them unrelated in memory, and that is asserted rather than composed.
         const auto mem_room = G_ltsm->get_node(out.mem_new_room_id);
         const auto mem_old  = G_ltsm->get_node(out.mem_old_room_id);
-        const auto mroot    = G_ltsm->get_node("root");
+        const auto mroot    = G_ltsm->get_node_info("root");
         if (not mem_room.has_value() or not mem_old.has_value() or not mroot.has_value()) fail("memory lost a room or root");
         for (const auto &r : {mem_old.value(), mem_room.value()})
             if (not G_ltsm->get_edge(mroot->id(), r.id(), "RT").has_value())
@@ -830,7 +830,7 @@ void SpecificWorker::check_eviction(const ltsm::Outcome &out, const ltsm::Candid
     }
     if (not on_new) fail("the `current` edge did not move to the new room");
     if (on_old)     fail("the old room is still marked current");
-    if (not G_dsr->get_node(cand.old_room_id).has_value())
+    if (not G_dsr->has_node(cand.old_room_id))
         fail("the old room was DELETED -- eviction must leave it for its owner to let go");
 
     // ── The passage chain, end to end ──────────────────────────────────────────────────────────
@@ -973,7 +973,7 @@ void SpecificWorker::check_seed(const ltsm::SeedOutcome &so)
     int doors_checked = 0;
     for (const auto &[live_room, mem_room] : so.rooms)
     {
-        if (not G_ltsm->get_node(mem_room).has_value())
+        if (not G_ltsm->has_node(mem_room))
             fail(std::format("{} is not in memory as {}", live_room, mem_room));
         const std::string prefix = mem_room.substr(0, mem_room.size() - live_room.size());
 
@@ -1002,7 +1002,7 @@ void SpecificWorker::check_seed(const ltsm::SeedOutcome &so)
     {
         const std::string prefix = mem_room.substr(0, mem_room.size() - live_room.size());
         for (const auto &w : G_dsr->get_nodes_by_type("wall"))
-            if (owning_room(w) == live_room and not G_ltsm->get_node(prefix + w.name()).has_value())
+            if (owning_room(w) == live_room and not G_ltsm->has_node(prefix + w.name()))
                 fail(std::format("wall {} of {} is missing from memory", w.name(), live_room));
     }
     for (const auto &n : G_ltsm->get_nodes())
@@ -1011,7 +1011,7 @@ void SpecificWorker::check_seed(const ltsm::SeedOutcome &so)
     if (doors_checked != so.doors) fail(std::format("{} door(s) seeded but {} checked", so.doors, doors_checked));
 
     // Structure only: every `object` that came over must be a door -- no furniture.
-    for (const auto &n : G_ltsm->get_nodes_by_type("object"))
+    for (const auto &n : G_ltsm->get_nodes_info_by_type("object"))
         if (n.name().find("door") == std::string::npos)
             fail(std::format("the seed copied furniture ({}) -- it must copy structure only", n.name()));
 
@@ -1045,7 +1045,7 @@ void SpecificWorker::check_live_passage(const ltsm::PassageLive::Step &st)
     {
         std::vector<std::string> out;
         for (const auto &e : G_dsr->get_edges_by_type("current"))
-            if (const auto n = G_dsr->get_node(e.to()); n.has_value()) out.push_back(n->name());
+            if (const auto n = G_dsr->get_node_info(e.to()); n.has_value()) out.push_back(n->name());
         return out;
     };
 
@@ -1056,7 +1056,7 @@ void SpecificWorker::check_live_passage(const ltsm::PassageLive::Step &st)
         if (matches.size() != 2) fail(std::format("the passage has {} match edges, expected 2", matches.size()));
         std::vector<std::string> ends;
         for (const auto &e : matches)
-            if (const auto n = G_dsr->get_node(e.to()); n.has_value()) ends.push_back(n->name());
+            if (const auto n = G_dsr->get_node_info(e.to()); n.has_value()) ends.push_back(n->name());
         std::ranges::sort(ends);
         // door_1 is the apartment door at the crossing; door_3 is the far distractor the argmin must reject.
         if (ends != std::vector<std::string>{"door_1", "door_2"})
@@ -1073,7 +1073,7 @@ void SpecificWorker::check_live_passage(const ltsm::PassageLive::Step &st)
         for (const auto &n : G_ltsm->get_nodes())
             if (n.name().find("room_2") != std::string::npos)
                 fail(std::format("the proto-room reached long-term memory as {}", n.name()));
-        if (not G_ltsm->get_node("r0_room").has_value()) fail("the apartment was not seeded into memory");
+        if (not G_ltsm->has_node("r0_room")) fail("the apartment was not seeded into memory");
         qInfo() << "[passage][stage] cycle" << live_cycles_ << "OK -- one passage, door_1 <-> door_2,"
                 << "`current` on the apartment, no eviction";
 
@@ -1109,30 +1109,30 @@ void SpecificWorker::check_promotion(bool promoted_this_cycle)
         const auto &out = last_promotion_;
 
         // ── LIVE ─────────────────────────────────────────────────────────────────────────────────
-        const auto r2 = G_dsr->get_node("room_2");
+        const auto r2 = G_dsr->get_node_info("room_2");
         if (not r2.has_value()) fail("the promoted room vanished");
         // `proto` is room_concept's ("layout provisional"); this agent no longer removes it (2026-10-12).
         const auto cur = G_dsr->get_edges_by_type("current");
         if (cur.size() != 1 or cur.front().to() != r2->id()) fail("`current` is not (only) on room_2");
         for (const char *gone : {"room", "floor", "wall_0", "wall_1", "wall_2", "wall_3", "door_1", "door_3"})
-            if (G_dsr->get_node(gone).has_value())
+            if (G_dsr->has_node(gone))
                 fail(std::format("{} is still in the working memory", gone));
-        if (not G_dsr->get_node("Shadow").has_value() or not G_dsr->get_node("body").has_value())
+        if (not G_dsr->has_node("Shadow") or not G_dsr->has_node("body"))
             fail("removing the old room took the robot with it");
 
         // ── MEMORY ───────────────────────────────────────────────────────────────────────────────
-        const auto mr = G_ltsm->get_node("r0_room");
-        const auto mn = G_ltsm->get_node("r2_room_2");
+        const auto mr = G_ltsm->get_node_info("r0_room");
+        const auto mn = G_ltsm->get_node_info("r2_room_2");
         if (not mr.has_value() or not mn.has_value()) fail("memory lacks r0_room or r2_room_2");
-        const auto mroot = G_ltsm->get_node("root");
+        const auto mroot = G_ltsm->get_node_info("root");
         if (not mroot.has_value()) fail("memory has no root");
         if (not G_ltsm->get_edge(mroot->id(), mr->id(), "RT").has_value()
             or not G_ltsm->get_edge(mroot->id(), mn->id(), "RT").has_value()) fail("r0_room and r2_room_2 must both hang from root");
         if (G_ltsm->get_edge(mr->id(), mn->id(), "RT").has_value()) fail("r2_room_2 still hangs from r0_room");
-        if (not G_ltsm->get_node("r2_door_2").has_value()) fail("the new room's door (entry mirror) is not in memory");
+        if (not G_ltsm->has_node("r2_door_2")) fail("the new room's door (entry mirror) is not in memory");
 
         // Every wall hangs from the floor -- wall_2 hangs from the ROOM in the fixture, on purpose.
-        const auto mfloor = G_ltsm->get_node("r0_floor");
+        const auto mfloor = G_ltsm->get_node_info("r0_floor");
         if (not mfloor.has_value()) fail("r0_floor missing");
         for (int i = 0; i < 4; ++i)
         {
@@ -1149,7 +1149,7 @@ void SpecificWorker::check_promotion(bool promoted_this_cycle)
         if (not pass.has_value()) fail("no memory passage");
         std::vector<std::string> faces;
         for (const auto &e : DSR::DSRGraph::get_node_edges_by_type(pass.value(), "match"))
-            if (const auto n = G_ltsm->get_node(e.to()); n.has_value()) faces.push_back(n->name());
+            if (const auto n = G_ltsm->get_node_info(e.to()); n.has_value()) faces.push_back(n->name());
         std::ranges::sort(faces);
         if (faces != std::vector<std::string>{"r0_door_1", "r2_door_2"})
             fail(std::format("memory passage matches {} faces, expected r0_door_1 and r2_door_2", faces.size()));
@@ -1306,7 +1306,7 @@ std::optional<TopologyView::Robot> SpecificWorker::topology_robot() const
     for (const auto &e : G_dsr->get_edges_by_type("current"))
     {
         if (e.to() != room_id.value()) continue;
-        if (const auto robot = G_dsr->get_node(e.from()); robot.has_value())
+        if (const auto robot = G_dsr->get_node_info(e.from()); robot.has_value())
             out.pose = G_dsr->get_inner_eigen_api()->get_transformation_matrix(room->name(), robot->name());
         break;
     }

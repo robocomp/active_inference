@@ -27,7 +27,7 @@ for d in $X/$NAME $X/${NAME}_p2; do [ -e $d ] && refuse "$d exists"; done
 pgrep -x language_agent >/dev/null && refuse "language_agent is running (it would grab the GPU before retina)"
 CONCEPT_AGENTS_LIST="nightstand_concept bed_concept toilet_concept refrigerator_concept hood_concept chair_concept table_concept"
 # POTTED PLANT HOOK (owner approval pending, class not installed): to add it later, append potted_plant_concept to CONCEPT_AGENTS_LIST and
-# to CONCEPT_AGENTS / COUNTABLE_AGENTS below, and add its dir + a bin link to CONCEPT_DIRS and the cwt build. Left OFF.
+# to CONCEPT_AGENTS below, and add its dir + a bin link to CONCEPT_DIRS and the cwt build. Left OFF.
 # CONCEPT_AGENTS_LIST="$CONCEPT_AGENTS_LIST potted_plant_concept"
 OV=$X/tour2_ov; rm -rf $OV
 # ---- fleet overlay: controller + ltsm_agent (int7 bins; configs 9a1b52e3), door_concept (int7 bin; config + manifest from 9a1b52e3)
@@ -67,7 +67,6 @@ PY
 trap 'rm -rf $OV' EXIT
 export WT=$OV/fleet WT_AGENTS="controller door_concept ltsm_agent" WT_CWD_AGENTS="door_concept" CONCEPT_WT=$OV/cwt
 export CONCEPT_AGENTS="$CONCEPT_AGENTS_LIST"
-export COUNTABLE_AGENTS="refrigerator_concept hood_concept chair_concept" LEGACY_AGENTS="table_concept"
 START_ID=${START_ID:-D04}; IFS=$'\t' read -r _ room x y yaw legs < <(awk -F'\t' -v i=$START_ID '$1==i' $T); export START="$x $y $yaw" START_ROOM=$room
 echo "== $NAME HOLD+CHAT $(date +%T) start $START_ID ($START) $START_ROOM"
 HOLD=1 CHAT=1 LTOM_SEED=$X/fixtures/$FIX_OBJ PASSES=2 bash $OV/scripts/ltom_recall_test.sh $NAME $X/fixtures/$FIX_DOOR

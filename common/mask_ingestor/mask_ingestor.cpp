@@ -473,15 +473,13 @@ bool MaskIngestor::refresh()
         return false;
     }
 
-    struct Fresh { rc::masks::MaskNodeRef ref; DSR::Node node; int frame_id; bool front; };
+    struct Fresh { rc::masks::MaskNodeRef ref; bool front; };
     std::vector<Fresh> fresh;
     bool any_front = false, front_fresh = false;
     for (const auto& ref : refs)
     {
-        auto node = G_->get_node(ref.id);
-        if (not node.has_value())
-            continue;
-        const auto fid = G_->get_attrib_by_name<mask_frame_id_att>(node.value());
+        // The counter alone, by id: the node (all the masks' points) is copied below, and only when it will be ingested.
+        const auto fid = G_->get_attrib_by_name<mask_frame_id_att>(ref.id);
         if (not fid.has_value())
             continue;
         auto& st = node_state_[ref.id];
@@ -498,7 +496,7 @@ bool MaskIngestor::refresh()
             // starving ALL mask consumers after a producer restart.
             std::println("[MaskIngestor] '{}' mask_frame_id {} < last-seen {} — producer restarted; adopting new stream",
                          ref.name, fid.value(), st.last_frame);
-        fresh.push_back({ref, std::move(node.value()), fid.value(), front});
+        fresh.push_back({ref, front});
         front_fresh = front_fresh or front;
     }
     if (fresh.empty())
@@ -511,11 +509,20 @@ bool MaskIngestor::refresh()
     pending_front_transform_.reset();   // a packet with no front frame applied no front transform
     for (auto& f : fresh)
     {
+        const auto node = G_->get_node(f.ref.id);
+        if (not node.has_value())
+            continue;
+        // Read again from the copy: the producer may have published since the check above, and the packet must carry the number of
+        // the frame it holds.
+        const auto fid = G_->get_attrib_by_name<mask_frame_id_att>(node.value());
+        if (not fid.has_value())
+            continue;
+        const int frame_id = fid.value();
         MasksPacket np;
-        const auto r = ingest_node(f.ref, f.node, f.frame_id, f.front, np);
+        const auto r = ingest_node(f.ref, node.value(), frame_id, f.front, np);
         if (r == NodeResult::stale)
             continue;
-        node_state_[f.ref.id].last_frame = f.frame_id;   // consumed (ingested, or dropped for want of a transform)
+        node_state_[f.ref.id].last_frame = frame_id;   // consumed (ingested, or dropped for want of a transform)
         if (r == NodeResult::dropped)
         {
             if (f.front)

@@ -69,7 +69,7 @@ std::uint64_t CountableSceneGraph::create_instance_from_detection(const Eigen::V
     // etc/instance_identity.csv and issues max(persisted, highest live countable_<N>) + 1, written to disk before use.
     // DSR node type is the generic "object"; the class is the name prefix "countable_".
     std::vector<std::string> live_names;
-    for (const auto& n : G_->get_nodes_by_type("object"))
+    for (const auto& n : G_->get_nodes_info_by_type("object"))
         if (n.name().starts_with(cfg_.concept_class + "_"))
             live_names.push_back(n.name());
     if (not identity_)
@@ -165,7 +165,7 @@ void CountableSceneGraph::step_write_model(CountableInstance& inst, DSR::Node& n
     // it NOTHING of the solid is written this cycle and last_solid is kept, so the whole solid goes out together once it appears.
     const auto span = rc::published_span(inst);
     const bool base_moves = span.rests_on() or rc::countable::learns_own_height(span);   // the underside is not a function of H alone
-    const bool room_ok = room_id != 0 and rt_api_ and G_->get_node(room_id).has_value();
+    const bool room_ok = room_id != 0 and rt_api_ and G_->has_node(room_id);
     // Fable step 1, invariant I7: a node's geometry and σ are a POSTERIOR or nothing. Until the fit has absorbed one update (converged),
     // the mean is the seed and the covariance the prior's moment about it (sofa_11 published w 0.30 with σ_w 1.73): write neither.
     const bool absorbed = inst.ai2_initialized and inst.ai2_belief.absorbed_updates() > 0;

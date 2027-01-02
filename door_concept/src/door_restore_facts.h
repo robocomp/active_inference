@@ -36,13 +36,13 @@ template <class OwnPlace, class ChainPlace>
         return xn.has_value() ? G.get_attrib_by_name<parent_att>(xn.value()).value_or(0) : 0;
     };
     std::vector<LiveDoorFact> facts;
-    for (const auto& n : G.get_nodes_by_type("object"))
+    for (const auto& n : G.get_nodes_info_by_type("object"))
     {
         if (not n.name().starts_with("door_")) continue;
         LiveDoorFact l{.name = n.name(), .of_room = descends_from(n.id(), new_room, parent_of),
                        .entry_face = entered.has_value() and *entered == n.id(), .xy_in_room = std::nullopt, .room = {}, .id = n.id()};
         if (const auto r = rc::exit_fact::room_of(G, n.id()); r != 0)
-            if (const auto rn = G.get_node(r); rn.has_value()) l.room = rn->name();
+            if (const auto rn = G.get_node_info(r); rn.has_value()) l.room = rn->name();
         std::optional<std::optional<Eigen::Vector2f>> own;
         if (l.of_room) own = own_place(n.id());
         l.xy_in_room = own.has_value() ? *own : chain_place(n.name());

@@ -131,7 +131,7 @@ std::optional<NodeView> SystemReader::inspect(const std::string& name_or_id) con
     for (const auto& [k, a] : node->attrs()) v.attrs[k] = value_text(a);
     const auto name_of = [this](std::uint64_t other)
     {
-        const auto o = G_->get_node(other);
+        const auto o = G_->get_node_info(other);
         return o.has_value() ? o->name() : std::format("#{}", other);
     };
     for (const auto& [key, e] : node->fano()) v.edges_out.emplace_back(key.second, name_of(key.first));

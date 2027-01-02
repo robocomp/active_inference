@@ -8,8 +8,6 @@ import pathlib, re, sys
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 # agent -> the file holding its tracker update
 AGENTS = {
-    "chair_concept": "chair_concept/src/specificworker.cpp",
-    "table_concept": "table_concept/src/specificworker_lifecycle.cpp",
     "cabinet_concept": "cabinet_concept/src/specificworker_lifecycle.cpp",
     "bottle_concept": "bottle_concept/src/specificworker.cpp",
     "countable_concept": "countable_concept/src/specificworker_lifecycle.cpp",

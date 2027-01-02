@@ -86,7 +86,7 @@ inline std::vector<IdentifiedObstacle> collect_graph_obstacles_identified(DSR::D
     // footprint (p_exists = 1), OX1's no-belief rule. The covariance is the room-frame one only when the room IS the node's parent.
     std::uint64_t room_id = 0;
     if (with_existence)
-        if (const auto rn = G.get_node(room_frame); rn.has_value()) room_id = rn->id();
+        if (const auto rn = G.get_node_info(room_frame); rn.has_value()) room_id = rn->id();
     for (const char* type : {"object", "box"})
         for (const auto& n : G.get_nodes_by_type(type))
         {

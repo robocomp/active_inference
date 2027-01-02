@@ -66,17 +66,9 @@ std::size_t pad_to_ctrl(std::size_t j, std::size_t M)
 
 // ── CLAMPED-B-SPLINE CURVATURE UPPER BOUND ───────────────────────────────────────────────────────
 // K_i = sin(alpha) / (6 l) * ((1 - cos alpha)/8)^(-3/2), with alpha the angle at control point i and
-// l = min(|Q_i - Q_{i-1}|, |Q_{i+1} - Q_i|)   [Elbanhawi et al. 2015; used by Choi et al. arXiv:2311.02957]
-//
-// WHY THIS RATHER THAN |d2 Q| / h^2 OR THE EXACT |c' x c''| / |c'|^3:
-//  • it is an UPPER BOUND over the whole span, not a value at a sample — so "no corner tighter than R"
-//    becomes something the objective can state, instead of something measured afterwards and hoped for;
-//  • l is the MEASURED shorter segment, not an assumed uniform spacing h, so it does not silently stop
-//    meaning curvature when the control points bunch up. That assumption is what made w_gauge behave
-//    like a behavioural knob and sent a whole afternoon into the exact-curvature dead end;
-//  • it costs no quadrature at all.
-// Conservative by construction: on a 90-degree corner at h = 0.40 it reports 9.43 1/m where the curve's
-// true peak is 7.07 — a bound, and about 33% loose. That is the price of it being a guarantee.
+// l = min(|Q_i - Q_{i-1}|, |Q_{i+1} - Q_i|)   [Elbanhawi et al. 2015; Choi et al. arXiv:2311.02957]
+// Uses the measured shorter segment l (stays valid when control points bunch up), gives an upper
+// bound over the whole span (about 33% conservative on a 90-deg corner), and requires no quadrature.
 struct CurvBound
 {
     float K = 0.f;
@@ -132,20 +124,9 @@ struct Problem
     // Row ranges per term, so a solve can be split into WHICH term is paying. A total tells you nothing
     // about whether a bounded term is being swamped by an unbounded one.
     int row_bend = 0, row_jerk = 0, row_clear = 0, row_anchor = 0, row_gauge = 0, row_pref = 0;
-    // Residual rows and the sparse-by-construction Jacobian. ASSEMBLED dense — that part is O(rows*cols)
-    // and stays honest — but the NORMAL EQUATIONS are formed and solved SPARSELY (see the solve).
-    //
-    // ★THIS COMMENT USED TO SAY the dense normal equations were "~180^3/3 flops, i.e. microseconds", and
-    // that was true at the size it was written for: ONE lap, ~180 columns. The premise is the number of
-    // control points, and a multi-lap tour multiplies it — a 6-lap route has 795. J^T J is O(rows*cols^2)
-    // and a dense LDLT is O(cols^3), so (795/180)^3 = 86x per inner solve, up to 8 inner solves per
-    // iteration, 30 iterations. MEASURED end to end on the real 6-lap tour: 0.16 s at 1 lap and 7.94 s at
-    // 6 — 50x the work for 6x the route, O(n^2.2) — and it runs ON THE CONTROL THREAD, so the loop was
-    // dead for seconds, the lidar was never drained, and the media plane's reliable readers backed up
-    // until the producer stopped publishing to the whole fleet.
-    // ★The Jacobian was ALWAYS sparse by construction: a cubic B-spline residual touches at most four
-    // consecutive control points, so every row has at most 8 non-zeros whatever the route length. Only
-    // the storage claimed otherwise.
+    // Residual vector and Jacobian (assembled dense; normal equations are formed and solved sparsely
+    // because each cubic B-spline residual touches at most 4 consecutive control points -> <= 8
+    // non-zeros per row regardless of route length).
     Eigen::VectorXf r;
     Eigen::MatrixXf J;
 };
@@ -229,13 +210,9 @@ void assemble(const std::vector<Eigen::Vector2f> &ctrl,
             const CurvBound cb = curvature_bound(a, b, cfg.min_seg_m);
             const float v = cfg.rho * cb.K;
             const float alpha = std::sqrt(1.f + pk * v * v);
-            // HUBER, in the same IRLS form the anchor term uses, and for the same reason. The bound is
-            // UNBOUNDED where the control polygon doubles back (alpha -> 0 gives K -> infinity), and our
-            // tour does exactly that at its authored hairpins. Unsaturated, one impossible corner is worth
-            // more than the whole rest of the route: measured, the curvature term reached 2.92 of a total
-            // 3.62 and the trust region collapsed on the first step — 0 iterations, nothing optimised.
-            // Beyond the knee the residual grows as sqrt(v), so an infeasible corner BENDS the route
-            // instead of monopolising it, and a corner that no route can fix stops pretending it can.
+            // Huber IRLS weighting above knee = 3 (3x full-speed curvature): the bound diverges at
+            // hairpins (alpha -> 0), so saturating growth to sqrt(v) keeps one impossible corner from
+            // dominating the objective and collapsing the trust region.
             const float knee = 3.f;                     // in units of v, i.e. 3x the full-speed curvature
             const float hw = (v <= knee) ? 1.f : std::sqrt(knee / std::max(v, 1e-6f));
             out.r(row) = sc * hw * v * alpha;
@@ -324,14 +301,8 @@ void assemble(const std::vector<Eigen::Vector2f> &ctrl,
     // ── PREFERENCE: one-sided clearance deficit, sampled along the CURVE (not at the control points —
     //    the curve can cut inside a corner of its own polygon and pass closer than any vertex does).
     {
-        // ── p = 4, NOT a mean of squares ─────────────────────────────────────────────────────────
-        // A mean over ~270 quadrature samples cannot express "do not pass close to ANYTHING": a sharp
-        // corner is one sample, so improving many mildly-tight points while ruining the worst one LOWERS
-        // the objective. Measured on the real tour: cost fell while min clearance went 0.454 -> 0.396.
-        // The requirement is a MINIMUM; the residual therefore carries the SQUARE of the normalised
-        // deficit, so the objective is its fourth power and the worst sample dominates — an L4 norm,
-        // which approaches the max while staying smooth and still a sum of squares (Gauss-Newton applies).
-        // The elastic band gets this right by accident: it pushes each point individually.
+        // Emphasise worst-case clearance deficit via r^2 = u^2 + clear_peak * u^4 so a single tight
+        // pinch dominates instead of being averaged out by clear spans while staying smooth for GN.
         const float sc = std::sqrt(sc_t.clear * (cfg.w_clear * bias_g) / static_cast<float>(std::max<std::size_t>(1, n_quad)));
         const float dstar = std::max(0.05f, cfg.d_target);
         const bool safe_only = cfg.safety_margin >= 0.f and static_cast<bool>(cfg.support_radius);
@@ -388,17 +359,10 @@ void assemble(const std::vector<Eigen::Vector2f> &ctrl,
                 }
                 if (barrier)
                 {
-                    // ── THE BARRIER FORM: everywhere active, no zero region ───────────────────────────────
-                    // The one-sided deficit pulled nothing beyond body+margin, so curvature + anchors took the
-                    // short smooth line and CUT CORNERS (live: clearance 0.497 -> 0.392 m). The generative model
-                    // of the tracker says the body will be off the curve by ~N(0, sigma_c^2) — pose sigma plus
-                    // cross-track error — so the expected cost of a route sample is the chance that error eats the
-                    // free gap: (sigma_c / gap)^2, gap = d - r_body(heading). Strongest at contact, still pulling
-                    // at range, ridge of d = medial axis. No cutoff: r = sc * sigma_c / gap_s with gap_s a SMOOTH
-                    // positive map of (d - r_body) (softplus-like, e = the EDT cell) so a sample inside the body
-                    // is finite and differentiable instead of a singularity.
-                    // L4 emphasis (clear_peak) is NOT applied: 1/gap^2 is already heavy-tailed, the worst sample
-                    // dominates by itself, and adding the quartic would square the singularity.
+                    // Barrier form (active everywhere, no zero cutoff): r = sc * sigma_c / gap_s where
+                    // gap_s is a smooth positive map of (d - r_body) with eps = barrier_eps_m, keeping
+                    // samples inside the body finite and differentiable. No L4 clear_peak is applied
+                    // because 1/gap^2 is already heavy-tailed.
                     const float x   = d - (safe_only ? std::max(0.f, target - cfg.safety_margin) : 0.f);
                     const float e   = std::max(1e-3f, cfg.barrier_eps_m);
                     const float rt  = std::sqrt(x * x + 4.f * e * e);
@@ -453,11 +417,8 @@ void assemble(const std::vector<Eigen::Vector2f> &ctrl,
             Eigen::Vector2f c = Eigen::Vector2f::Zero();
             for (int k = 0; k < 3; ++k) c += B0[k] * pad[s + k];
             const Eigen::Vector2f e = c - cfg.anchors[a];
-            // HUBER. An anchor the route cannot honour — orphaned by a repair, or boxed in — must bend
-            // the route, not tear it apart. Quadratic, a 2.5 m orphan at sigma_a = 0.30 is worth 69 and
-            // dominates every other term; the observed result was control points relocated 24.8 m.
-            // IRLS form: weight w = 1 inside the knee, knee*sigma/|e| outside, so the residual grows as
-            // sqrt(|e|) and the pull saturates instead of exploding.
+            // Huber IRLS weighting beyond knee * sigma_a so an unreachable or boxed-in anchor bends the
+            // route without pulling control points arbitrarily far away.
             const float en = e.norm() / std::max(1e-3f, cfg.sigma_a);
             const float hw = (en <= knee) ? 1.f : std::sqrt(knee / en);
             for (int comp = 0; comp < 2; ++comp)
@@ -497,19 +458,11 @@ void assemble(const std::vector<Eigen::Vector2f> &ctrl,
     }
     out.row_gauge = row - mark; mark = row;
 
-    // ── PREFERENCE (motion preferences): one row per quadrature sample, r² = w_pref·density·ds, so E_pref = w_pref·∫ density ds.
-    //    Last, so the normaliser's slice offsets above stay valid. ds = |dc/dt|/kQuadPerSpan, metres; the density's gradient by
-    //    central differences (the density is a callable, not a formula); the tangent is held constant within an iteration like
-    //    the clearance target's heading.
-    //    ★ THE EXCHANGE RATE (final review I1, 2026-12-12), derived, not chosen. ∫ density ds is NATS along the curve. The
-    //    clearance rows are nats too: in the risk form a row² is the surprisal −log Φ(gap/σ) of "no contact" at that sample, and
-    //    the barrier's (σ/gap)² is the Chebyshev bound on P(contact) there, which is the same surprisal −log(1−P) ≈ P while it is
-    //    small. But the clearance term is the MEAN over the n_quad samples weighted by its precision w_clear·bias_g, i.e. it pays
-    //    (w_clear·bias_g / n_quad) per nat. Added at weight 1, a person's nat was worth n_quad / (w_clear·bias_g) nats of contact
-    //    risk — ~30x on a 6 m route, growing with route length — and a `never` clearance beside a door pushed the route into the
-    //    jamb (the UVD guard reverted it; test_route_pref_density's passage case). One nat is one nat: the preference pays the
-    //    clearance term's own rate, so the speed<->safety dial (bias_g) moves both together and neither outvotes the other by
-    //    a factor of the sample count.
+    // Motion preferences: one row per quadrature sample, r^2 = w_pref * density * ds (placed last so
+    // the normaliser's row slices above stay valid). Gradient via central differences; tangent held
+    // constant within an iteration. Scale by the clearance term's per-nat rate (sc_t.clear * w_clear *
+    // bias_g / n_quad) so 1 nat of preference equals 1 nat of contact risk regardless of n_quad, and
+    // safety_bias moves both together.
     if (n_pref > 0)
     {
         constexpr float kFd = 0.01f;   // finite-difference step of the density gradient, m (one EDT cell is 0.05)
@@ -582,12 +535,8 @@ RouteOptimizerReport optimize_route(std::vector<Eigen::Vector2f> &ctrl, const Ro
     }
     else
     {
-        // SPATIAL FALLBACK — usable only on a route that does not repeat. On a multi-lap route the same
-        // waypoint occupies the same point in space once per lap, control points are h apart with a
-        // different phase each lap, and so the nearest one can belong to ANY lap; the forward-only hint
-        // then carries every later anchor to the end of the route. That is not a corner case, it is what
-        // happened (3 laps: anchor cost 11.87 of 12.09, 15 m of tour deleted). A caller that knows its
-        // route must supply anchor_s.
+        // Spatial fallback: safe only on non-repeating routes. On multi-lap or self-crossing routes,
+        // callers must supply anchor_s so anchors bind by arc length.
         if (not cfg.anchors.empty())
         {
             std::printf("[route-opt] WARNING: no anchor arc lengths supplied — binding anchors spatially. "
@@ -610,11 +559,8 @@ RouteOptimizerReport optimize_route(std::vector<Eigen::Vector2f> &ctrl, const Ro
     Problem pr;
     float clearance = 0.f;
 
-    // ── ONE-TIME TERM NORMALISATION ───────────────────────────────────────────────────────────────
-    // Measure each term on the INITIAL route with unit weights, then scale so they start comparable.
-    // Without it the weights are not preferences: measured on the real tour, kappa 0.163 against clear
-    // 0.031, so bending outvoted clearance 5:1 and the solve traded away the thing it was asked to
-    // protect. Computed ONCE and held fixed — see the header for why that is not the MPPI's mistake.
+    // One-time term normalisation: scale kappa, clear, and anchor by their initial unit-weight
+    // energies so all terms start comparable before applying user weights.
     TermScales sc_t;
     if (cfg.normalise_terms)
     {
@@ -644,11 +590,7 @@ RouteOptimizerReport optimize_route(std::vector<Eigen::Vector2f> &ctrl, const Ro
     int it = 0;
     for (; it < cfg.iterations; ++it)
     {
-        // ── THE NORMAL EQUATIONS, SPARSELY ───────────────────────────────────────────────────────
-        // Same maths as the dense form it replaces, same LM damping, same acceptance test — only the
-        // storage and the factorisation change. sparseView() with the default reference of 0 drops
-        // EXACTLY the structural zeros and keeps every other value, so this is lossless rather than a
-        // thresholded approximation.
+        // Sparse normal equations with LM damping: sparseView() drops exact structural zeros losslessly.
         const Eigen::SparseMatrix<float> Js = pr.J.sparseView();
         const Eigen::SparseMatrix<float> H = (Js.transpose() * Js).pruned();
         const Eigen::VectorXf g = Js.transpose() * pr.r;
@@ -660,9 +602,7 @@ RouteOptimizerReport optimize_route(std::vector<Eigen::Vector2f> &ctrl, const Ro
         bool accepted = false;
         for (int inner = 0; inner < 8 and not accepted; ++inner)
         {
-            // A = H + mu * max(diag(H), 1e-9) on the diagonal — the dense line was
-            // `A.diagonal() += mu * H.diagonal().cwiseMax(1e-9f)`, and this is that, spelled out
-            // because a sparse matrix's diagonal is not assignable in place.
+            // A = H + mu * max(diag(H), 1e-9) on the diagonal.
             Eigen::SparseMatrix<float> D(n_var, n_var);
             D.reserve(Eigen::VectorXi::Constant(n_var, 1));
             for (int i = 0; i < n_var; ++i)
@@ -670,10 +610,7 @@ RouteOptimizerReport optimize_route(std::vector<Eigen::Vector2f> &ctrl, const Ro
             D.makeCompressed();
             const Eigen::SparseMatrix<float> A = H + D;
 
-            // ★SimplicialLDLT, not a hand-rolled banded Cholesky. The previous comment was right that
-            // banded storage is "considerably easier to get wrong"; a sparse Cholesky gets the same
-            // asymptotics from a tested implementation, and its fill-reducing ordering handles the
-            // anchor and gauge rows that are NOT banded without any special case.
+            // SimplicialLDLT handles both banded spline rows and non-banded anchor/gauge rows.
             Eigen::SimplicialLDLT<Eigen::SparseMatrix<float>> solver;
             solver.compute(A);
             // A failed factorisation is treated exactly as a non-finite step was: shrink the trust
@@ -723,16 +660,9 @@ RouteOptimizerReport optimize_route(std::vector<Eigen::Vector2f> &ctrl, const Ro
         rep.e_pref   = pr.r.segment(o, pr.row_pref).squaredNorm();
     }
 
-    // ── UNIFORM VISIBILITY DEFORMATION ────────────────────────────────────────────────────────────
-    // Is the optimised route still THE SAME ROUTE? Every other guard here measures a QUANTITY — how far a
-    // control point moved, how much clearance was lost — and a route can pass all of them while having
-    // been deformed onto the other side of an obstacle, or (measured live, on a 3-lap tour) onto a
-    // different pass of a route that repeats. That failure cost 15 m of deleted tour with max_move inside
-    // its limit and clearance IMPROVING.
-    // The test is Zhou et al.'s UVD (ICRA 2020): two curves belong to the same deformation class if the
-    // straight segment joining them AT EQUAL PARAMETER is collision-free for every parameter. It is a
-    // topological statement — "nothing was crossed" — which is exactly the property the other guards
-    // cannot express, and it costs one sweep of the curve.
+    // Uniform Visibility Deformation (Zhou et al., ICRA 2020): verify the straight segment joining
+    // initial and optimised curves at equal parameter is collision-free so the solve stays in the same
+    // homotopy class and cannot jump across an obstacle.
     bool uvd_ok = true;
     if (cfg.distance)
     {
@@ -773,47 +703,19 @@ RouteOptimizerReport optimize_route(std::vector<Eigen::Vector2f> &ctrl, const Ro
                 const auto B = basis(t);
                 Eigen::Vector2f ca = Eigen::Vector2f::Zero(), cb = Eigen::Vector2f::Zero();
                 for (int k = 0; k < 4; ++k) { ca += B[k] * pad_a[s + k]; cb += B[k] * pad_b[s + k]; }
-                // WHERE THE CURVE DID NOT MOVE THERE IS NOTHING TO TEST. UVD is a statement ABOUT THE
-                // DEFORMATION — "did the curve sweep across an obstacle getting from a to b" — so at a
-                // parameter where a == b it is vacuously satisfied. Without this, the degenerate branch
-                // of segment_hits_obstacle (len < 1e-6) instead asks "is this UNCHANGED point inside an
-                // obstacle?", which is a different question and belongs to the feasibility pass.
-                // ★It never fired for a build-time solve, where the whole route moves and the field is
-                // GridPlanner's static EDT on which an A*-derived route is feasible by construction. It
-                // fires for the LOCAL BAND, which freezes everything outside a ~10-point window and
-                // measures against the LIVE ESDF: any pre-existing route point lying in the live field's
-                // zero set then rejected EVERY solve, no matter how good, for a violation in a stretch
-                // the solve never touched.
+                // Skip points where the curve did not move: UVD tests whether deformation swept across
+                // an obstacle, not whether a frozen point already lies inside a live ESDF obstacle.
                 if ((cb - ca).squaredNorm() < 1e-12f) continue;
                 if (segment_hits_obstacle(ca, cb)) uvd_ok = false;
             }
     }
     rep.uvd_violated = not uvd_ok;
 
-    // ── ACCEPTANCE TEST ───────────────────────────────────────────────────────────────────────────
-    // An optimiser is trusted to improve its objective, never to be SAFE. These two checks ask whether
-    // the result is worth having at all, and revert the whole solve if it is not.
-    //   • A control point that moved further than a few times the control spacing has not been refined,
-    //     it has been relocated — the route is no longer the route that was planned.
-    //   • Clearance getting WORSE means the term meant to protect it was outvoted, which is exactly the
-    //     dilution failure that makes a bounded term inert next to an unbounded one.
-    // Both were observed live at once (24.8 m of movement, clearance 0.020 -> 0.000 m), which is why
-    // this is an explicit guard rather than a comment. It is loud: silently returning the input would
-    // look like "the route was already optimal" and hide the failure completely.
+    // Acceptance guard: revert the solve if control points move past 6*h, UVD fails, or footprint
+    // feasibility regresses (using directional support_radius(heading, -grad) when supplied, else
+    // clearance_floor). A solve is rejected only when it turns a previously feasible point infeasible.
     const float move_limit = 6.f * cfg.h;
     const bool ran_away = rep.max_move_m > move_limit;
-    // Not "clearance got worse" — that is a legitimate trade (see clearance_floor). This asks whether the
-    // solve pushed the route BELOW what the body needs, and did so by making things worse than it found them.
-    //
-    // ★"WHAT THE BODY NEEDS" IS NOT A NUMBER, IT IS A SHAPE AT A HEADING. Comparing one scalar minimum
-    // against one scalar floor cannot express that, and the disc that made the comparison possible was
-    // the worst case over every heading at once — so in a real apartment the floor sat above every
-    // achievable route and this guard degenerated into "reject any solve that lowered the minimum",
-    // discarding 96% of them (see clearance_floor). When the caller can answer the exact question, ask
-    // it instead: at each control point, with the route's own tangent as the heading and the field
-    // gradient pointing away from the nearest obstacle, the body fits iff distance >= support_radius.
-    // A solve is rejected only if it turned a point that FIT into one that does not — a physical event,
-    // not a scalar dipping under a proxy.
     bool broke_feasibility = false;
     if (cfg.support_radius and cfg.distance and cfg.distance_gradient and initial.size() == ctrl.size())
     {
@@ -1188,14 +1090,9 @@ bool route_optimizer_self_test()
         check(moved_frozen == 0.f, "the frozen prefix must not move");
     }
 
-    // (6a-ter) THE ACCEPTANCE TEST ASKS WHETHER THE BODY STILL FITS, NOT WHETHER A SCALAR DIPPED.
-    // The disc floor it replaces was the CIRCUMSCRIBED radius — the worst case over every heading at
-    // once — which in a real apartment sits above the clearance any route can achieve, so its second
-    // clause was permanently true and the guard collapsed into "reject any solve that lowered the
-    // minimum at all": 197 rejections in one live run, 96% of every solve, mean clearance 0.254 ->
-    // 0.237 m against a floor of ~0.45 m. All three cases below run the SAME solve and differ only in
-    // how big the body is, which is the whole point — feasibility is a property of the body, not of the
-    // number.
+    // (6a-ter) Footprint acceptance: test whether the oriented body still fits rather than whether a
+    // scalar clearance dipped under a circumscribed-disc floor. All three cases run the same solve and
+    // vary only the body size.
     {
         // Obstacle = the half-plane y >= 0.30. Distance grows as y falls, so the gradient points at
         // -y, away from the obstacle, and the body reaches toward -grad = +y.
@@ -1377,15 +1274,9 @@ bool route_optimizer_self_test()
         check(with_peak > mean_only + 0.01f,
               "the quartic must open the tightest corner more than a mean of squares does");
 
-        // (8) E_gauge MUST NOT BE A BEHAVIOURAL KNOB. It is declared gauge-fixing — it removes a
-        //     reparameterisation freedom the objective is blind to — so a 10x sweep of it must leave the
-        //     GEOMETRY where it was. This is the check that would have caught the mis-specification the
-        //     exact-curvature experiment chased (see route_optimizer.h): here in open space the bending
-        //     form holds it to a few percent. ★It holds LESS WELL with obstacles present, where the
-        //     clearance term is also pushing (measured on a synthetic hairpin: tightest radius 0.118 ->
-        //     0.164 m across the same sweep). That residual coupling is a known limit of kappa ~ |d2 p|/h^2,
-        //     kept deliberately: the parameterisation-free alternative was measured on the real tour and
-        //     was worse on every axis.
+        // (8) E_gauge is structural (removes reparameterisation freedom), so a 10x sweep of w_gauge
+        // must barely move geometry in open space. Note: with obstacles present, kappa ~ |d2 p|/h^2
+        // retains some residual coupling to w_gauge.
         const float g_lo = run(4.0f, 0.05f), g_hi = run(4.0f, 0.50f);
         std::printf("  gauge is structural: tightest radius %.3f -> %.3f m (spread %.1f%%) as w_gauge "
                     "goes 0.05 -> 0.50\n", g_lo, g_hi, 100.f * std::abs(g_hi - g_lo) / std::max(1e-3f, g_lo));

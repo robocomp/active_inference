@@ -83,6 +83,12 @@ ResidualConfig load_residual_config(const ConfigLoader& cfg)
     out.nvblox_bpearl_skirt_r  = getf("Nvblox.BpearlSkirtRadiusM", 0.75f, "bpearl driver [Skirt].radius (m); 0 = none");
     out.nvblox_bpearl_skirt_z0 = getf("Nvblox.BpearlSkirtZMinM", 0.11f, "bpearl driver [Skirt].z_min (m)");
     out.nvblox_bpearl_skirt_z1 = getf("Nvblox.BpearlSkirtZMaxM", 0.35f, "bpearl driver [Skirt].z_max (m)");
+    out.nvblox_helios_blind_r  = getf("Nvblox.HeliosBlindRadiusM", 0.0f, "helios: never clears inside this cylinder (body filter) (m); 0 = no guard");
+    out.nvblox_helios_blind_z0 = getf("Nvblox.HeliosBlindZMinM", 0.11f, "helios blind cylinder z_min (m)");
+    out.nvblox_helios_blind_z1 = getf("Nvblox.HeliosBlindZMaxM", 1.35f, "helios blind cylinder z_max (m)");
+    out.nvblox_helios_skirt_r  = getf("Nvblox.HeliosSkirtRadiusM", 0.0f, "helios driver [Skirt].radius (m); 0 = none");
+    out.nvblox_helios_skirt_z0 = getf("Nvblox.HeliosSkirtZMinM", 0.11f, "helios driver [Skirt].z_min (m)");
+    out.nvblox_helios_skirt_z1 = getf("Nvblox.HeliosSkirtZMaxM", 0.60f, "helios driver [Skirt].z_max (m)");
     out.nvblox_helios_az     = geti("Nvblox.HeliosAzimuthDivisions", 900, "helios returns per ring");
     out.nvblox_helios_rows   = geti("Nvblox.HeliosRows", 32, "helios range-image rows (uniform model)");
     out.nvblox_helios_below_deg = getf("Nvblox.HeliosBelowDeg", 55.0f, "helios lowest beam below horizontal");

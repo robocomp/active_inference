@@ -1,7 +1,5 @@
 #pragma once
-// Split out of room_concept.h (refactor step 3, docs/refactor_proposal_2026-10-13.md). The types live in
-// rc::loc and RoomConcept re-exports each under its old name (RoomConcept::Params), so no caller changed.
-// Contents: Params.
+// Localiser parameter struct (rc::loc::Params, re-exported as RoomConcept::Params).
 
 #include <array>
 #include <cstdint>
@@ -36,7 +34,7 @@ namespace rc::loc
 
         // ===== Boundary Prior Quality Gate =====
         // When the previous frame's localization was poor (sdf_mse_prev > sigma_sdf),
-        // the boundary prior anchors ADAM to a bad pose, preventing convergence.
+        // the boundary prior anchors the optimizer to a bad pose, preventing convergence.
         // This gate scales the boundary prior weight by:
         //   w = min(1, (sigma_sdf / sqrt(sdf_mse_prev))^2)
         // so a well-localised prior (sdf_mse ≈ 0) has full weight (w≈1),
@@ -106,49 +104,23 @@ namespace rc::loc
         // Adjust optimization emphasis based on current motion profile
         bool velocity_adaptive_weights = true;
         float linear_velocity_threshold = 0.05f;   // m/s - below this = "not moving linearly"
-        float angular_velocity_threshold = 0.1f;  // rad/s - used for velocity-adaptive gradient weights
-                                                   // (boost theta gradient when rotating).
-                                                   // NOTE: keep well below max robot rotation speed (~1 rad/s).
-                                                   // Previously 1.0 rad/s which was never triggered in practice.
+        float angular_velocity_threshold = 0.1f;  // rad/s - boost theta gradient when rotating;
+                                                   // keep well below max robot rotation speed (~1 rad/s).
         float weight_boost_factor = 2.0f;          // Multiplier for emphasized parameters
         float weight_reduction_factor = 0.5f;      // Multiplier for de-emphasized parameters
         float weight_smoothing_alpha = 0.3f;       // EMA smoothing for weight transitions
 
         // ===== Dual-Prior Fusion (command + odometry) =====
-        // Master switch for the COMMAND (joystick / controller) channel as a motion prior. On, the
-        // selection is the historical one: Fused when both channels are fresh, else
-        // Measured, else Command, else FallbackZero. Off, the command channel is still COMPUTED and
-        // LOGGED (cmd_* columns, cmd_valid/cmd_fresh keep their real values) but never enters the
-        // prediction, so the selection collapses to Measured / FallbackZero and `motion_prior_source`
-        // in ai2_log.csv reads "measured" instead of "fused" — that column is how you check the flag
-        // actually took, since the cmd_* columns deliberately keep reporting what the channel WOULD
-        // have said. Computing it regardless is not waste: compute_odometry_prior() also advances
-        // last_lidar_timestamp, and skipping the call would break that bookkeeping.
-        // Purpose: an open-loop command is a statement of INTENT, not of motion — the wheels may not
-        // have obeyed it (slip, stall, a blocked robot). Turning it off asks what the encoder channel
-        // alone is worth, which is the A/B the fusion weights were never measured against.
-        // DEFAULT OFF since 2026-09-18. Measured on Shadow in Webots room 2, with the LiDAR scans as
-        // the witness (range-vs-bearing profile alignment, which needs neither odometry nor the
-        // supervisor): over a 34 deg pivot the fused prediction turned 49.3 deg, a gain of 1.41 with
-        // 1.67 deg rms about it, and left 2.5 deg of permanent heading error after the pivot returned.
-        // Translation over the same recording was right to 2%, so this is the rotation-only signature
-        // of following INTENT rather than motion. The config's own note (etc/config.toml:918) had
-        // already flagged this as the test to run before blaming the wheels; P3Bot measured +1.70% and
-        // set it false. The base is well calibrated — a prior that asserts the commanded turn against
-        // a base that does not execute it is subtracting information, not adding it.
+        // Master switch for the command velocity channel as a motion prior. When false, the command
+        // channel is still computed (advancing last_lidar_timestamp) and logged in cmd_* columns,
+        // while prediction uses Measured / FallbackZero only. Default off because commanded velocity
+        // reflects intent rather than wheel motion.
         bool use_command_velocity_prior = false;
 
         // ===== Prior covariance model =====
         // Process noise for commanded velocity prior (open-loop, less reliable)
         float cmd_noise_trans = 0.20f;   // Fractional position noise per meter of motion
-        // Fractional rotation noise per radian of COMMANDED rotation. 0.18, not 0.10, kept on
-        // measured outcome: it shifts fusion weight to the encoder (the better per-frame predictor),
-        // and early exit while rotating went 91.6% -> 95.6% with over-gate frames 3.6% -> 0.5% on
-        // matched populations. It is NOT the command's measured error -- properly integrated (the
-        // localizer's own cmd_dth/meas_dth, not a re-integration of the velocity columns, which
-        // mangles the sparse stepwise command signal) the command runs ~10% below the encoder and
-        // ~3% below the room-anchored posterior. See config.toml for the full retraction.
-        float cmd_noise_rot   = 0.18f;
+        float cmd_noise_rot   = 0.18f;   // Fractional rotation noise per radian of commanded rotation
         float cmd_noise_base  = 0.05f;   // Base position noise even when stationary (m)
         float stationary_noise_damping = 0.7f;  // Multiplier applied to base noise when near-stationary
 
@@ -159,51 +131,24 @@ namespace rc::loc
         float odom_noise_scale = 1.0f;   // Multiplier on all odom noise params (>1 simulates worse odometry)
 
         // ===== Encoder angular slip model =====
-        // Fraction of the rotation increment that slips, so the measured-odometry rotation variance
-        // gains
-        //   rot_var_extra = (encoder_rot_slip_k * |delta_theta|)^2
-        // Was (encoder_rot_slip_k * |vel_rot|)^2 — a rate used as an angle, inflating sigma by 1/dt
-        // (~16x at the 62 ms update interval); see build_motion_covariance for the measurement.
-        //
-        // NOTE the premise above this line was also backwards. It read "encoders under-report
-        // rotation at high angular speed, so make the fusion trust the COMMAND more". The command is
-        // the WORSE per-frame predictor of the two, not the better one: with this term inflated the
-        // prior collapsed onto it and the SDF had to push heading further into the turn on 100% of
-        // frames. So if either prior deserves an inflation term growing with |omega| it is the
-        // command (CmdNoiseRot), not this one. Set to 0 to disable.
-        // (An earlier version of this note quoted "encoder 1.068, command 0.747 of true rotation".
-        // Those ratios were measurement artefacts — corrected figures are cmd/post 0.967 and
-        // meas/post 1.072; see the retraction in config.toml. Note also that under
-        // webots-bridge the reported angular speed is the supervisor's GROUND TRUTH
-        // (specificworker.cpp: pose_data.rot = shadow_velocity[5]), not wheel odometry, so in sim
-        // this term is modelling noise that does not exist on the input.)
+        // Fraction of rotation increment that slips: rot_var_extra = (encoder_rot_slip_k * |delta_theta|)^2.
+        // Set to 0 to disable. Note: under webots-bridge angular speed comes from supervisor ground truth.
         float encoder_rot_slip_k = 0.15f;  // dimensionless: fraction of the rotation that slips
-
-        // ===== Online Motion Model Learning =====
-        // Continuously adapt noise parameters from post-optimisation residuals.
-        // Uses three EMA estimators:
-        //   • learned_slip_k       — replaces encoder_rot_slip_k (rot-slip model)
-        //   • learned_odom_noise_trans — replaces odom_noise_trans (translational noise fraction)
-        //   • odom_bias            — systematic odometry bias subtracted per step
-        // All updates are gated on localization quality < boundary_hessian_quality_threshold.
-        // (LearnMotionModel and the MotionLearn* EMA knobs were deleted 2026-08-26 with the
-        //  learner they configured — A/B'd and rejected, see compute_motion_covariance.)
-                                                      // (more permissive than boundary_hessian_quality_threshold)
 
         int manual_reset_skip_frames = 5;      // Frames to skip optimization after manual pose set
 
         // ===== Relocalisation (reloc_search.h) =====
-        // ONE mechanism: the rival-hypothesis belief (room_concept_reloc_rivals.cpp; docs/superpowers/specs/
-        // 2026-11-01-relocaliser-redesign.md). The tracker's pose is H0; a proposer only ADDS rivals priced by their Bayes
-        // factor, each novel scan moves a rival's log odds by the likelihood ratio, and +ln 19 swaps it in.
+        // Rival-hypothesis belief (room_concept_reloc_rivals.cpp): tracker pose is H0; proposers add
+        // rivals priced by their Bayes factor, novel scans update log-odds by likelihood ratio, and
+        // +ln 19 swaps a rival in.
         float reloc_outlier_frac       = 0.30f;  // ε — clutter / through-door fraction ⚠ modelling constant
         float reloc_wall_offset_sigma  = 0.03f;  // m — per-wall common-mode error marginalised from mode Σ
         float reloc_body_clearance     = 0.30f;  // m — robot body radius; no pose closer to a wall
         int   reloc_max_points         = 150;    // wall-band subsample for the lattice
         int   reloc_max_modes          = 4;      // mixture budget
         float reloc_hazard             = 1e-3f;  // per-frame P(kidnap / silent loss) — a birth's kidnap prior AND α
-        float reloc_track_s_median     = 0.034f; // m — prior median of s when tracking (measured p50, 09-16)
-        float reloc_track_log_sigma    = 0.30f;  // prior spread of ln s when tracking (p99/p50 = 0.069/0.034)
+        float reloc_track_s_median     = 0.034f; // m — prior median of s when tracking
+        float reloc_track_log_sigma    = 0.30f;  // prior spread of ln s when tracking
         float reloc_lost_s_min         = 0.01f;  // m — support of the broad emission of the adoption verdict (log-uniform)
         float reloc_lost_s_max         = 5.0f;   // m
         bool        scan_tape_enabled = false;   // ScanTape.Enabled: record what the relocaliser sees (scan_tape.h)
@@ -212,14 +157,8 @@ namespace rc::loc
         int orientation_search_max_samples = 100;      // Lidar subsample for orientation candidates
 
         // ===== Gauss-Newton / Levenberg-Marquardt (room_gn_solver.h) =====
-        // The only pose backend. The Adam and L-BFGS backends, the GN-vs-them shadow and the single-step
-        // differential test were deleted with torch (2026-10-17); GN had been the default since its
-        // 72.7 -> ~4 ms switch, and its fallback to Adam fired 0 times in try42-45.
-        // Room optimises each object anchor's position as a PRIVATE variable (birth prior = the
-        // producing agent's own belief) instead of pinning it to a frozen snapshot. Never written back
-        // to the graph: the producer stays the sole authority for the published pose, so the gap
-        // between the two estimates is a diagnostic instead of a silent merge. GN-only — the autograd
-        // backends have no landmark variables. Default off.
+        // Sole pose backend. When true, room optimises each object anchor's position as a private
+        // variable (never written back to the graph; producer stays sole authority). Default off.
         bool  object_anchor_optimize_landmark = false;
 
         int   gn_max_iters    = 10;
@@ -249,29 +188,13 @@ namespace rc::loc
         float boundary_mu_quality_threshold = 0.10f;      // m — above this: keep previous mu
 
         // ===== FEJ + Schur marginalization boundary prior (replaces Solutions B/C when ON) =====
-        // The legacy boundary prior above is a rough approximation to sliding-window
-        // marginalization: it anchors the surviving oldest slot to the DROPPED slot's pose with a
-        // Hessian that double-counts the survivor's own obs, and it re-anchors mu to drifting slots
-        // every slide (a non-FEJ moving linearization point) — the "erroneous information gain" that
-        // poisons the prior into the loss_boundary ratchet (0→559) diagnosed 2026-07-15.
-        //
-        // When boundary_fej_schur is ON, recompute_boundary_prior/append are replaced by
-        // marginalize_oldest(), which forms the EXACT Schur complement of the dropped slot over its
-        // Markov blanket (the next slot, via the motion factor) — folding the previous marginal, the
-        // dropped slot's obs Hessian, and the motion factor into a marginal prior on the survivor —
-        // and FREEZES its linearization point (First-Estimates Jacobians). The prior then carries a
-        // linear term g (absent in the legacy form). No re-linearization ⇒ no information-gain ratchet.
+        // Forms the exact Schur complement of the dropped slot over its Markov blanket (next slot
+        // via the motion factor) with frozen linearization point (First-Estimates Jacobians) and
+        // linear term g, avoiding non-FEJ information-gain ratchets in loss_boundary.
         bool  boundary_fej_schur = false;
-        // Continuous quality-as-precision weight on the dropped slot's obs contribution to the Schur
-        // fold: w = 1/(1+(sdf_mse_final/σ_q)²). Replaces the hard 0.08/0.10 gates (no threshold) — a
-        // poorly-fit dropped slot contributes weak, high-covariance information that cannot anchor.
+        // Soft obs-quality weight w = 1/(1+(sdf_mse_final/σ_q)^2) on the dropped slot's Schur fold.
         float boundary_quality_sigma = 0.10f;             // m — σ_q for the soft obs-quality weight
         float covariance_regularization = 1e-4f;       // λ added to posterior precision diagonal
-        // covariance_det_min RETIRED 2026-08-29. It gated the posterior update on
-        // det(P) > 1e-10, which for a 3x3 pose covariance means sigma > 21.5 mm on equal axes — so
-        // it refused 89 of 102 updates and the published sigma never absorbed an observation.
-        // A determinant cannot distinguish a SINGULAR covariance from a PRECISE one. Replaced by
-        // the positive-definiteness and condition-number tests already computed alongside it.
         // float covariance_det_min = 1e-10f;
         float condition_number_max = 1e6f;             // Max condition number for valid covariance
 
@@ -281,142 +204,55 @@ namespace rc::loc
         float stationary_motion_threshold = 0.001f;    // meters; below this = stationary for covariance
         float stationary_speed_threshold = 0.03f;      // m/s; below this = near-stationary for process noise
         // ZUPT gate for the gyro heading override in integrate_odometry_over_window(): below these
-        // WHEEL-reported rates the segment is treated as truly stopped, so dtheta stays on the wheel
-        // channel (reads ~0 exactly there, no scrubbing to correct for) instead of the gyro. Without
-        // this, a parked robot integrates pure gyro random walk as if it were rotation -- measured
-        // ~0.011 rad accumulated per 5 s window with the robot stationary (see the [ImuInject] guard
-        // comment a few lines below imu_dtheta_sum_'s use).
+        // wheel-reported rates, dtheta stays on the wheel channel so a parked robot does not
+        // integrate gyro random walk.
         bool  zupt_enabled       = true;
         float zupt_wheel_rot_eps = 0.002f;             // rad/s
         float zupt_wheel_lin_eps = 0.001f;             // m/s (adv, side)
-        // Odometry delivery lag the pose PROPAGATOR (pose_propagator.h, between corrections) subtracts from each wheel
-        // sample's stamp. Code default 32 (Shadow spec); the toml sets 0 — compensating it in the prior made the
-        // optimiser worse on Shadow. The motion prior's window does not use it.
+        // Odometry delivery lag subtracted from wheel timestamps by pose_propagator.h (not used by
+        // the motion prior window). Code default 32 ms; deployment toml may override to 0.
         float odom_lag_ms        = 32.f;               // ms, RoomConcept.OdomLagMs
         float rotation_position_coupling = 0.15f;      // meters of position uncertainty per radian of rotation
         float rotation_noise_base = 0.01f;             // Base rotation std when no commanded motion
-        // Fallback diagonal for the slot motion covariance, used ONLY when no odometry prior is valid.
-        // Measured over a 71k-frame run: that never happened (prior source = fused 70865 / measured 150 /
-        // fallback_zero 1, sel_valid==0 on zero frames), so this value is effectively inert. The prior
-        // actually in use is ~2.3e-4 (sigma 15 mm/frame). Do not tune this expecting an effect.
+        // Fallback diagonal for slot motion covariance, used only when no odometry prior is valid.
         float default_slot_motion_cov = 0.01f;
 
         // ===== Preintegrated motion covariance (see se2_preintegration.h) =====
-        // When true, the motion factor's covariance is PROPAGATED through the interval's samples
-        // instead of being asserted by compute_motion_covariance(). The MEAN is unchanged (same
-        // midpoint-θ integration, same arithmetic), so this is a covariance-only change and both
-        // optimizer backends pick it up with no factor edit — MotionFactor and the torch motion term
-        // already consume a full 3×3 precision.
-        //
-        // What it changes, concretely: the covariance gains the θ↔xy and x↔y cross terms that a
-        // heading error rotating the subsequent translation actually produces; dt enters where the
-        // physics puts it, so the constants stop being update-rate dependent; and the strided window
-        // chains intervals with the transport term instead of summing covariances.
-        //
-        // ★ WHERE THESE NUMBERS COME FROM. They are not hard-coded: room_config.cpp DERIVES them from
-        // the legacy constants (StationaryMotionThreshold / OdomNoiseBase / RotationNoiseBase /
-        // OdomNoiseTrans / OdomNoiseRot / EncoderRotSlipK and the Cmd* equivalents) right after those
-        // load, so the two models cannot drift apart and the A/B tests the covariance's SHAPE rather
-        // than a simultaneous re-tuning. The values below are only the fallback for code that builds a
-        // Params without the loader (gn_selftest). An explicit Preint* config key overrides either.
-        //
-        // ★ MEASURED side by side at the live constants (StationaryMotionThreshold 0.02, OdomNoiseBase
-        // 0.01, RotationNoiseBase 0.01, OdomNoiseTrans 0.08, OdomNoiseRot 0.04, EncoderRotSlipK 0.05),
-        // Legacy / Propagated, sigma in m and rad, for the MEASURED-ODOMETRY channel. STRIDED rows
-        // compare against the per-frame legacy covariance SUMMED over the interval, which is what
-        // stride_cov_accum_ actually builds:
-        //
-        //   parked, 50 ms                sigma_xy 0.0200 / 0.0200   sigma_th 0.0100 / 0.0100   <- IDENTICAL
-        //   straight 0.5 m/s, 50 ms               0.0120 / 0.0200            0.0100 / 0.0100
-        //   pivot 1.0 rad/s, 50 ms                0.0214 / 0.0200            0.0123 / 0.0105
-        //   arc 0.5 m/s + 1.0 rad/s               0.0142 / 0.0201            0.0123 / 0.0105
-        //   STRIDED arc, 0.5 s (10 fr)            0.0447 / 0.0637            0.0388 / 0.0450
-        //   STRIDED straight, 0.5 s               0.0379 / 0.0634            0.0316 / 0.0316
-        //
-        // ⚠⚠ THE COMMAND CHANNEL IS NOT IDENTICAL WHILE PARKED, and the table above does not show it.
-        // compute_motion_covariance()'s stationary branch overrides BOTH channels' bases with
-        // StationaryMotionThreshold, so legacy parked gives the command 0.02 as well — verified live,
-        // cmd_cov_xx and meas_cov_xx both read exactly 4e-4. The derivation below takes
-        // max(StationaryMotionThreshold, CmdNoiseBase) = 0.05, which is 2.5x LOOSER, so parked:
-        //     fused cov_xx  2.00e-4 -> 3.45e-4  (1.7x looser)
-        //     fusion weight on the ODOMETRY channel  0.50 -> 0.86
-        // That is KEPT DELIBERATELY, not left as an oversight: while parked, an encoder reporting zero
-        // is worth far more than an open-loop command reporting zero, and legacy's stationary branch
-        // discards that distinction precisely where it is strongest. Shifting weight onto the encoder is
-        // also the direction cf26167 established. But it IS a change in the regime the robot occupies
-        // >99% of the time, so it belongs in the A/B, and the honest reason it cannot simply be matched
-        // is that legacy's floor is NON-MONOTONIC in speed and in opposite directions per channel
-        // (odometry 0.02 parked -> 0.01 moving, command 0.02 -> 0.05); no single density reproduces both
-        // branches. Set PreintCmdSigmaVLat/Long = 0.0894 to force the legacy parked value if the A/B
-        // needs the two runs to differ in one thing only.
-        //
-        // So: for the ODOMETRY channel the stationary regime matches exactly, and everywhere else the
-        // propagated form is broadly 1.3-1.7x LOOSER in position rather than tighter. Two mechanisms,
-        // both of them the legacy shape being wrong rather than the new one:
-        //   • Legacy's floor DROPS discontinuously from 0.02 m to 0.01 m the moment |Δp| exceeds
-        //     StationaryMotionThreshold, so it asserts MORE position uncertainty when barely moving
-        //     than when moving fast. The propagated form has no switch and that non-monotonicity goes.
-        //   • Legacy's rotation_position_coupling inflates position by 0.15·|Δθ| even for a pivot in
-        //     place, where a heading error has no translation to rotate. The propagated form gets 0
-        //     there because the geometry says 0 — which is why pivot rows come out tighter.
-        //
-        // ⚠ AND THE HONEST CAVEAT: at these constants the cross terms are nearly invisible
-        // (rho(y,theta) = -0.028 on the strided arc, against -0.19 in the gn_selftest trajectory).
-        // The derived floor is 0.02 m per 50 ms = 0.089 m/√s of position random walk for a PARKED
-        // wheeled robot, which is not a physical number — it is a stabiliser added to stop loss_motion
-        // spiking to 6000 on a 3.4 cm parked pose residual — and it swamps every other term including
-        // the structure this change exists to introduce. So the algebra being right (validated against
-        // Monte Carlo, see gn_selftest) is NOT yet the same as the covariance being right. Calibrating
-        // sigma_* against the real stream is the load-bearing step, not an optional refinement: park
-        // the robot and take the sample variance of the odometry stream, then one constant-velocity leg
-        // for scale_*. Until then these are a faithful translation of the old constants, not a
-        // measurement, and a MOVING A/B (early exit while translating, innov_norm, loss_motion) is the
-        // only thing that settles whether the looser prior helps or hurts.
-        /// Apply the rest hypothesis as a FACTOR on the state instead of as covariance shaping, so
-        /// it can arrest a parked robot's drift rather than only shrinking the covariance around it.
-        /// Mutually exclusive with the per-sample form; see NoiseModel::zupt_as_factor.
+        // Propagates covariance through each interval's samples (adding θ↔xy and x↔y cross terms
+        // and transport across strided intervals) while keeping the midpoint-θ mean unchanged.
+        // room_config.cpp derives odom/cmd Preint* densities from the legacy constants unless
+        // explicitly overridden; defaults below are fallbacks when Params is built without the loader.
+        /// Apply rest hypothesis as a factor on the state (mutually exclusive with per-sample form;
+        /// see NoiseModel::zupt_as_factor).
         bool zupt_as_factor = false;
-        /// Apply the rest hypothesis to the PREDICTED INCREMENT, at prior selection — the only place
-        /// it reaches the ~99% of cycles that publish without the solver running. See the block in
-        /// select_motion_prior(). Independent of the two covariance forms above; it acts on the mean,
-        /// they act on the covariance.
-        /// One damped SDF gradient step on cycles that early-exit — the only thing tried so far that
-        /// attacks the CAUSE of parked drift rather than its step size. See try_prediction_early_exit.
+        /// One damped SDF gradient step on early-exit cycles (see try_prediction_early_exit).
         bool  sdf_polish_enabled = false;
+        /// Apply rest hypothesis to the predicted increment at prior selection (acts on the mean).
         bool  zupt_on_prediction = false;
         float zupt_pred_v_max    = 1.0f;   ///< m/s   — width of the "moving" hypothesis, not a limit
-        float zupt_pred_w_max    = 2.0f;
-        /// Decide rest vs moving with RestMotionChannel (rest_density_learner.h): a velocity state per
-        /// body-frame channel whose noise is learnt from its own innovations; PreintZuptDensity* become
-        /// only a one-cycle prior. false = the legacy per-cycle mixture that failed the creep test.
+        float zupt_pred_w_max    = 2.0f;   ///< rad/s — the base's plausible range, not a clamp
+        /// Decide rest vs moving with RestMotionChannel (rest_density_learner.h); false uses the
+        /// per-cycle mixture.
         bool  zupt_pred_learn_rest = false;
-   ///< rad/s — the base's plausible range, not a clamp
         /// Where the calibration WINDOW (evidence, never parameters) is kept between runs.
         std::string calib_state_file = "etc/motion_calib_state.csv";
         bool motion_preintegration = false;
-        /// Learn the motion-noise COMPONENT coefficients (per metre / per radian / per second) from the
-        /// localiser's corrections (motion_noise_vc.h). Needs odom_preint_noise.motion_proportional.
-        /// RoomConcept.MotionNoiseLearn / MotionNoiseMemory.
+        /// Learn motion-noise component coefficients from localiser corrections (motion_noise_vc.h).
+        /// Requires odom_preint_noise.motion_proportional. RoomConcept.MotionNoiseLearn / MotionNoiseMemory.
         bool   motion_noise_learn  = false;
-        double motion_noise_memory = 20000.0;   ///< corrections remembered (~20 runs of ~1k)
-        /// Measure the SCAN-TO-SCAN innovation every cycle and learn the noise components from it
-        /// (motion_noise_innov.h, Fable window memo 2026-10-05). Always learns and logs
-        /// (tmp/noise_innov/innov_<ts>.csv); the learnt coefficients reach the prediction ONLY when
-        /// motion_noise_learn is also true. RoomConcept.MotionNoiseInnov.
+        double motion_noise_memory = 20000.0;   ///< corrections remembered
+        /// Measure scan-to-scan innovation each cycle and learn noise components (motion_noise_innov.h,
+        /// logs to tmp/noise_innov/innov_<ts>.csv); feeds prediction only when motion_noise_learn is true.
         bool   motion_noise_innov  = true;
-        /// Learn the slow POSE-FIELD bias of the scan-only pose without ground truth (pose_field_bias.h) and
-        /// log it (heading CSV pf_*). pose_field_publish additionally ADDS its covariance to the PUBLISHED pose
-        /// covariance (never to the solver's). RoomConcept.PoseFieldBias / PoseFieldPublish / PoseFieldSigma0.
-        /// Gauss-Newton iterations for the scan-only pose z (scan_only_pose). 1 = the old single step, which
-        /// under-stepped (g = 0.81-0.88). RoomConcept.ScanOnlyIters.
+        /// Gauss-Newton iterations for scan-only pose z (scan_only_pose). RoomConcept.ScanOnlyIters.
         int    scan_only_iters     = 3;
+        /// Learn slow pose-field bias without ground truth (pose_field_bias.h); pose_field_publish
+        /// adds its covariance to the published pose covariance only (never the solver's).
         bool   pose_field_bias     = true;
         bool   pose_field_publish  = false;
         double pose_field_sigma0   = 0.02;
         rc::preint::NoiseModel odom_preint_noise{};  // measured-odometry channel
-        // Command channel. Its floor stays deliberately looser than the encoder's (cmd_noise_base
-        // 0.05 m vs odom_noise_base 0.01 m) because an open-loop command really can be wrong while the
-        // robot stands still — the wheels may simply not have obeyed it.
+        // Command channel (floor kept looser than encoder because open-loop commands can be ignored).
         rc::preint::NoiseModel cmd_preint_noise{ .sigma_v_lat  = 0.224f,   // cmd_noise_base 0.05 / √0.05
                                                  .sigma_v_long = 0.224f,
                                                  .sigma_omega  = 0.0447f,
@@ -424,122 +260,47 @@ namespace rc::loc
                                                  .scale_omega  = 0.18f };  // cmd_noise_rot
 
         // ===== Strided RFE window =====
-        // The window holds rfe_window_size poses, but at the lidar rate they are all essentially the
-        // SAME pose: measured while moving, the max pairwise separation across the 5 slots is 76 mm
-        // (p50) in a ~9 m room, and 75.8% of all frames span under 20 mm. Five near-coincident
-        // viewpoints buy five nearly-identical SDF evaluations and almost no independent geometric
-        // leverage on lateral position.
-        //
-        // With striding, a new slot is ADMITTED only once the robot has actually moved; until then the
-        // newest slot is REPLACED in place, so the current frame is always represented but does not
-        // consume the window's span. Predicted baselines from the same log: 0.10 m spacing -> ~222 mm
-        // p50, 0.25 m -> ~448 mm, against 76 mm today.
-        //
-        // ★ The motion factor between slots must then span the whole skipped interval, so the odometry
-        // delta and its covariance are ACCUMULATED across replaced frames (stride_delta_accum_).
-        // Getting that wrong would under-constrain the very DOF this is meant to fix.
-        // ★ Watch loss_boundary for a ratchet when enabling: room-fast-rotation-track-lag traced an
-        // earlier failure to the marginalization prior being poisoned by admitted early-exit poses, and
-        // a longer stride means each admitted slot carries more accumulated drift.
+        // Admit a new window slot only after moving window_min_travel_m or turning window_min_turn_rad;
+        // until then replace the newest slot in place and accumulate odometry delta + covariance across
+        // skipped frames in stride_delta_accum_.
         bool  window_stride_enabled  = false;
         float window_min_travel_m    = 0.10f;   // admit a new slot after this much travel...
         float window_min_turn_rad    = 0.15f;   // ...or this much turn, whichever comes first
 
         // ===== Innovation-based adaptive covariance =====
-        // The published sigma is otherwise inert: measured over a 71k-frame run, a 26x change in
-        // innovation (2.4 -> 62.7 mm) moves sigma_xy by 6%, and the whole p10..p90 band is
-        // 0.0415..0.0508 m. Sigma comes from the Laplace curvature — how SHARP the minimum is, which
-        // says nothing about whether it is the RIGHT minimum — so a confident wrong pose is published
-        // as confident. Downstream, the controller's speed governor can never engage and all five
-        // concept agents fold a constant into their common-mode variance.
-        //
-        // Two attempts to fix this by accumulating process noise while coasting BOTH failed, measured:
-        //   - accumulating the full Q:  mean sigma 0.0443 -> 0.0748 (+69%), 29.7% of frames above the
-        //     controller's 0.080 throttle knee, innovation ratio only 1.059 -> 1.122. Q is dominated by
-        //     a per-frame constant floor (odom_noise_base is 86% of the term at 0.35 m/s), so that was
-        //     really accumulating TIME — and time has r=+0.001 against the correction that follows.
-        //   - accumulating only the motion-proportional part: mean preserved (40.7 vs 40.4 mm) but
-        //     ratio 1.000, because that term is ~1.6 mm/frame against a 40 mm base. Useless.
-        // The base sigma itself is the problem, so no process-noise scheme can repair it.
-        //
-        // INSTEAD: the innovation (optimised pose - predicted pose) is a direct SAMPLE of the estimate's
-        // own error — two independent estimates of the same pose, differenced. Its running second moment
-        // is therefore a lower bound on the error covariance that the filter cannot argue with. Publish
-        //     sigma_ii = max(laplace_ii, EMA[innovation_i^2])
-        // so the covariance can never claim more precision than the estimator's own disagreements
-        // demonstrate. This is standard innovation-based adaptive estimation.
-        //
-        // Why this passes where the others failed: at the median innovation (12 mm) the Laplace term
-        // (44 mm) dominates and the mean is untouched — protecting the 0.020 m of headroom under
-        // PoseXYStdSlow that a validated -11.2% lap-time tuning depends on — while a sustained run of
-        // large innovations (p99 97 mm, i.e. the corridor) lifts sigma above it. Mean unchanged,
-        // dynamic range restored, which is exactly the acceptance test.
-        // Online motion-model learning: slow parameters (forward scale, mount yaw, gyro scale)
-        // estimated from the optimizer's own corrections. See motion_calibration.h. Precision-only
-        // adaptation (adaptive_cov below, HierPrec*) cannot do this job: it widens the posterior but
-        // never moves the mean, so a biased channel still walks -- the tooth gets longer, not smaller.
+        // Floors published covariance at max(laplace_ii, EMA[innovation_i^2]) so published sigma
+        // cannot claim more precision than observed optimiser innovations demonstrate.
+        // Online motion-model learning (see motion_calibration.h).
         rc::calib::Config motion_calib{};
 
-                // Add the accelerometer's within-segment double integration to the wheel displacement.
-        // integrate_odometry_over_window holds a 10 Hz wheel velocity FLAT across each segment; the
-        // true displacement is v0*dt + integral(integral(a)), and odom.adv IS v0 (the sample's stamp
-        // opens the segment), so the IMU supplies exactly the term the zero-order hold drops. Zero at
-        // constant speed, largest under acceleration -- which is when the prediction error grows.
-        //
-        // It CANNOT replace the wheels the way the gyro replaced them for heading: an accelerometer
-        // observes only the CHANGE in velocity, never velocity itself, so the wheels still supply the
-        // absolute v this is a change to. It also cannot fix wheel scale (k_v does that) or wheel
-        // noise. Bounded by construction: the term is confined to one segment and never chained, so
-        // it cannot drift however wrong the accelerometer is.
+        // Add within-segment double-integrated accelerometer delta to zero-order-hold wheel
+        // displacement (bounded to one segment, never chained, so accelerometer bias cannot drift).
         bool imu_linear_injection = false;
-        // ── HEADING = PRODUCT OF TWO FACTORS, not a switch ──────────────────────────────────────────
-        // true: every segment's heading is the precision-weighted mean of the wheel factor and the
-        // gyro factor, each corrected by ITS OWN calibration (wheels: k_omega_w + dk_wheel; gyro:
-        // k_omega + b_omega). The weights come from each channel's stated noise density plus its
-        // scale uncertainty, so the gyro dominates a fast turn and the wheels a stop -- with no gate.
-        // false: the legacy 0/1 switch (gyro whenever it brackets the segment and the wheels are not
-        // stationary), one shared scale, kept for A/B. ★The bias sign fix applies to BOTH.
+        // Heading fusion: true combines wheel and gyro factors by precision (each with its own
+        // calibration); false uses the binary gyro-vs-wheel switch.
         bool heading_fusion = false;
-        // Learn the wheels' heading-noise density as d_w^2 = c0 + c1|v| + c2|omega| from the
-        // wheel-minus-gyro disagreement (truth cancels), anchored on the gyro's stated density. Used
-        // for the wheel factor's weight in the fusion above. See wheel_noise_learner.h.
+        // Learn wheel heading-noise density d_w^2 = c0 + c1|v| + c2|omega| from wheel-minus-gyro
+        // disagreement anchored on gyro density (wheel_noise_learner.h).
         bool heading_noise_learning = false;
-        // ── The WHEELS' own per-sample velocity variance, as a preintegration density ──────────────
-        // OFF by default, like every channel that can move the published pose. When on, each odometry
-        // sample's stated velCov (forwarded by robot_concept onto robot_current_speed_variance) is
-        // converted to a density -- sigma = sqrt(var_sample * dt_sample), with dt_sample MEASURED --
-        // and ADDED IN QUADRATURE to odom_preint_noise for that segment.
-        //
-        // It can only ever LOOSEN the motion prior, never tighten it: the model constants are lumped
-        // MODEL error (slip, timing, unmodelled dynamics) and a sensor's noise is a separate, extra
-        // contribution, so the two add. Replacing one with the other was tried on 2026-08-23 and made
-        // the prior 135x too confident in heading. What this buys is a prior that widens on its own
-        // when a producer says its wheels are degrading, with nobody editing a config file.
+        // Convert per-sample wheel velocity variance (robot_current_speed_variance) to preintegration
+        // density sigma = sqrt(var * dt) and add in quadrature to odom_preint_noise (can only loosen
+        // the prior, never replace model noise constants). Default off.
         bool odom_variance_injection = false;
 
-        /// Measure the published sigma against what the window's own normal equations say about the
-        /// newest pose. Writes etc/hessian_check.csv on optimised frames.
-        /// ★ It answers a specific question: compute_posterior_covariance() uses the FILTERING form
-        ///   (Λ_prev + H_newest_observation), whose prediction step is gated on the SDF polish and
-        ///   therefore off — so Λ can only grow and sigma can only shrink. This says by how much,
-        ///   with no ground truth required, by comparing the ratio over time since the last solve.
+        /// Compare published sigma against the window normal equations (writes etc/hessian_check.csv
+        /// on optimised frames).
         bool  hessian_check = true;
-        /// Take the published covariance from the GN solver's own normal equations (the newest
-        /// pose's Schur-complemented marginal) instead of a double-backward autograd Hessian folded
-        /// into a recursion. See compute_posterior_covariance for the three measured reasons.
-        /// GN only; with any other optimizer the old path runs regardless.
+        /// Take the published covariance from the GN solver's normal equations (newest pose's
+        /// Schur-complemented marginal) instead of recursive covariance filtering.
         bool  covariance_from_solver = true;
         bool  adaptive_cov_enabled = false;
-        // EMA rate for the innovation second moment. 0.02 ~= a 50-frame memory: long enough that one
-        // bad frame cannot spike the published sigma (which would hit the speed governor), short enough
-        // to track entering and leaving a feature-poor stretch.
-        float adaptive_cov_lambda  = 0.02f;
+        float adaptive_cov_lambda  = 0.02f;   // EMA rate for innovation second moment (~50-frame memory)
 
         // ===== Velocity-Adaptive =====
         float combined_motion_weight = 1.2f;           // Weight when both translating and rotating
 
         // ===== Corner Detection =====
-        bool  enable_corner_tracking = true;      // Master switch for corner factors in Adam loss
+        bool  enable_corner_tracking = true;      // Master switch for corner factors in the GN loss
         bool  sdf_current_slot_only = false;           // If true, SDF obs evaluated only for the newest slot;
                                                        // older slots contribute via motion + corner factors only.
         float corner_obs_sigma = 0.04f;                // Corner measurement noise (meters)
@@ -576,7 +337,7 @@ namespace rc::loc
         // Corner-consistency gate on the prediction early-exit. Without it, the early-exit validates the
         // predicted pose on SDF ALONE — and a rot180-flipped pose is SDF-ambiguous, so a flip slips through
         // while the corners (which DO disagree) are bypassed. When on, a predicted pose whose worst corner
-        // whitened residual m=√(rᵀΛ_det r) exceeds corner_early_exit_sigma is rejected → Adam runs and the
+        // whitened residual m=√(rᵀΛ_det r) exceeds corner_early_exit_sigma is rejected → the optimizer runs and the
         // corner factor pulls it back. Flag-gated (A/B) — the anchor early-exit gate destabilized before,
         // but corners are re-detected per-frame + graded, so a bad detection can't force a bad correction.
         bool  corner_early_exit_check = false;         // OFF by default — flip on to A/B
@@ -585,7 +346,7 @@ namespace rc::loc
         // must NOT force a full optimization when the others corroborate the prediction. Reject the
         // early-exit only when at least this many corners disagree (m>σ). A true rot180 flip trips ALL
         // corners, so consensus still catches it; a single outlier is outvoted.
-        int   corner_early_exit_min_bad = 2;           // # of disagreeing corners required to force Adam
+        int   corner_early_exit_min_bad = 2;           // # of disagreeing corners required to force optimization
 
         // ===== Object anchors (validated modelled objects as SE(2) pose landmarks) =====
         // As the room fills with confidently-localised objects (tables, …) their poses
@@ -606,13 +367,9 @@ namespace rc::loc
                                                        // σ-cutoff above which the optimizer is forced to run
 
         // ===== Wall-SLAM: estimate the room layout instead of loading it (RoomShape.MapMode) =====
-        // The ONE switch for the whole feature. Given ⇒ today's agent, byte for byte: nothing below is
-        // read. Estimate ⇒ no layout is loaded; walls are landmarks (wall_map.h), the wall point factors
-        // replace the SDF factor, the first pose is the origin until the polygon closes and is
-        // re-anchored to the bbox-centred frame the fleet expects (reanchor_map_frame). No second gate
-        // inside Estimate mode: freezing is by accumulated precision, structure change by ΔF.
-        // Ltsm (warm start, docs/superpowers/specs/2026-11-01-ltsm-warm-start-design.md): a GIVEN room whose layout comes from
-        // ltsm's start-up recall instead of an SVG; nothing is localised until it arrives.
+        // Given: load static SVG layout. Estimate: walls are landmarks (wall_map.h) replacing the
+        // SDF factor; first pose is origin until the polygon closes and re-anchors to bbox centre.
+        // Ltsm: given layout recalled from ltsm at startup; nothing is localised until it arrives.
         enum class MapMode { Given, Estimate, Ltsm };
         MapMode map_mode = MapMode::Given;
         wallseg::Params wall_seg;              // segmenter: sensor σ, χ² levels, RANSAC budget
@@ -621,13 +378,11 @@ namespace rc::loc
         rc::boxch::Params box;
         wallmap::Params wall_map;              // association, birth, Manhattan prior, publish bar
         float wall_gauge_sigma_xy = 1e-3f;     // m — first-pose gauge fix (a gauge, not a model term)
-        // RoomShape.RecordWallInput — DIAGNOSTIC RECORDER (2026-09-17), default OFF. Writes, per frame, exactly
-        // what the wall step receives (robot-frame points + z + observation weights, slot pose, pose covariance,
-        // map-frame odometry delta, stride flag, timestamp) to tmp/wall_input_<unix_ms>.bin, so a live run can
-        // be replayed through the offline harness core. Read-only: changes no estimate.
+        // RoomShape.RecordWallInput — read-only diagnostic recorder (default off); writes per-frame
+        // wall-step inputs to tmp/wall_input_<unix_ms>.bin for offline replay.
         bool  record_wall_input = false;
-        /// RoomShape.PlainSlam (2026-10-09): while SEARCHING, the pose comes from plain scan-to-occupancy SLAM
-        /// (scan_slam.h), NOT from the provisional layout. The wall map observes at that pose and never feeds it.
+        /// RoomShape.PlainSlam: while searching, pose comes from scan-to-occupancy SLAM (scan_slam.h)
+        /// rather than the provisional layout; wall_map observes at that pose without feeding it.
         bool  plain_slam = false;
         float wall_gauge_sigma_theta = 1e-3f;  // rad
         int   wall_max_slots = 0;              // wall factors on the newest N slots (0 ⇒ every slot)

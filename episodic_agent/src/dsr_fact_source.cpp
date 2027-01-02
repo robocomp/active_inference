@@ -174,7 +174,7 @@ std::optional<Scene> DsrFactSource::scene() const
     if (not live_) return std::nullopt;
     Scene sc;
     for (const char* type : kEventNodeTypes)
-        for (const auto& n : live_->get_nodes_by_type(type))
+        for (const auto& n : live_->get_nodes_info_by_type(type))
             (std::string_view(type) == "affordance" ? sc.offered : sc.things).push_back(n.name());
     std::ranges::sort(sc.things);
     std::ranges::sort(sc.offered);
@@ -222,7 +222,7 @@ std::vector<Event> LiveDiff::poll(DSR::DSRGraph& G)
         for (const auto& [id, tn] : known_)
             if (not now.contains(id)) out.push_back(Event{.dt_ms = 0, .kind = ev(tn.first, false), .node = tn.second});
         if (cur and cur != current_)
-            if (const auto n = G.get_node(*cur); n.has_value())
+            if (const auto n = G.get_node_info(*cur); n.has_value())
                 out.push_back(Event{.dt_ms = 0, .kind = "current_moved", .node = n->name()});
     }
     primed_ = true;

@@ -16,6 +16,11 @@ LIST(APPEND LIBS
 # Sources set
 LIST(APPEND SOURCES
   ../src/specificworker.cpp
+  ../src/specificworker_core_world.cpp
+  ../src/specificworker_affordances.cpp
+  ../src/specificworker_rooms.cpp
+  ../src/specificworker_memory_looks.cpp
+  ../src/specificworker_dashboard.cpp
   ../src/specificworker_presence.cpp
   ../src/specificworker_anchor.cpp
   ../src/door_config.cpp

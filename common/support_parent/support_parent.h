@@ -173,7 +173,7 @@ inline Decision decide(DSR::DSRGraph& G, DSR::InnerEigenAPI* inner_eigen, std::u
 {
     Decision room_dec;                            // default: parented to the room, NaN top ⇒ no z anchor
     room_dec.parent_id = room_node_id;
-    if (const auto r = G.get_node(room_node_id); r.has_value())
+    if (const auto r = G.get_node_info(room_node_id); r.has_value())
         room_dec.parent_name = r->name();
     if (inner_eigen == nullptr)
         return room_dec;

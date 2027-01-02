@@ -32,7 +32,7 @@ void RoomSceneGraph::publish_explored(std::optional<float> p)
 std::string RoomSceneGraph::room_node_name() const
 {
     if (G_ == nullptr or dsr_room_id_ == 0) return {};
-    const auto rn = G_->get_node(dsr_room_id_);
+    const auto rn = G_->get_node_info(dsr_room_id_);
     return rn.has_value() ? rn->name() : std::string{};
 }
 

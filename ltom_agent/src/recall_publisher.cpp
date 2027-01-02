@@ -142,7 +142,7 @@ void RecallPublisher::sync_statement(std::optional<std::uint64_t> room_id, bool 
     const std::string name(rc::kRecallResolvedName);
     bool kept = false;
     std::vector<std::uint64_t> stale;
-    for (const auto& n : G_->get_nodes_by_type("metaconcept"))
+    for (const auto& n : G_->get_nodes_info_by_type("metaconcept"))
     {
         if (n.name() != name) continue;
         if (room_id and G_->get_edge(*room_id, n.id(), "RT")) kept = true;

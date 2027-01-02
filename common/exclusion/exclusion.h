@@ -86,7 +86,7 @@ inline std::vector<Claim> foreign_claims(DSR::DSRGraph& G, DSR::InnerEigenAPI* i
         if (not parent.has_value()) continue;
         if (not (room_id.has_value() and parent.value() == room_id.value()))
         {
-            const auto pn = G.get_node(parent.value());
+            const auto pn = G.get_node_info(parent.value());
             if (not pn.has_value()) continue;
             const auto T = inner_eigen->get_transformation_matrix(room_frame, pn->name(), 0);
             if (not T.has_value()) continue;   // ALWAYS check: a broken RT chain is nullopt — keep the published claim

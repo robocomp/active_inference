@@ -51,7 +51,7 @@ std::uint64_t ResidualSceneGraph::create_instance_from_detection(const Eigen::Ve
     // ⚠Per-RUN only: across a restart the mark is rebuilt from the live graph, so a name freed before
     // the restart can still be re-issued after it (door persists etc/door_identities.csv for that).
     int max_n = name_high_water_;
-    for (const auto& n : G_->get_nodes_by_type("obstacle"))
+    for (const auto& n : G_->get_nodes_info_by_type("obstacle"))
         if (n.name().rfind("residual_", 0) == 0)
             try { max_n = std::max(max_n, std::stoi(n.name().substr(9))); } catch (...) {}
     name_high_water_ = max_n + 1;

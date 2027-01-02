@@ -1,6 +1,6 @@
 // Build (from room_concept/):
 //   g++ -std=c++23 -O2 -Isrc -I/usr/include/eigen3 tools/room_explored_selftest.cpp src/layout_explorer.cpp \
-//       src/wall_map.cpp src/wall_segmenter.cpp -o /tmp/res && /tmp/res
+//       src/wall_map*.cpp src/wall_segmenter.cpp -o /tmp/res && /tmp/res
 //
 // P(room explored) — src/room_explored.h, the belief behind `until explored(room)` (Task 5, 2026-10-21).
 //   A. the model's laws (Luce stop-vs-look, noisy-OR with memory, what memory restores);

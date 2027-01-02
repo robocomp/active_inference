@@ -7,8 +7,8 @@ name = "human_concept"
 start_minimized = true  # concept windows (DSR viewer + belief strip) start iconified
 configFile = ""
 domain = 0
-tree = true
-graph = true
+tree = false   # the graph window redraws on every change, minimised too: 36 % of this agent's CPU (2027-01-02)
+graph = false
 "2d" = true
 "3d" = true
 

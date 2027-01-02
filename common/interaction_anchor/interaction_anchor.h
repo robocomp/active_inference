@@ -60,7 +60,7 @@ inline constexpr std::string_view kAnchorSuffix = "@robot";
     if (n.name().ends_with(kAnchorSuffix)) return true;
     const auto p = G.get_attrib_by_name<parent_att>(n);
     if (not p.has_value()) return false;
-    const auto pn = G.get_node(p.value());
+    const auto pn = G.get_node_info(p.value());
     return pn.has_value() and pn->type() == "robot";
 }
 

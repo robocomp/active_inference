@@ -47,9 +47,6 @@ add_executable(affordance_protocol_test
 target_compile_definitions(affordance_protocol_test PRIVATE AFFORDANCE_TEST_SHADOW_JSON="${CMAKE_CURRENT_LIST_DIR}/../../../robot_concept/shadow.json")
 target_include_directories(affordance_protocol_test PRIVATE
   ..
-  /home/pbustos/robocomp/components/cortex/api/include
-  /home/pbustos/robocomp/components/cortex/core/include
-  /home/pbustos/robocomp/components/cortex/gui/include
   /home/robocomp/robocomp/robocomp_core/classes
 )
 target_link_libraries(affordance_protocol_test

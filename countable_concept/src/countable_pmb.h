@@ -187,14 +187,19 @@ inline bool los_blocked(const View& v, const std::vector<Eigen::Vector2f>& poly,
 }
 
 // x is inside the horizontal field of view, in front of the camera, and in its line of sight (the clutter's support).
-inline bool in_view(const View& v, const std::vector<Eigen::Vector2f>& poly, const Eigen::Vector2f& x, float z0 = 0.0f, float z1 = 0.0f)
+// `fwd`, `right`: the camera's axes, for a caller that asks for many points of one view.
+inline bool in_view(const View& v, const Eigen::Vector2f& fwd, const Eigen::Vector2f& right, const std::vector<Eigen::Vector2f>& poly,
+                    const Eigen::Vector2f& x, float z0 = 0.0f, float z1 = 0.0f)
 {
-    const Eigen::Vector2f fwd{std::cos(v.heading), std::sin(v.heading)}, right{std::sin(v.heading), -std::cos(v.heading)};
     const Eigen::Vector2f rel = x - v.cam;
     const float depth = rel.dot(fwd);
     if (depth <= 0.0f) return false;
     if (std::abs(std::atan2(rel.dot(right), depth)) > 0.5f * v.hfov) return false;
     return not los_blocked(v, poly, x, z0, z1);
+}
+inline bool in_view(const View& v, const std::vector<Eigen::Vector2f>& poly, const Eigen::Vector2f& x, float z0 = 0.0f, float z1 = 0.0f)
+{
+    return in_view(v, {std::cos(v.heading), std::sin(v.heading)}, {std::sin(v.heading), -std::cos(v.heading)}, poly, x, z0, z1);
 }
 
 // The visibility of a class-prior box standing at x, in the table's two axes: the share of its horizontal angular extent inside the
@@ -444,7 +449,7 @@ public:
     // bands added by refinement) takes this visit's arrival density, the class rate over the room — never 0 (review I4).
     void set_polygon(const std::vector<Eigen::Vector2f>& poly, float short_side, int res = kRes)
     {
-        if (poly.size() < 3 or not (short_side > 0.0f)) { poly_ = poly; return; }
+        if (poly.size() < 3 or not (short_side > 0.0f)) { poly_ = poly; find_room_points(); return; }
         Eigen::Vector2f lo = poly[0], hi = poly[0];
         for (const auto& p : poly) { lo = lo.cwiseMin(p); hi = hi.cwiseMax(p); }
         const float h = short_side / std::max(1, res);
@@ -468,6 +473,7 @@ public:
             rho_[k] = was_in ? old.rho_[*ok] : arrival_density_;
             if (was_in) run_[k] = old.run_[*ok];
         }
+        find_room_points();
     }
     bool valid() const { return nx_ > 0 and poly_.size() >= 3; }
 
@@ -506,16 +512,14 @@ public:
     // kViewSub points per cell (a quadrature): κ = λ_fa / A_view is inversely proportional to it, and close to a wall the view holds
     // only a few cells — a centre test there misjudged A_view by a factor of several (review fix round 1, the bed's under-confidence).
     static constexpr int kViewSub = 4;
+    // Which points are in the room depends on the outline alone (room_points_); what the camera sees of them is asked every time.
     float view_area(const View& v) const
     {
         float A = 0.0f;
         const float a = dx_ * dy_ / (kViewSub * kViewSub);
-        for (int i = 0; i < nx_; ++i) for (int j = 0; j < ny_; ++j)
-            for (int p = 0; p < kViewSub; ++p) for (int q = 0; q < kViewSub; ++q)
-            {
-                const Eigen::Vector2f x = lo_ + Eigen::Vector2f((i + (p + 0.5f) / kViewSub) * dx_, (j + (q + 0.5f) / kViewSub) * dy_);
-                if (inside(poly_, x) and in_view(v, poly_, x)) A += a;
-            }
+        const Eigen::Vector2f fwd{std::cos(v.heading), std::sin(v.heading)}, right{std::sin(v.heading), -std::cos(v.heading)};
+        for (const auto& x : room_points_)
+            if (in_view(v, fwd, right, poly_, x)) A += a;
         return A;
     }
 
@@ -558,6 +562,16 @@ public:
     const std::vector<Eigen::Vector2f>& polygon() const { return poly_; }
 
 private:
+    void find_room_points()
+    {
+        room_points_.clear();
+        for (int i = 0; i < nx_; ++i) for (int j = 0; j < ny_; ++j)
+            for (int p = 0; p < kViewSub; ++p) for (int q = 0; q < kViewSub; ++q)
+            {
+                const Eigen::Vector2f x = lo_ + Eigen::Vector2f((i + (p + 0.5f) / kViewSub) * dx_, (j + (q + 0.5f) / kViewSub) * dy_);
+                if (inside(poly_, x)) room_points_.push_back(x);
+            }
+    }
     std::size_t idx(int i, int j) const { return static_cast<std::size_t>(i * ny_ + j); }
     Eigen::Vector2f centre(int i, int j) const { return lo_ + Eigen::Vector2f((i + 0.5f) * dx_, (j + 0.5f) * dy_); }
     std::optional<std::size_t> cell_of(const Eigen::Vector2f& x) const
@@ -576,6 +590,7 @@ private:
         for (int i = i0; i <= i1; ++i) for (int j = j0; j <= j1; ++j) f(i, j);
     }
     std::vector<Eigen::Vector2f> poly_;
+    std::vector<Eigen::Vector2f> room_points_;   // view_area()'s points inside poly_; follows poly_ and the cells
     Eigen::Vector2f lo_{0.0f, 0.0f};
     float dx_ = 0.0f, dy_ = 0.0f;
     int nx_ = 0, ny_ = 0;

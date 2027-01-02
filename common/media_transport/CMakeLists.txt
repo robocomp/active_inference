@@ -85,3 +85,9 @@ target_include_directories(data_sharing_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
 target_link_libraries(data_sharing_test PRIVATE fastdds fastcdr)
 add_test(NAME data_sharing_test COMMAND data_sharing_test)
 add_test(NAME descriptor_roundtrip COMMAND descriptor_roundtrip)
+
+# take_image(): one copy per frame, and a frame overwritten while it is read is never delivered. Domain 93, SHM only.
+add_executable(take_image_test bench/take_image_test.cpp media_transport.cpp ${AI_COMMON_IDL_SOURCES})
+target_include_directories(take_image_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(take_image_test PRIVATE fastdds fastcdr)
+add_test(NAME take_image_test COMMAND take_image_test)

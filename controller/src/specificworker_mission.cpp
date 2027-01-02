@@ -1,23 +1,13 @@
-// GROUNDED MISSIONS — the controller's side of language_agent/docs/mission_language_2026-10-13.md (2026-10-17).
-//
-// rc::mission::Interpreter (common/mission/mission_interpreter.h) runs the step tree; MissionHost maps each leaf to
-// what the controller already does (§3.1):
-//   cross / open   DoorPassage through the door (open: stop_after = Open)        done: passage Done
-//   go_to pose     the manual target (Target mode), the same as a click           done: arrival · no route · cleared
-//   explore room   Command mode with no door required: the selector is free       ended by the interpreter (until/budget)
-//   wait           the base held, armed (Target mode, no target)                  ended by the interpreter (s/until/resume)
-//   move           RelativeMotion ("turn <deg> move <m>")                          done: its Done / Failed
-// A leaf fails on the FIRST failed completion of what it started (a passage step ending timeout/unreachable); the
-// mission's `retry=N` is what tries again, so the number of attempts is the user's, not the passage's.
-//
-// Phase-1 limits, stated where they bite:
-//   · go_to takes a pose in the CURRENT room; cross-room routes are Phase 1(c) (resolver). The pose's yaw is not
-//     driven to yet (a manual target has no final facing).
-//   · a passage ref resolves through the LIVE passage_<n> (ltsm passage_live.h), which exists only while the room
-//     beyond is proto; otherwise it is refused (passage_unresolved).
-//   · explored(room) is room_concept's `room_explored_p` on the room node (mission_explored.h, Task 5): absent =
-//     never assessed = unknown, which never satisfies an `until`.
-// Everything here runs on the control thread.
+// Grounded missions: maps rc::mission::Interpreter leaf steps to controller actions (all on the control thread).
+//   cross / open / close  DoorPassage through the door (open stops after Open)   done: passage Done
+//   go_to pose            manual target (Target mode) in current room            done: arrival / no_route / cleared
+//   explore room          Command mode with selector free                        ended by interpreter (until/budget)
+//   approach / track      ApproachOrder on an object/person affordance           done: satisfied / outcome
+//   wait                  base held, armed (Target mode, no target)              ended by interpreter (s/until/resume)
+//   move                  RelativeMotion ("turn <deg> move <m>")                 done: Done / Failed
+// A leaf fails on its first failed attempt; mission retry=N controls retries.
+// Current limits: go_to requires the current room and does not drive terminal yaw; passage refs resolve
+// only through a live passage_<n> node; explored(room) reads room_explored_p (absent = unknown).
 #include "specificworker.h"
 #include "../../common/room_resolve/room_resolve.h"   // rc::room::is_proto: a cross into a provisional room is surveyed
 #include "../../common/room_resolve/room_resolve.h"   // physical_room: what `bind` latches
@@ -79,9 +69,8 @@ std::optional<std::string> SpecificWorker::MissionHost::start_now(const rc::miss
 	}
 	if (op == "close")
 	{
-		// `close <door>` (2026-11-01, user: the PLAN triggers door_concept's close affordance). A relation may resolve late —
-		// `close room_1` waits for ltsm's recall_room_1 under the face just crossed — and the robot HOLDS meanwhile (it is at
-		// the door it is about to close: exploring would walk it out of reach).
+		// `close <door>`: triggers door_concept's close affordance. If a door relation has not resolved yet,
+		// hold in place (do not explore away from the door) while waiting for it to resolve.
 		const Ref ref = *leaf.ref("door");
 		const auto door = w_.resolve_door(ref);
 		if (not door.has_value() and rc::relation_of(ref) != rc::DoorRelationKind::None)
@@ -213,9 +202,8 @@ void SpecificWorker::MissionHost::ground(const rc::mission::Step &leaf, const st
 	w_.journal_grounding_[leaf.id] = QJsonDocument(text).toJson(QJsonDocument::Compact).toStdString();
 }
 
-// A relation that resolves to no door yet (`cross new` before the door is seen) must not stand still: a door is only born
-// from a view of it (recog_try29 leg 4: the explore step was already satisfied, the hold stood the robot still for 360 s and
-// DOOR_2 was never seen). Explore the room until the door passage takes over (start_door_passage closes the explore).
+// A door relation that does not resolve yet (`cross new`) explores the room so unseen doors can be
+// observed rather than holding still indefinitely; start_door_passage closes explore when found.
 void SpecificWorker::MissionHost::explore_while_waiting(const std::string &room)
 {
 	if (room.empty()) return;
@@ -247,7 +235,7 @@ std::optional<rc::chain::NextGoal> SpecificWorker::MissionHost::next_goal_of(con
 	if (not ref.has_value()) return std::nullopt;
 	const auto door = w_.resolve_door(*ref);
 	if (not door.has_value()) return std::nullopt;
-	const auto dn = w_.G->get_node(*door);
+	const auto dn = w_.G->get_node_info(*door);
 	const auto an = w_.G->get_node("aff_" + *door + "_approach");
 	if (not dn.has_value() or not an.has_value()) return std::nullopt;
 	const auto x = w_.G->get_attrib_by_name<epistemic_target_x_m_att>(*an);
@@ -259,7 +247,7 @@ std::optional<rc::chain::NextGoal> SpecificWorker::MissionHost::next_goal_of(con
 	const auto &gs = w_.world_model_.graph_state();
 	if (const auto room_id = rc::world::room_of(*w_.G, dn->id()); room_id != 0 and room_id != gs.room_id)
 	{
-		const auto room = w_.G->get_node(room_id);
+		const auto room = w_.G->get_node_info(room_id);
 		auto *ie = w_.world_model_.inner_eigen();
 		if (not room.has_value() or ie == nullptr) return std::nullopt;
 		const auto T = ie->get_transformation_matrix(gs.room_name, room->name());
@@ -274,18 +262,16 @@ std::optional<rc::chain::NextGoal> SpecificWorker::MissionHost::next_goal_of(con
 LeafStatus SpecificWorker::MissionHost::poll(const rc::mission::Step &leaf)
 {
 	const std::string &op = leaf.op;
-	// ── CD2: A DOOR STEP OF A LEG WITH NO ELIGIBLE ACTION FOR LONGER THAN WAITING IS WORTH ⇒ FAIL IT (stall_giveup.h) ──
-	// The controller alone knows it has nothing to do but wait for the world. Only the cross/open/close steps of `leg`
-	// missions (the fitted domain); the clock must already be on THIS step (it learns a new step one pass late).
+	// Stall give-up (stall_giveup.h): fail a leg mission's door step once waiting is no longer worth it.
+	// The clock must already be tracking this step; stake comes from Mission::replan_s (absent => G = 0, stake = V).
 	{
 		const std::string prog = w_.interpreter_.progress();
-		// The stake is the CALLER's: Mission::replan_s (absent = it does not replan ⇒ G = 0, stake = the leg's V).
 		if (const auto d = rc::stall::check(w_.stall_clock_, w_.interpreter_.title(), op, prog.substr(0, prog.find('|')),
 		                                    hold_clock_ms(), rc::stall::Hazard::measured(),
 		                                    rc::stall::at_stake_s(w_.interpreter_.replan_s()));
 		    d.has_value())
 		{
-			const auto rp = w_.interpreter_.replan_s();   // N7: say where the stake came from
+			const auto rp = w_.interpreter_.replan_s();
 			std::println("[why] GIVE UP {} — {} · {} · stake {:.2f} s ({})", rc::why::cause_name(w_.stall_clock_.cause()),
 			             d->reason, w_.stall_clock_.detail(), d->stake_s,
 			             rp.has_value() ? std::format("mission replan {} s", *rp) : std::string("no replan: G = 0, stake = V"));
@@ -338,15 +324,14 @@ LeafStatus SpecificWorker::MissionHost::poll(const rc::mission::Step &leaf)
 		// the look-ahead may resolve late (the next door is in a room not yet known): keep trying until it does
 		if (not door_.empty() and w_.session_.door_passage().view().door == door_ and not w_.session_.door_passage().next_goal().has_value())
 			if (const auto ng = next_goal_of(leaf); ng.has_value()) w_.session_.door_passage().set_next_goal(ng);
-		// `cross new` / `cross <room>` name a RELATION, not a node: if the door it resolved to leaves the graph before the
-		// crossing (door_concept removed it for absence — recog_try26 leg 3: phantom door_12 removed, the passage then waited
-		// 600 s for a door that no longer existed), drop the passage and resolve the relation again.
+		// If a door resolved from a relation (`cross new` / `cross <room>`) leaves the graph while still
+		// on the near side (Approach/Open), drop the passage and re-resolve the relation while exploring.
+		// Never do this once crossing through: door_concept recreates the door on the far side, possibly
+		// before room_concept switches the room.
 		if (const Ref ref = *leaf.ref("door"); rc::relation_of(ref) != rc::DoorRelationKind::None and not door_.empty()
-		    and w_.G != nullptr and not w_.G->get_node(door_).has_value()
+		    and w_.G != nullptr and not w_.G->has_node(door_)
 		    and (w_.session_.door_passage().view().step == rc::DoorPassage::Step::Approach
 		         or w_.session_.door_passage().view().step == rc::DoorPassage::Step::Open))
-		    // only while still on the NEAR side: once the passage drives THROUGH, door_concept re-makes the door on the far
-		    // side — possibly before room_concept switches the room (recog_try31 leg 2), so the room is no witness
 		{
 			std::println("[mission] step {} ({} {}): '{}' left the graph before the crossing — resolving '{}' again", leaf.id, op,
 			             ref.name, door_, ref.name);
@@ -358,24 +343,18 @@ LeafStatus SpecificWorker::MissionHost::poll(const rc::mission::Step &leaf)
 		}
 		const auto v = w_.session_.door_passage().view();
 		if (v.door != door_ or v.step == rc::DoorPassage::Step::Idle) return {.state = LeafState::Failed, .detail = "abandoned"};
-		// a FAILED passage ends Done too (finish()): it is a failure, not a success (Live fix 3: a ruled-out look)
+		// A failed passage also ends at Step::Done (via finish()); check v.failed before Step::Done.
 		if (v.failed) return {.state = LeafState::Failed, .detail = v.last_outcome.empty() ? std::string("failed") : v.last_outcome};
 		if (v.step == rc::DoorPassage::Step::Done)
 		{
-			// ★ LA1: THE ENTRY LOOK RUNS BEFORE THE CROSS IS SUCCEEDED (fix round 1). The leg's next step (the close behind) and the
-			//   next leg the tour issues on completion wait for it: a short in-place turn over what the crossing's driving did not
-			//   face (controller_session.cpp "LA1: THE ROOM LOOK"). It ends by itself (geometric completion, no progress, or a full
-			//   turn) or yields to anything that cancels its turn; either way the cross then completes as before.
+			// Run the entry look before marking a cross Succeeded so subsequent steps wait for it.
 			if (op == "cross")
 			{
 				w_.owe_entry_look("mission cross");
 				if (w_.step_entry_look("mission cross")) return {};
 			}
-			// ★ A NEW ROOM IS SURVEYED BEFORE IT IS LEFT (user 2026-10-31: "until the room is established the robot must follow
-			//   the affordances drawn by the epistemic planner"). pingpong13 leg 1 stood 18 s in the provisional room_2 and
-			//   left it unpromoted; ltsm archived that half-seen layout and every re-entry relocalised against it. So a cross
-			//   that lands in a PROVISIONAL room ends only when room_concept promotes it; meanwhile the room is explored —
-			//   the selector free to take room_concept's epistemic affordances (afford_room), as `explore <room>`.
+			// If a cross lands in a provisional room, keep exploring on room_concept's epistemic
+			// affordances until room_concept promotes it before completing the cross.
 			const auto &gs = w_.world_model_.graph_state();
 			if (op == "cross" and w_.G != nullptr and gs.room_id != 0 and rc::room::is_proto(*w_.G, gs.room_id))
 			{
@@ -396,7 +375,7 @@ LeafStatus SpecificWorker::MissionHost::poll(const rc::mission::Step &leaf)
 		}
 		// A hand-back of the APPROACH is not a failure: door_concept re-sites it; wait for the re-offer (ApproachHold).
 		const bool on_approach = v.step == rc::DoorPassage::Step::Approach;
-		const bool present = on_approach and w_.G != nullptr and w_.G->get_node("aff_" + door_ + "_approach").has_value();
+		const bool present = on_approach and w_.G != nullptr and w_.G->has_node("aff_" + door_ + "_approach");
 		switch (approach_hold_.check(on_approach, v.attempts, present, v.step_state == "executing", hold_clock_ms(),
 		                                  std::uint64_t(std::max(0.0, leaf.number("budget_s").value_or(0.0)) * 1000.0)))
 		{
@@ -522,9 +501,8 @@ std::optional<rc::mission::Pose> SpecificWorker::MissionHost::pose()
 	return rc::mission::Pose{.room = gs.room_name, .x = p->pos.x(), .y = p->pos.y(), .yaw = p->theta};
 }
 
-// ★ WHERE THE ROBOT PHYSICALLY IS, not the identity resolver's room (final review I1): right after a crossing ltsm's
-//   `current` may still name the room just left while the robot stands in the new proto-room. `bind` latching the old
-//   room would send a later `explore $next` back through the door. Same rule as the chat's report (room_resolve.h).
+// Return the room where the robot physically is (room_resolve.h physical_room_name), not ltsm's
+// identity room, so `bind` right after a crossing latches the new proto-room instead of the room left.
 std::optional<std::string> SpecificWorker::MissionHost::current_room()
 {
 	const std::string here = rc::room::physical_room_name(*w_.G);
@@ -558,29 +536,25 @@ std::optional<double> SpecificWorker::MissionHost::eval(const rc::mission::Pred 
 
 std::vector<std::string> SpecificWorker::MissionHost::matches(const rc::mission::Pred &p)
 {
-	// seen(what): `what` names a class (chair) or a node (chair_34). The interpreter turns "present now and not when
-	// the step started" into an appearance; here only who is there now (spec 2026-11-14 triggers-and-conditionals).
+	// seen(what): match a class subtype or node name among currently present object and person nodes.
 	std::vector<std::string> out;
 	const auto what = p.refs.find("what");
 	if (p.name != "seen" or what == p.refs.end() or w_.G == nullptr) return out;
 	for (const auto &n : w_.G->get_nodes_by_type("object"))
 		if (n.name() == what->second.name or w_.G->get_attrib_by_name<object_subtype_att>(n).value_or(std::string{}) == what->second.name)
 			out.push_back(n.name());
-	// people are nodes of type "person" (human_concept), their class is "person" (final review F4: seen(person) never fired)
-	for (const auto &n : w_.G->get_nodes_by_type("person"))
+	// Include "person" nodes (human_concept) so seen(person) and seen(person_N) both match.
+	for (const auto &n : w_.G->get_nodes_info_by_type("person"))
 		if (n.name() == what->second.name or what->second.name == "person") out.push_back(n.name());
 	return out;
 }
 
 bool SpecificWorker::MissionHost::interruptible(const rc::mission::Step &leaf, bool restart)
 {
-	// A passage restarts at Approach (controller_door_passage.h start()): from the doorway that drives the robot back out
-	// and can write the exit fact twice. So a watch's reaction waits until the passage has ended or has not got past it.
-	// At Done (final review F1) a RESTART is refused: the interpreter tends watches before it polls the leaf, so a moving
-	// reaction would cancel a cross that has already succeeded and restart it from the far side; it runs after the next
-	// poll ends the leaf. A cancel WITHOUT a restart (a stop watch) goes through at Done (room re-review): the exit fact
-	// is written and there is nothing to undo, so "stop at a bottle" does not wait through a provisional-room survey.
-	// Known limitation: a moving continue reaction does wait through that survey.
+	// A door passage restarts at Approach, so disallow interrupting once past Approach. At Step::Done,
+	// refuse restart (so a watch does not cancel and re-run a finished cross from the far side), but
+	// allow non-restarting cancel (e.g. a stop watch) without waiting through a provisional-room survey.
+	// Known limitation: a moving continue reaction waits through that survey.
 	if (leaf.op != "cross" and leaf.op != "open" and leaf.op != "close") return true;
 	using PS = rc::DoorPassage::Step;
 	const auto step = w_.session_.door_passage().view().step;
@@ -667,12 +641,12 @@ std::vector<rc::DoorFacts> SpecificWorker::door_facts()
 		if (not door.has_value()) continue;
 		rc::DoorFacts f{.name = name};
 		for (const auto &e : DSR::DSRGraph::get_node_edges_by_type(door.value(), "RT"))
-			if (const auto child = G->get_node(e.to()); child.has_value() and child->name().starts_with("recall_"))
+			if (const auto child = G->get_node_info(e.to()); child.has_value() and child->name().starts_with("recall_"))
 				f.recall_rooms.insert(child->name().substr(7));
 		for (const auto &e : G->get_edges_to_id(door->id()))
 			if (e.type() == "match") f.has_match = true;
 		f.crossed = rc::exit_fact::is_crossed_face(*G, door->id());
-		if (G->get_node(rc::DoorPassage::look_name(name)).has_value()) door_looked_.insert(name);
+		if (G->has_node(rc::DoorPassage::look_name(name))) door_looked_.insert(name);
 		f.looked = door_looked_.contains(name);
 		f.open = G->get_attrib_by_name<door_open_prob_att>(door.value()).value_or(-1.f) >= 0.5f;
 		if (robot_T.has_value() and inner_eigen_api_)
@@ -689,7 +663,7 @@ bool SpecificWorker::robot_in_named_room(const std::string &name)
 	const auto &gs = world_model_.graph_state();
 	std::optional<std::uint64_t> live;
 	if (G != nullptr)
-		if (const auto n = G->get_node(name); n.has_value()) live = n->id();
+		if (const auto n = G->get_node_info(name); n.has_value()) live = n->id();
 	return rc::robot_in_room(gs.room_id, gs.room_name, gs.room_aliases, live, name);
 }
 
@@ -702,7 +676,7 @@ std::expected<std::string, std::string> SpecificWorker::resolve_door(const rc::m
 		if (rc::relation_of(r) == rc::DoorRelationKind::Room)
 		{
 			rc::RoomAliases ids = world_model_.graph_state().room_aliases;
-			for (const auto &n : G->get_nodes_by_type("room")) ids[n.name()] = n.id();
+			for (const auto &n : G->get_nodes_info_by_type("room")) ids[n.name()] = n.id();
 			rc::expand_recalls(expanded, ids, r.name);   // recall_<old name> or recall_<new name> of the same room
 		}
 		if (const auto door = rc::pick_door(r, expanded); door.has_value()) return *door;
@@ -710,8 +684,8 @@ std::expected<std::string, std::string> SpecificWorker::resolve_door(const rc::m
 	}
 	if (r.kind == Ref::Kind::Node)
 	{
-		// Live fix 3: a remembered door (door_concept offers aff_door_look_<door>) resolves — the passage starts with the look
-		if (not G->get_node(r.name).has_value() and not rc::DoorPassage::look_available(*G, r.name))
+		// Accept a remembered door if door_concept offers its look affordance (passage starts with the look).
+		if (not G->has_node(r.name) and not rc::DoorPassage::look_available(*G, r.name))
 			return std::unexpected(std::format("door '{}' is not in the graph", r.name));
 		return r.name;
 	}
@@ -722,7 +696,7 @@ std::expected<std::string, std::string> SpecificWorker::resolve_door(const rc::m
 	const auto passage = G->get_node(r.name);
 	if (not passage.has_value()) return std::unexpected(std::string("passage_unresolved"));
 	for (const auto &e : DSR::DSRGraph::get_node_edges_by_type(passage.value(), "match"))
-		if (const auto door = G->get_node(e.to()); door.has_value() and rc::world::room_of(*G, door->id()) == gs.room_id)
+		if (const auto door = G->get_node_info(e.to()); door.has_value() and rc::world::room_of(*G, door->id()) == gs.room_id)
 			return door->name();
 	return std::unexpected(std::string("passage_unresolved"));
 }
@@ -928,7 +902,7 @@ void SpecificWorker::service_journal()
 	if (journal_.dirty() and journal_node_.publish(*G, journal_.to_wire())) journal_.clear_dirty();
 }
 
-// ════ EXPLORATION TOUR (exploration_drive.h; spec docs/superpowers/specs/2026-11-05-exploration-tour-design.md) ════
+// ════ EXPLORATION TOUR (exploration_drive.h) ════
 
 void SpecificWorker::set_explore_tour(bool on)
 {
@@ -955,26 +929,23 @@ void SpecificWorker::set_explore_tour(bool on)
 std::string SpecificWorker::entry_mirror_of(const std::string &crossed)
 {
 	if (G == nullptr) return {};
-	const auto d = G->get_node(crossed);
+	const auto d = G->get_node_info(crossed);
 	if (not d.has_value()) return {};
-	for (const auto &n : G->get_nodes_by_type("door"))
+	for (const auto &n : G->get_nodes_info_by_type("door"))
 		if (n.name() != crossed and rc::exit_fact::twin_of(*G, n.id()) == d->id()) return n.name();
 	for (const auto &e : G->get_edges_to_id(d->id()))
 		if (e.type() == "match")
 			if (const auto p = G->get_node(e.from()); p.has_value() and p->name().starts_with("passage_"))
 				for (const auto &m : DSR::DSRGraph::get_node_edges_by_type(p.value(), "match"))
-					if (const auto other = G->get_node(m.to()); other.has_value() and other->name() != crossed) return other->name();
+					if (const auto other = G->get_node_info(m.to()); other.has_value() and other->name() != crossed) return other->name();
 	return {};
 }
 
 std::vector<rc::explore::DoorCand> SpecificWorker::explore_doors(const std::string &topo_json)
 {
 	std::set<std::string> remembered = rc::topo::crossed_doors(topo_json);
-	// ★ A DOOR IS CROSSED BY ITS PASSAGE, NOT BY ITS NAME (clean52, 2026-11-11): re-entering the bathroom left TWO live door nodes on
-	//   one opening — door_3 (restored by name from door_concept's identity table) and door_5 (the face made for the doorway just
-	//   crossed). ltsm matched door_5 to passage_1 (crossed) at 228 s, but the topology names ONE live door per passage (door_3), so
-	//   door_5 read uncrossed: the drive crossed DOOR_0 four times (88, 227, 551, 892 s) and the tour took 1078 s. Every live door
-	//   joined by a `match` edge to a live passage node the LTSM remembers as crossed is that crossed passage.
+	// Mark every live door linked by a `match` edge to a crossed LTSM passage as crossed (handles
+	// duplicate live door nodes on the same opening).
 	if (const auto topo = rc::topo::decode_topology(topo_json); topo.has_value())
 		for (const auto &tp : topo->passages)
 		{
@@ -984,13 +955,13 @@ std::vector<rc::explore::DoorCand> SpecificWorker::explore_doors(const std::stri
 			for (const auto &e : DSR::DSRGraph::get_node_edges_by_type(pn.value(), "match"))
 				for (const auto id : {e.from(), e.to()})
 					if (id != pn->id())
-						if (const auto d = G->get_node(id); d.has_value()) remembered.insert(d->name());
+						if (const auto d = G->get_node_info(id); d.has_value()) remembered.insert(d->name());
 		}
 	std::vector<rc::explore::DoorCand> doors;
 	for (const auto &f : door_facts())
 	{
 		const double p_exists = [&] { const auto n = G->get_node(f.name); return n.has_value() ? rc::explore::door_exists_p(G->get_attrib_by_name<obj_exist_prob_att>(n.value())) : 0.0; }();
-		doors.push_back({.door = f.name, .found = G->get_node("aff_" + f.name + "_approach").has_value(),
+		doors.push_back({.door = f.name, .found = G->has_node("aff_" + f.name + "_approach"),
 		                 .crossed = f.crossed or remembered.contains(f.name), .dist_m = f.dist, .p_exists = p_exists,
 		                 .evidence = explore_evidence(f.name)});
 	}
@@ -999,7 +970,7 @@ std::vector<rc::explore::DoorCand> SpecificWorker::explore_doors(const std::stri
 
 rc::explore::DoorEvidence SpecificWorker::explore_evidence(const std::string &door)
 {
-	// exploration_drive.h DoorEvidence: the door's DISCRETE belief — a failed door is retried only once this changes (clean58)
+	// Discrete door belief (DoorEvidence): a failed door is retried only once this changes.
 	const auto n = G->get_node(door);
 	return {.node_id = n.has_value() ? n->id() : 0,
 	        .exists_map = n.has_value() and rc::explore::door_believed(G->get_attrib_by_name<obj_exist_prob_att>(n.value())),
@@ -1020,9 +991,8 @@ void SpecificWorker::service_explore_tour()
 	std::string topo_json;
 	if (const auto t = G->get_node("ltsm_topology"); t.has_value())
 		if (const auto j = G->get_attrib_by_name<ltsm_topology_att>(t.value()); j.has_value()) topo_json = j.value();
-	// A CROSSING WITHDRAWN (clean16, 2026-11-09): the room this cycle is the room the last crossing went into (same id) under the name of the
-	// room it came from: recognition concluded the robot never left. The door is failed there, the false room forgotten, and the drive
-	// goes on: nothing here waits for a room or a polygon.
+	// Crossing withdrawn: same room id renamed back to the room we came from (recognition concluded
+	// the robot never left). Fail the door, forget the false room, and continue.
 	if (explore_last_cross_.has_value())
 	{
 		if (gs.room_id != explore_last_cross_->into_id) explore_last_cross_.reset();
@@ -1036,17 +1006,12 @@ void SpecificWorker::service_explore_tour()
 			std::println("[explore-tour] the crossing through '{}' was withdrawn: still in '{}', door failed, the drive goes on", c.door, c.from_room);
 		}
 	}
-	// the passage the drive started: crossed (into a new room), failed, or abandoned
+	// Capture the mirror face while the old face still lives in the graph.
 	if (not explore_in_flight_.empty() and explore_mirror_.empty())
-		explore_mirror_ = entry_mirror_of(explore_in_flight_);   // while the old face still lives (final review I2)
-	// the in-flight door's node VANISHED before the crossing (explore_tour8: door_concept's existence removed door_3 under a
-	// misassociated mask; the passage then waited for ever for affordances of a node that no longer existed). A door that
-	// is gone cannot be crossed: retarget the passage to the live door now standing for the same passage, else end it as a
-	// failure so the drive decides again (a failed Return ends in a logged Stuck, never a loop).
-	// ... or when the door is still there but worth exactly nothing (P = 0: door_value 0). A door with 0 < P < 1 is NOT cancelled: the
-	// passage continues unless another door's door_value is strictly better (reconsider, below) — the one rule of choosing, continuing
-	// and holding. A phantom is ended by the model: door_concept's failed opens lower P until it deletes the node (the vanished
-	// branch: note_failed, node_id 0), after which Return / Done are reachable (test_exploration_drive: phantom decays and is deleted).
+		explore_mirror_ = entry_mirror_of(explore_in_flight_);
+	// If the in-flight door vanishes or reaches P(exists) == 0 before crossing, retarget to the
+	// passage's live door if one exists, otherwise fail it so the drive decides again. Doors with
+	// 0 < P < 1 continue unless reconsider() finds a strictly better door.
 	const auto in_flight_node = explore_in_flight_.empty() ? std::nullopt : G->get_node(explore_in_flight_);
 	const bool in_flight_disbelieved = in_flight_node.has_value()
 	                                   and rc::explore::door_exists_p(G->get_attrib_by_name<obj_exist_prob_att>(in_flight_node.value())) <= 0.0;
@@ -1060,7 +1025,7 @@ void SpecificWorker::service_explore_tour()
 		passage.stop();
 		explore_in_flight_.clear();
 		explore_mirror_.clear();
-		if (not in_flight_disbelieved and live.has_value() and G->get_node(*live).has_value()
+		if (not in_flight_disbelieved and live.has_value() and G->has_node(*live)
 		    and start_door_passage(*live, rc::DoorPassage::Step::Cross, "explore", /*then_affordances=*/true).accepted)
 		{
 			explore_in_flight_ = *live;
@@ -1076,9 +1041,8 @@ void SpecificWorker::service_explore_tour()
 			                                                                    : "vanished before the crossing and no live door stands for its passage — failed");
 		}
 	}
-	// a door found AFTER a Return was decided supersedes it while the Return has not committed to its doorway (explore_tour11:
-	// room_3 promoted, the drive returned 0.2 s later, DOOR_0 born 2.6 s after that while the robot drove to the entry door)
-	// (the same rule for a door in flight: another door supersedes it only when its door_value is strictly greater)
+	// While still in Look or Approach, allow a newly discovered or strictly higher-value door to
+	// supersede the in-flight passage (including an uncommitted Return).
 	if (not explore_in_flight_.empty() and gs.room_name == explore_from_room_)
 		if (const auto st = passage.view().step; st == rc::DoorPassage::Step::Look or st == rc::DoorPassage::Step::Approach)
 			if (const auto late = explore_drive_->reconsider(gs.room_name, explore_in_flight_, explore_doors(topo_json), explore_in_flight_return_); late.has_value())
@@ -1108,7 +1072,7 @@ void SpecificWorker::service_explore_tour()
 		const bool ended = v.door != explore_in_flight_ or v.step == rc::DoorPassage::Step::Idle or v.step == rc::DoorPassage::Step::Done;
 		if (ended and not passage.active())
 		{
-			// the CROSSING is the room switch: explore_tour4 crossed into room_2 and the passage still ended `cross_unreachable`
+			// A room switch counts as crossed even if the passage itself ended with an error.
 			const bool crossed = gs.room_name != explore_from_room_ or (v.door == explore_in_flight_ and v.step == rc::DoorPassage::Step::Done and not v.failed);
 			if (crossed)
 			{
@@ -1122,7 +1086,7 @@ void SpecificWorker::service_explore_tour()
 					explore_last_cross_ = ExploreLastCross{.door = explore_in_flight_, .entry = entry, .from_room = explore_from_room_, .into_room = gs.room_name, .into_id = gs.room_id};
 				std::println("[explore-tour] entered '{}' through '{}' (entry door '{}')", gs.room_name, explore_in_flight_,
 				             entry.empty() ? "not resolved yet — no guess" : entry);
-				owe_entry_look("explore-tour");   // LA1: the look runs before the drive's next decision (below)
+				owe_entry_look("explore-tour");   // run entry look before the drive's next decision
 			}
 			else
 			{
@@ -1138,31 +1102,25 @@ void SpecificWorker::service_explore_tour()
 			session_.mission().set_mode(rc::DriveMode::AffordancesOnly);
 		}
 	}
-	// ★ LA1: THE ENTRY LOOK RUNS BEFORE THE DRIVE DECIDES (fix round 1). Right after a crossing, with no passage in flight: while
-	//   its in-place turn owns the base the drive takes no decision (no door choice, Return or hold changes); it ends by itself or
-	//   yields (anything that cancels its turn), and the drive decides on the next poll. The room's MaxRoomS clock keeps running.
+	// Run the post-crossing entry look before taking the next explore-tour decision (MaxRoomS keeps running).
 	if (explore_in_flight_.empty() and not passage.active() and step_entry_look("explore-tour")) return;
-	// an entry face not resolved at the crossing: the LTSM summary names the passage's face in view once it catches up
+	// Resolve a pending entry face from the LTSM passage summary once it catches up.
 	if (explore_in_flight_.empty() and not explore_pending_crossed_.empty())
 	{
 		if (explore_pending_room_ != gs.room_name) explore_pending_crossed_.clear();
-		else if (const auto e = rc::topo::live_door_for(topo_json, explore_pending_crossed_); e.has_value() and G->get_node(*e).has_value())
+		else if (const auto e = rc::topo::live_door_for(topo_json, explore_pending_crossed_); e.has_value() and G->has_node(*e))
 		{
 			explore_drive_->note_entered(gs.room_name, *e, now_s);
 			std::println("[explore-tour] entry door of '{}' resolved from the LTSM passage: '{}'", gs.room_name, *e);
 			explore_pending_crossed_.clear();
 		}
 	}
-	// no decision until the face just come in by is known (explore_tour5: back in room_1 the drive decided in the cycle it entered
-	// and chose door_4, the mirror of the doorway just crossed — the twin edge's old face was gone and the LTSM not caught up).
-	// Bounded by the same flagged room limit: an entry never resolved stops holding the drive after MaxRoomS.
+	// Wait for the entry face to resolve before deciding (so the drive does not immediately pick the
+	// mirror of the door just crossed), bounded by the flagged room limit (explore_max_room_s).
 	if (not explore_pending_crossed_.empty() and explore_pending_room_ == gs.room_name
 	    and now_s - explore_pending_since_s_ < params.explore_max_room_s)
 		return;
-	// a recognition proposal is being judged: this room may be about to become a remembered one (explore_tour6 decided a Return
-	// under the provisional name room_3 while ltsm proposed it was room_1) — no decision until the verdict
-	// Only while it is PENDING: ltsm keeps an accepted proposal node until the robot leaves the room (explore_tour7 held for
-	// 12 min after "ACCEPTED: room_4 adopted as r2_room_2"); room_concept writes state accepted | rejected (room_proposal.h).
+	// Hold decisions while a room_proposal is pending (not accepted/rejected) so room identity settles first.
 	bool proposal_settled = false;
 	for (const auto &n : G->get_nodes_by_type("metaconcept"))
 		if (G->get_attrib_by_name<object_subtype_att>(n).value_or(std::string{}) == "room_proposal")
@@ -1170,15 +1128,14 @@ void SpecificWorker::service_explore_tour()
 			if (G->get_attrib_by_name<state_att>(n).value_or(std::string("pending")) == "pending") return;
 			proposal_settled = true;
 		}
-	// ... and BEFORE there is a proposal (clean13): back in R1, still the provisional room_5, the drive decided a Return 1 s before ltsm proposed room_1, and the
-	// robot left R1 for the bedroom while the graph said R1. While recognition's best explanation of this room is a remembered room, the room's identity is
-	// open: no decision. A room recognition says is new is not held. Bounded by the same flagged room limit.
+	// Also hold before any proposal appears while recognition leans toward a known room, bounded by
+	// the flagged room limit (explore_max_room_s).
 	if (not proposal_settled and explore_drive_->within_room_time(gs.room_name, now_s))
 		if (const auto rec = G->get_node("recognition"); rec.has_value())
 			if (const auto post = G->get_attrib_by_name<recog_posterior_att>(rec.value());
 			    post.has_value() and rc::explore::recognition_leans_known(post->get()))
 				return;
-	// the operator's and missions' orders come first (final review I1): no decision while either holds the base
+	// Operator and mission orders take precedence over explore-tour decisions.
 	if (interpreter_.state() == rc::mission::Interpreter::State::Running or session_.approach_order().active()) return;
 	// the drive's inputs
 	const auto doors = explore_doors(topo_json);
@@ -1192,10 +1149,8 @@ void SpecificWorker::service_explore_tour()
 	for (const auto &r : explore_drive_->take_retried())
 		std::println("[explore-tour] {}: NEW EVIDENCE about '{}' (re-born, its existence MAP flipped, or door_concept now offers its "
 		             "open/cross) — its failed passage no longer excludes it", gs.room_name, r);
-	// ★ AFTER A FAILED PASSAGE, SAY WHAT THE ROBOT DOES NEXT (clean58: owner "we cannot leave the robot stuck as a dumbfounded staring at
-	//   a phantom door"). A decision with a door is logged below; no decision means the drive is holding its leave for an open question
-	//   (a door coming, an undecided candidate, a remembered door unseen) — the base is with the affordances meanwhile: afford_room and
-	//   door_concept's looks (aff_door_look_place_<key>) compete, so the robot keeps exploring the room.
+	// Log the next action after a failed passage (either a new door decision, or room exploration via
+	// AffordancesOnly while an open question keeps the drive in this room).
 	if (not explore_after_failure_.empty() and not passage.active())
 	{
 		const std::string failed = std::exchange(explore_after_failure_, std::string{});
@@ -1212,8 +1167,7 @@ void SpecificWorker::service_explore_tour()
 	}
 	if (d.cause != rc::explore::Cause::Stuck) explore_stuck_room_.clear();
 	if (d.cause == rc::explore::Cause::None) return;
-	// STUCK is a state the drive waits out, not an end (clean58): logged once per room, the drive stays on, the base stays with the
-	// affordances (the room's exploration and door looks), and new evidence about the failed way back lifts it (DoorEvidence).
+	// Stuck keeps the drive active in AffordancesOnly (logged once per room) until new DoorEvidence lifts it.
 	if (d.cause == rc::explore::Cause::Stuck and explore_stuck_room_ == gs.room_name) return;
 	// the record (one row per decision) + one line
 	std::string cands;
@@ -1241,9 +1195,9 @@ void SpecificWorker::service_explore_tour()
 	}
 	if (d.door.has_value())
 	{
-		// a door name goes stale when its room is left and re-entered (final review C1): the passage's live door now
+		// Resolve a stale door name (after leaving and re-entering a room) to its passage's current live door.
 		std::string door = *d.door;
-		if (not G->get_node(door).has_value())
+		if (not G->has_node(door))
 			if (const auto live = rc::topo::live_door_for(topo_json, door); live.has_value())
 			{
 				std::println("[explore-tour] '{}' is gone; its passage's live door is '{}'", door, *live);

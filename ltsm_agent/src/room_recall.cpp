@@ -200,7 +200,7 @@ int RoomRecall::step()
         std::string name = mroom->name();
         if (const auto us = name.find('_'); name.starts_with('r') and us != std::string::npos) name = name.substr(us + 1);
         // Already live (we are in it, or it was never evicted): nothing to recall.
-        if (live_->get_node(name).has_value()) { skip(door, std::format("the room behind ('{}') is live", name)); continue; }
+        if (live_->has_node(name)) { skip(door, std::format("the room behind ('{}') is live", name)); continue; }
 
         const auto px = mem_->get_attrib_by_name<delimiting_polygon_x_att>(mroom.value());
         const auto py = mem_->get_attrib_by_name<delimiting_polygon_y_att>(mroom.value());
@@ -285,7 +285,7 @@ int RoomRecall::step()
         if (wanted.contains(it->first)) { ++it; continue; }
         // The door no longer holds it, but another door does (the recall moved): only the stale ownership goes, not the node.
         if (wanted_recalls.contains(it->second)) { it = owned_.erase(it); continue; }
-        if (const auto n = live_->get_node(it->second); n.has_value())
+        if (const auto n = live_->get_node_info(it->second); n.has_value())
         {
             qInfo().noquote() << QString::fromStdString(std::format("[recall] {} retired", n->name()));
             live_->delete_node(it->second);
@@ -304,7 +304,7 @@ std::uint64_t RoomRecall::post_startup(const std::string &live_room)
         return 0;
     };
     const std::string rname = "recall_" + live_room;
-    if (const auto existing = live_->get_node(rname); existing.has_value())
+    if (const auto existing = live_->get_node_info(rname); existing.has_value())
         return startup_id_ = existing->id(), startup_room_ = live_room, startup_id_;
 
     // the remembered room: memory r<k>_<live_room> with room_id k (RoomEviction::remembered's rule)
@@ -351,7 +351,7 @@ void RoomRecall::step_startup()
     if (startup_id_ == 0) return;
     const auto cur = rc::room::current_room_node(*live_);
     if (not cur.has_value() or cur->name() == startup_room_) return;
-    if (const auto n = live_->get_node(startup_id_); n.has_value())
+    if (const auto n = live_->get_node_info(startup_id_); n.has_value())
     {
         qInfo().noquote() << QString::fromStdString(std::format("[warm] start-up recall {} retired: the robot is in {}", n->name(), cur->name()));
         live_->delete_node(startup_id_);

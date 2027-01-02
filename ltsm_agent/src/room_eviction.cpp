@@ -305,7 +305,7 @@ bool RoomEviction::copy_subtree(std::uint64_t live_id, std::uint64_t mem_parent_
         map[item.live_id] = mem_id.value();
         ++out.nodes_copied;
 
-        if (auto parent = mem_->get_node(item.mem_parent); parent.has_value())
+        if (auto parent = mem_->get_node_info(item.mem_parent); parent.has_value())
         {
             auto edge = DSR::Edge::create<RT_edge_type>(item.mem_parent, mem_id.value(), item.edge_attrs);
             if (mem_->insert_or_assign_edge(std::move(edge))) ++out.edges_copied;
@@ -667,7 +667,7 @@ Outcome RoomEviction::evict(const Candidate &cand)
     // ── 2. COPY THE OLD ROOM'S SUBTREE ─────────────────────────────────────────────────────────
     // It hangs off whatever memory already holds: the stub a previous eviction left for this room
     // (keeping that edge, which carries the seam measured back then), or root for the first one.
-    const auto mem_root = mem_->get_node("root");
+    const auto mem_root = mem_->get_node_info("root");
     if (not mem_root.has_value()) { out.reason = "memory graph has no root"; return out; }
 
     // ★ EVERY ROOM HANGS FROM ROOT (2026-10-12, user decision). Memory used to chain the rooms (root → r1_room_1 →
@@ -696,7 +696,7 @@ Outcome RoomEviction::evict(const Candidate &cand)
     // ── 3. THE NEW ROOM, ALSO UNDER ROOT ───────────────────────────────────────────────────────
     // Born with the new room's geometry as it stands now and FILLED, not duplicated, when that room is itself
     // evicted.
-    const auto new_room_live = live_->get_node(cand.new_room_id);
+    const auto new_room_live = live_->get_node_info(cand.new_room_id);
     if (not new_room_live.has_value()) { out.reason = "the new room vanished mid-eviction"; return out; }
 
     // ★ THE ROOM'S STRUCTURE, not only a stub: after a PROMOTION the old room is deleted from the live graph
@@ -706,7 +706,7 @@ Outcome RoomEviction::evict(const Candidate &cand)
     IdMap new_map;
     if (new_held)
     {   // read-only twin: not copied into; only its id is read (door faces already in it are matched below)
-        if (const auto held_twin = mem_->get_node(new_prefix + cand.new_room_name); held_twin.has_value())
+        if (const auto held_twin = mem_->get_node_info(new_prefix + cand.new_room_name); held_twin.has_value())
             out.mem_new_room_id = held_twin->id();
     }
     else
@@ -816,7 +816,7 @@ Outcome RoomEviction::evict(const Candidate &cand)
                         for (const auto &dw : passages())
                             for (const auto &e : DSR::DSRGraph::get_node_edges_by_type(dw, "match"))
                             {
-                                const auto f = mem_->get_node(e.to());
+                                const auto f = mem_->get_node_info(e.to());
                                 if (not f.has_value() or f->id() == mem_face->second or not is_descendant(f->id(), mroom)) continue;
                                 const auto there = mie->get_transformation_matrix(mroom, f->name());
                                 if (not there.has_value()) continue;
@@ -825,7 +825,7 @@ Outcome RoomEviction::evict(const Candidate &cand)
                             }
                     if (stale_face != 0)
                     {
-                        const auto stale = mem_->get_node(stale_face);
+                        const auto stale = mem_->get_node_info(stale_face);
                         qInfo().noquote() << QString::fromStdString(std::format(
                             "[eviction] {} is the hole memory already knows as {} ({:.2f} m apart) — same passage, face replaced",
                             face_name, stale.has_value() ? stale->name() : std::string("?"), best_d));
@@ -856,14 +856,14 @@ Outcome RoomEviction::evict(const Candidate &cand)
                                 mem_->delete_node(e.to());
                     }
                 if (doorway_id == 0) doorway_id = mint_passage(live_name);
-                if (const auto dwn = mem_->get_node(doorway_id); dwn.has_value() and not live_name.empty() and dwn->name() != live_name)
+                if (const auto dwn = mem_->get_node_info(doorway_id); dwn.has_value() and not live_name.empty() and dwn->name() != live_name)
                     qWarning().noquote() << QString::fromStdString(std::format(
                         "[eviction] ⚠ the crossed hole is {} in memory but its live passage is {} — memory's name stands",
                         dwn->name(), live_name));
 
                 if (doorway_id != 0)
                 {
-                    if (const auto dwn = mem_->get_node(doorway_id); dwn.has_value())
+                    if (const auto dwn = mem_->get_node_info(doorway_id); dwn.has_value())
                         out.mem_doorway = dwn->name();
                     // match → each face of the hole, one per room. No `exit` edge (removed 2026-10-12): the room
                     // a face belongs to is its RT ancestor, so the two faces already name both rooms, and "exit"
@@ -891,7 +891,7 @@ Outcome RoomEviction::evict(const Candidate &cand)
                     {
                         auto m2 = DSR::Edge::create<match_edge_type>(doorway_id, nf->second);
                         mem_->insert_or_assign_edge(std::move(m2));
-                        if (const auto nn = mem_->get_node(nf->second); nn.has_value())
+                        if (const auto nn = mem_->get_node_info(nf->second); nn.has_value())
                             out.mem_door_new = nn->name();
                     }
 
@@ -902,7 +902,7 @@ Outcome RoomEviction::evict(const Candidate &cand)
                     //   had two room_1 faces, recall took room_1 as the room behind room_1's own door (no recall_room_2),
                     //   and the seam composed the turned face without its π (room_2 drawn over room_1).
                     std::vector<DSR::Node> new_room_faces;
-                    if (const auto nroom = mem_->get_node(out.mem_new_room_id); nroom.has_value())
+                    if (const auto nroom = mem_->get_node_info(out.mem_new_room_id); nroom.has_value())
                         if (const auto dwn = mem_->get_node(doorway_id); dwn.has_value())
                             for (const auto &e : DSR::DSRGraph::get_node_edges_by_type(dwn.value(), "match"))
                                 if (const auto f = mem_->get_node(e.to()); f.has_value() and is_descendant(f->id(), nroom->name()))
@@ -944,10 +944,10 @@ Outcome RoomEviction::evict(const Candidate &cand)
                                     return p.id() != doorway_id and mem_->get_edge(p.id(), id, "match").has_value(); }); };
                             std::string fname = new_prefix + chosen->name() + std::string(kDerivedFaceSuffix);
                             for (int k = 1; ; ++k)
-                                if (const auto ex = mem_->get_node(fname); not ex.has_value() or not in_other_passage(ex->id())) break;
+                                if (const auto ex = mem_->get_node_info(fname); not ex.has_value() or not in_other_passage(ex->id())) break;
                                 else fname = std::format("{}{}_h{}{}", new_prefix, chosen->name(), k, kDerivedFaceSuffix);   // still ends _entry
                             std::optional<std::uint64_t> fid;
-                            if (const auto existing = mem_->get_node(fname); existing.has_value())
+                            if (const auto existing = mem_->get_node_info(fname); existing.has_value())
                                 fid = existing->id();
                             else
                             {
@@ -997,14 +997,14 @@ Outcome RoomEviction::evict(const Candidate &cand)
     // The flip is the fence: it is what tells every other agent that the room it was working in is
     // no longer current, so each can let ITS OWN nodes go. Nothing is deleted here.
     for (const auto &[live_id, mem_id] : map)
-        if (not mem_->get_node(mem_id).has_value())
+        if (not mem_->has_node(mem_id))
         {
             out.reason = std::format("memory lost node {} right after writing it", mem_id);
             return out;
         }
 
     for (const auto &[live_id, mem_id] : new_map)
-        if (not mem_->get_node(mem_id).has_value())
+        if (not mem_->has_node(mem_id))
         {
             out.reason = std::format("memory lost node {} right after writing it", mem_id);
             return out;
@@ -1062,7 +1062,7 @@ std::uint64_t next_passage_index(DSR::DSRGraph &live, DSR::DSRGraph *mem)
     std::uint64_t n = 0;
     const auto scan = [&n](DSR::DSRGraph &g)
     {
-        for (const auto &p : g.get_nodes_by_type("metaconcept"))
+        for (const auto &p : g.get_nodes_info_by_type("metaconcept"))
             if (const auto i = passage_index(p.name()); i.has_value()) n = std::max(n, i.value() + 1);
     };
     scan(live);
@@ -1163,9 +1163,9 @@ void RoomEviction::match_remembered_walls(std::uint64_t live_room_id, const std:
         const int j = best_mem[i];
         const bool matched_i = j >= 0 and best_live[std::size_t(j)] == int(i);
         const std::string plain = prefix + live_walls[i].name;
-        if (matched_i or not mem_->get_node(plain).has_value()) continue;
+        if (matched_i or not mem_->has_node(plain)) continue;
         for (int k = 1;; ++k)
-            if (const auto c = std::format("{}_n{}", plain, k); not mem_->get_node(c).has_value()) { mem_name_of_[live_walls[i].id] = c; break; }
+            if (const auto c = std::format("{}_n{}", plain, k); not mem_->has_node(c)) { mem_name_of_[live_walls[i].id] = c; break; }
     }
     qInfo().noquote() << QString::fromStdString(std::format(
         "[eviction] {}: {} of {} live walls are remembered walls ({} archived under the memory name; worst endpoint "
@@ -1221,7 +1221,7 @@ void RoomEviction::guard_recycled_door_names(std::uint64_t live_room_id, const s
                 door.name(), hole->face.name(), hole->distance, hole->passage.name()));
             continue;
         }
-        const auto namesake = mem_->get_node(plain);
+        const auto namesake = mem_->get_node_info(plain);
         if (not namesake.has_value() or not faces.contains(namesake->id())) continue;
         // Without a pose the name is the only key there is: keep it.
         if (not ie->get_transformation_matrix(room->name(), door.name()).has_value()) continue;
@@ -1232,7 +1232,7 @@ void RoomEviction::guard_recycled_door_names(std::uint64_t live_room_id, const s
             name = hole->face.name();                                            // this hole's own earlier renamed face
         else
             for (int k = 1; name.empty(); ++k)
-                if (const auto c = std::format("{}_h{}", plain, k); not mem_->get_node(c).has_value()) name = c;
+                if (const auto c = std::format("{}_h{}", plain, k); not mem_->has_node(c)) name = c;
         mem_name_of_[door.id()] = name;
         qInfo().noquote() << QString::fromStdString(std::format(
             "[eviction] {} names ANOTHER hole in memory (not at {}'s place): archived as {}", plain, door.name(), name));
@@ -1299,7 +1299,7 @@ std::uint64_t RoomEviction::mint_passage(std::string_view name)
 {
         // The hole's live identity when it has one and memory has not used that name; otherwise THE ONE numbering.
         std::string pname(name);
-        if (pname.empty() or not passage_index(pname).has_value() or mem_->get_node(pname).has_value())
+        if (pname.empty() or not passage_index(pname).has_value() or mem_->has_node(pname))
             pname = std::format("passage_{}", next_passage_index());
         // TYPE `metaconcept`, SUBTYPE "passage". Its registered comment in cortex is the
         // spec: "a concept OVER concepts (level-2): an arrangement/grouping that BELIEVES
@@ -1324,7 +1324,7 @@ std::uint64_t RoomEviction::mint_passage(std::string_view name)
 //////////////////////////////////////////////////////////////////////////////////////////////////
 bool is_descendant(DSR::DSRGraph &mem, std::uint64_t node_id, const std::string &room)
 {
-    const auto r = mem.get_node(room);
+    const auto r = mem.get_node_info(room);
     if (not r.has_value()) return false;
     for (auto n = mem.get_node(node_id); n.has_value();)
     {
@@ -1360,7 +1360,7 @@ std::optional<ResolvedSeam> resolve_seam(DSR::DSRGraph &mem, const std::string &
     std::uint64_t to_id = 0, from_id = 0;
     for (const auto &e : DSR::DSRGraph::get_node_edges_by_type(dw.value(), "match"))
     {
-        const auto f = mem.get_node(e.to());
+        const auto f = mem.get_node_info(e.to());
         if (not f.has_value()) continue;
         // Which room a face belongs to: the one that composes to it (its RT ancestor). Siblings under root also
         // "compose" through root's identities, so ask for the room the face is a DESCENDANT of.
@@ -1639,7 +1639,7 @@ std::optional<Candidate> RoomEviction::promotion_candidate(const PromotionReadin
 SeedOutcome RoomEviction::seed_from_working_memory()
 {
     SeedOutcome so;
-    const auto mem_root = mem_->get_node("root");
+    const auto mem_root = mem_->get_node_info("root");
     if (not mem_root.has_value()) return so;
 
     // Oldest first, so when the working memory holds more than one room (a hand-over in progress)
@@ -1738,7 +1738,7 @@ bool RoomEviction::ensure_current_edge()
     bool has_live_current = false;
     for (const auto &e : DSR::DSRGraph::get_node_edges_by_type(robot.value(), "current"))
     {
-        if (const auto dst = live_->get_node(e.to()); dst.has_value() and dst->type() == "room") has_live_current = true;
+        if (const auto dst = live_->get_node_info(e.to()); dst.has_value() and dst->type() == "room") has_live_current = true;
         else if (live_->delete_edge(robot->id(), e.to(), "current"))
             qInfo() << "[eviction] removed a stale `current` edge to node" << e.to() << "(no such room)";
     }
@@ -1773,7 +1773,7 @@ int RoomEviction::sweep_orphans(std::uint64_t room_id, std::string_view why)
         if (id != room_id)
             victims.emplace_back(id, live_->get_node_level(n.value()).value_or(0));
         for (const auto &e : DSR::DSRGraph::get_node_edges_by_type(n.value(), "RT"))
-            if (const auto c = live_->get_node(e.to()); c.has_value() and c->type() != "robot" and c->type() != "root")
+            if (const auto c = live_->get_node_info(e.to()); c.has_value() and c->type() != "robot" and c->type() != "root")
                 q.push_back(e.to());
     }
     std::ranges::sort(victims, [](const auto &a, const auto &b) { return a.second > b.second; });
@@ -1781,7 +1781,7 @@ int RoomEviction::sweep_orphans(std::uint64_t room_id, std::string_view why)
     int removed = 0;
     for (const auto &[id, level] : victims)
     {
-        const auto n = live_->get_node(id);
+        const auto n = live_->get_node_info(id);
         const std::string name = n.has_value() ? n->name() : std::string("<gone>");
         if (live_->delete_node(id))
         {
@@ -1937,7 +1937,7 @@ int RoomEviction::sync_found_doors()
             if (may_refresh) changes += refresh_door_twin(d, known.value(), mem_room->id(), live_pose->pose);
             continue;
         }
-        if (mem_->get_node(mem_name).has_value())
+        if (mem_->has_node(mem_name))
         {
             qInfo().noquote() << QString::fromStdString(std::format("[memory] found door {} in {}: memory's {} is ANOTHER hole — not "
                 "overwritten (eviction renames it)", d.name(), mem_room->name(), mem_name));
@@ -1958,11 +1958,11 @@ int RoomEviction::sync_found_doors()
     // a door this sync added that door_concept has since deleted: it was not a door after all
     for (auto it = synced_doors_.begin(); it != synced_doors_.end();)
     {
-        if (live_->get_node(it->first).has_value()) { ++it; continue; }
+        if (live_->has_node(it->first)) { ++it; continue; }
         // gone WITH its room (the eviction archived the room and removed it from the working memory): the door is the
         // archive's now — forget it, never delete it
-        if (it->second.live_room != 0 and live_->get_node(it->second.live_room).has_value() and not it->second.mem_name.empty())
-            if (const auto m = mem_->get_node(it->second.mem_name); m.has_value())
+        if (it->second.live_room != 0 and live_->has_node(it->second.live_room) and not it->second.mem_name.empty())
+            if (const auto m = mem_->get_node_info(it->second.mem_name); m.has_value())
             {
                 mem_->delete_node(m->id());
                 ++changes;

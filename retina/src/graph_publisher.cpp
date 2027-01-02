@@ -63,7 +63,7 @@ bool GraphPublisher::ensure_node(const char* name, const char* color, bool& read
     // localization. `robot` is still required: it roots the RT chain the `zed` node hangs from.
     if (G_->get_nodes_by_type("robot").empty())
         return false;
-    if (G_->get_node(name).has_value())
+    if (G_->has_node(name))
     {
         ready = true;
         return true;

@@ -11,6 +11,7 @@
 #include "../src/topology_publish.h"
 #include "../../common/ltsm_topology/topology_decode.h"
 #include "../../common/rt_write/rt_write.h"   // rc::rt::discard — test fixtures write fresh edges: the result cannot matter
+#include "../../common/room_transition/exit_fact.h"   // link 3: the new face is the far side of the old one
 #include <QCoreApplication>
 #include <cmath>
 #include <cstdio>
@@ -67,7 +68,9 @@ std::pair<Mat::RTMat, Mat::RTMat> stage_crossing(DSR::DSRGraph &live, const std:
         live.delete_node(live.get_node("door_1")->id());
         add_door(live, door_name, 311, T_wall_door);
     }
-    add_door(live, "door_5", 400, T_proto_door);
+    const auto old_face = live.get_node(door_name)->id();
+    const auto new_face = add_door(live, "door_5", 400, T_proto_door);
+    rc::exit_fact::write_twin(live, new_face, old_face);      // door_concept says which door the new face is the far side of
     live.insert_or_assign_edge(DSR::Edge::create<proto_edge_type>(400, 400));
     live.insert_or_assign_edge(DSR::Edge::create<current_edge_type>(200, 300));
     return {T_room_door, T_proto_door};

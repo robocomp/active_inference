@@ -76,7 +76,7 @@ core::ObjectInfo object_info(DSR::DSRGraph& G, DSR::InnerEigenAPI* inner, const 
     if (const auto pe = G.get_attrib_by_name<obj_exist_prob_att>(n); pe.has_value() and std::isfinite(pe.value())
                                                                       and pe.value() >= 0.0f and pe.value() <= 1.0f)
         o.exist_prob = pe.value();
-    if (const auto rn = G.get_node(room_frame); rn.has_value() and o.parent.has_value() and *o.parent == rn->id())
+    if (const auto rn = G.get_node_info(room_frame); rn.has_value() and o.parent.has_value() and *o.parent == rn->id())
         if (const auto e = G.get_edge(rn->id(), n.id(), "RT"); e.has_value())
             if (const auto ca = G.get_attrib_by_name<rt_covariance_att>(e.value()); ca.has_value())
                 if (const auto c = rc::rtcov::position_cov_xy(ca.value().get()); c.has_value())
@@ -295,7 +295,7 @@ void InputSnapshot::begin_cycle(DSR::DSRGraph& G, DSR::InnerEigenAPI* inner, DSR
         cur_.affordances.push_back(std::move(f));
     }
     // ── our door faces backed by a crossing (FACT_HOLD): an `exit` edge on them, or an ltsm recall under them ──────
-    for (const auto& n : G.get_nodes_by_type("object"))
+    for (const auto& n : G.get_nodes_info_by_type("object"))
         if (not is_foreign(n.id(), agent_id_) and rc::exit_fact::is_door(G, n.id()) and rc::exit_fact::is_crossed_face(G, n.id()))
             cur_.backed_faces.push_back(n.id());
     // ★ NOT a door with an ltsm recall under it (2026-11-01, user approved): in a warm start EVERY door to a remembered room has

@@ -97,9 +97,26 @@ void MediaPlaneSource::drain_media_plane() const
     if (media_rgb_sub_)
     {
         // BLOCK here (bounded) instead of polling: this is the wake-up. RGB is the primary stream, and
-        // depth is swept non-blocking straight after because the two are published per grab and land
-        // together — so one wait serves both and neither can starve the other.
-        rx_rgb += media_rgb_sub_->wait_and_poll([this](const rc::media::ImageFrame& f, std::int64_t)
+        // depth is taken straight after it.
+        ZedRgbFrame rgb;
+        rx_rgb += media_rgb_sub_->wait_and_take_image([&rgb](const rc::media::ImageView& v)
+        {
+            rgb = {};
+            const int w = static_cast<int>(v.width);
+            const int h = static_cast<int>(v.height);
+            const bool is_rgb = v.format == rc::media::FORMAT_RGB8;
+            if (w <= 0 or h <= 0 or not (is_rgb or v.format == rc::media::FORMAT_BGR8)
+                or v.data.size() < static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 3)
+                return;
+            const cv::Mat view(h, w, CV_8UC3, const_cast<std::uint8_t*>(v.data.data()));
+            rgb.width = w;
+            rgb.height = h;
+            if (is_rgb)
+                cv::cvtColor(view, rgb.bgr, cv::COLOR_RGB2BGR);   // owned buffer (not the transient DDS view)
+            else
+                view.copyTo(rgb.bgr);
+        },
+        [&](const rc::media::ImageHeader& header, std::int64_t)
         {
             rx_rgb_total_.fetch_add(1, std::memory_order_relaxed);   // EXACT source rate (see header)
             // ★★ARRIVAL PROBE — measure the cadence HERE, before the aligner, because everything
@@ -114,7 +131,7 @@ void MediaPlaneSource::drain_media_plane() const
             // jumps are what SURVIVED the aligner, so they could not settle where the irregularity began.
             {
                 const auto now = std::chrono::steady_clock::now();
-                const std::uint64_t st_now = f.stamp_ms();
+                const std::uint64_t st_now = header.stamp_ms;
                 if (probe_prev_wall_.time_since_epoch().count() != 0 and probe_prev_stamp_ != 0
                     and st_now > probe_prev_stamp_)
                 {
@@ -128,43 +145,32 @@ void MediaPlaneSource::drain_media_plane() const
                 probe_prev_wall_ = now;
                 probe_prev_stamp_ = st_now;
             }
-            const int w = static_cast<int>(f.width());
-            const int h = static_cast<int>(f.height());
-            if (w <= 0 || h <= 0)
+            if (rgb.bgr.empty())
                 return;
-            const std::size_t npix = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
-            if (f.format() == rc::media::FORMAT_BGR8 || f.format() == rc::media::FORMAT_RGB8)
-            {
-                if (f.size() < npix * 3)
-                    return;
-                cv::Mat view(h, w, CV_8UC3, const_cast<std::uint8_t*>(f.data().data()));
-                ZedRgbFrame rgb{.bgr = {}, .width = w, .height = h};
-                if (f.format() == rc::media::FORMAT_RGB8)
-                    cv::cvtColor(view, rgb.bgr, cv::COLOR_RGB2BGR);   // owned buffer (not the transient DDS view)
-                else
-                    rgb.bgr = view.clone();
-                const std::uint64_t st = f.stamp_ms();
-                zed_buf_.put_rgb(std::move(rgb), st);   // keyed by the grab stamp
-                latest_rgb_stamp_.store(st, std::memory_order_relaxed);
-            }
+            zed_buf_.put_rgb(std::move(rgb), header.stamp_ms);   // keyed by the grab stamp
+            latest_rgb_stamp_.store(header.stamp_ms, std::memory_order_relaxed);
         }, /*timeout_ms=*/50);
     }
 
     if (media_depth_sub_)
     {
-        rx_depth += media_depth_sub_->poll([this](const rc::media::ImageFrame& f, std::int64_t)
+        // The depth of a grab can land some milliseconds after its RGB. A pair is used only when both are here, so when the
+        // newest RGB still lacks its depth, wait for it (bounded, like the RGB wait) instead of losing the frame.
+        const bool depth_due = latest_depth_stamp_.load(std::memory_order_relaxed) < latest_rgb_stamp_.load(std::memory_order_relaxed);
+        ZedDepthFrame depth;
+        rx_depth += media_depth_sub_->wait_and_take_image([&depth](const rc::media::ImageView& v)
         {
-            const int w = static_cast<int>(f.width());
-            const int h = static_cast<int>(f.height());
+            depth = {};
+            const int w = static_cast<int>(v.width);
+            const int h = static_cast<int>(v.height);
             if (w <= 0 || h <= 0)
                 return;
             const std::size_t npix = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
-            ZedDepthFrame depth{.depth = {}, .width = w, .height = h};
-            if (f.format() == rc::media::FORMAT_DEPTH_F32)
+            if (v.format == rc::media::FORMAT_DEPTH_F32)
             {
-                if (f.size() < npix * sizeof(float))
+                if (v.data.size() < npix * sizeof(float))
                     return;
-                const float* p = reinterpret_cast<const float*>(f.data().data());
+                const float* p = reinterpret_cast<const float*>(v.data.data());
                 // ★NO UNIT CONVERSION ON THIS BRANCH. A mm->m scale was added here (uncommitted, arrived
                 // with a pull) on the assumption that "ZED publishes in sl::UNIT::MILLIMETER". The
                 // producer on this setup publishes FORMAT_DEPTH_F32 already in METRES, so it was a
@@ -179,21 +185,27 @@ void MediaPlaneSource::drain_media_plane() const
                 // assume one.
                 depth.depth.assign(p, p + npix);
             }
-            else if (f.format() == rc::media::FORMAT_Z16)
+            else if (v.format == rc::media::FORMAT_Z16)
             {
-                if (f.size() < npix * sizeof(std::uint16_t))
+                if (v.data.size() < npix * sizeof(std::uint16_t))
                     return;
-                const std::uint16_t* p = reinterpret_cast<const std::uint16_t*>(f.data().data());
+                const std::uint16_t* p = reinterpret_cast<const std::uint16_t*>(v.data.data());
                 depth.depth.resize(npix);
                 for (std::size_t i = 0; i < npix; ++i)
                     depth.depth[i] = static_cast<float>(p[i]) * 0.001f;  // mm -> m fallback
             }
             else
                 return;
-            const std::uint64_t st = f.stamp_ms();
-            zed_buf_.put_depth(std::move(depth), st);   // keyed by the same grab stamp
-            latest_depth_stamp_.store(st, std::memory_order_relaxed);
-        });
+            depth.width = w;
+            depth.height = h;
+        },
+        [&](const rc::media::ImageHeader& header, std::int64_t)
+        {
+            if (depth.depth.empty())
+                return;
+            zed_buf_.put_depth(std::move(depth), header.stamp_ms);   // keyed by the same grab stamp
+            latest_depth_stamp_.store(header.stamp_ms, std::memory_order_relaxed);
+        }, /*timeout_ms=*/depth_due ? 50 : 0);
     }
 
     const auto now_rx = std::chrono::steady_clock::now();
@@ -259,29 +271,33 @@ void MediaPlaneSource::poll_ricoh(bool force)
     if (!media_ricoh_sub_)
         return;
     const bool wanted = force || ricoh_wanted_.load(std::memory_order_relaxed);
-    media_ricoh_sub_->poll([this, wanted](const rc::media::Image360Frame& f, std::int64_t)
+    cv::Mat next;
+    media_ricoh_sub_->take_image([&next, wanted](const rc::media::ImageView& v)
     {
-        ricoh_last_stamp_ms_.store(f.stamp_ms(), std::memory_order_relaxed);   // cheap — feeds the RGB360 rate HUD
-        rx_ricoh_total_.fetch_add(1, std::memory_order_relaxed);                // EXACT source rate (see header)
-        if (!wanted)                       // window hidden: drain + discard, no decode/clone cost
+        next = cv::Mat();
+        const int w = static_cast<int>(v.width);
+        const int h = static_cast<int>(v.height);
+        if (not wanted or w <= 0 or h <= 0        // not wanted: drain, and no copy at all
+            or v.data.size() < static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 3)
             return;
-        const int w = static_cast<int>(f.width());
-        const int h = static_cast<int>(f.height());
-        if (w <= 0 || h <= 0)
-            return;
-        const std::size_t npix = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
-        if (f.size() < npix * 3)
-            return;
-        cv::Mat view(h, w, CV_8UC3, const_cast<std::uint8_t*>(f.data().data()));
-        std::scoped_lock lk(media_ricoh_mutex_);   // may race a concurrent ricoh_bgr_copy() from another thread
-        if (f.format() == rc::media::IMG360_FORMAT_RGB8)
-            cv::cvtColor(view, media_ricoh_.bgr, cv::COLOR_RGB2BGR);
+        const cv::Mat view(h, w, CV_8UC3, const_cast<std::uint8_t*>(v.data.data()));
+        if (v.format == rc::media::IMG360_FORMAT_RGB8)
+            cv::cvtColor(view, next, cv::COLOR_RGB2BGR);
         else                               // IMG360_FORMAT_BGR8 (producer default) or unspecified
-            media_ricoh_.bgr = view.clone();
-        media_ricoh_.width    = w;
-        media_ricoh_.height   = h;
-        media_ricoh_.stamp    = f.stamp_ms();
-        media_ricoh_.frame_id = f.frame_id();
+            view.copyTo(next);
+    },
+    [&](const rc::media::ImageHeader& header, std::int64_t)
+    {
+        ricoh_last_stamp_ms_.store(header.stamp_ms, std::memory_order_relaxed);   // feeds the RGB360 rate HUD
+        rx_ricoh_total_.fetch_add(1, std::memory_order_relaxed);                  // EXACT source rate (see header)
+        if (next.empty())
+            return;
+        std::scoped_lock lk(media_ricoh_mutex_);   // may race a concurrent ricoh_bgr_copy() from another thread
+        media_ricoh_.width    = next.cols;
+        media_ricoh_.height   = next.rows;
+        media_ricoh_.bgr      = std::move(next);   // a new buffer each time: ricoh_bgr_copy() hands out handles
+        media_ricoh_.stamp    = header.stamp_ms;
+        media_ricoh_.frame_id = header.frame_id;
         media_ricoh_.valid    = true;
     });
 

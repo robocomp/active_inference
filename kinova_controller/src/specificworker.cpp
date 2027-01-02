@@ -832,7 +832,7 @@ void SpecificWorker::update_bottle_pose_in_dsr()
 
     auto robot_node  = G->get_node("robot");
     auto table_node  = G->get_node("table");
-    auto bottle_node = G->get_node("bottle");
+    auto bottle_node = G->get_node_info("bottle");
     if (not robot_node.has_value() or not table_node.has_value() or not bottle_node.has_value())
         return;
 

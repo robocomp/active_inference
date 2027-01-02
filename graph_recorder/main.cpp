@@ -67,7 +67,7 @@ struct Recorder
 
     void on_node(std::uint64_t id, const std::string& type, DSR::SignalInfo info)
     {
-        const auto n = G->get_node(id);
+        const auto n = G->get_node_info(id);
         if (not n.has_value()) return;
         const auto it = nodes.find(id);
         if (it == nodes.end())

@@ -175,6 +175,51 @@ int drain_newest(efd::DataReader* reader, std::unique_ptr<Frame>& scratch, std::
     return delivered;   // total received, for stats
 }
 
+// take_image(): the same latest-only drain, reading from the loan. The validity check comes AFTER the read, for the reason above.
+template <class Seq>
+int drain_in_place(efd::DataReader* reader, std::int64_t& source_ns, const rc::media::ImageRead& read, const rc::media::ImageCommit& commit)
+{
+    int delivered = 0;
+    while (true)
+    {
+        Seq data;
+        efd::SampleInfoSeq infos;
+        if (reader->take(data, infos) != efd::RETCODE_OK)
+            return delivered;
+        const std::int64_t recv = now_ns();
+        rc::media::ImageView view;
+        bool whole = false;
+        {
+            struct Loan   // given back also when `read` throws
+            {
+                efd::DataReader* r; Seq& d; efd::SampleInfoSeq& i;
+                ~Loan() { r->return_loan(d, i); }
+            } loan{reader, data, infos};
+            efd::LoanableCollection::size_type newest = infos.length();
+            for (efd::LoanableCollection::size_type i = 0; i < infos.length(); ++i)
+                if (infos[i].valid_data)
+                {
+                    newest = i;
+                    ++delivered;
+                }
+            if (newest < infos.length())
+            {
+                const auto& f = data[newest];
+                view.frame_id = f.frame_id();   view.stamp_ms = f.stamp_ms(); view.stream_id = f.stream_id();
+                view.width    = f.width();      view.height   = f.height();   view.step      = f.step();
+                view.format   = f.format();
+                view.data = {f.data().data(), std::min<std::size_t>(f.size(), f.data().size())};
+                read(view);
+                whole = reader->is_sample_valid(&data[newest], &infos[newest]);
+                if (whole)
+                    source_ns = infos[newest].source_timestamp.to_ns();
+            }
+        }
+        if (whole)
+            commit(view, recv);
+    }
+}
+
 struct ParticipantKey
 {
     std::uint32_t domain_id;
@@ -541,6 +586,19 @@ int MediaSubscriber::poll(const FrameCallback& cb)
     return drain_newest<ImageFrame, ImageFrameSeq>(reader_, scratch_, last_source_ns_, cb);
 }
 
+int MediaSubscriber::take_image(const ImageRead& read, const ImageCommit& commit)
+{
+    return reader_ ? drain_in_place<ImageFrameSeq>(reader_, last_source_ns_, read, commit) : 0;
+}
+
+int MediaSubscriber::wait_and_take_image(const ImageRead& read, const ImageCommit& commit, int timeout_ms)
+{
+    if (not reader_)
+        return 0;
+    reader_->wait_for_unread_message(efd::Duration_t(timeout_ms / 1000, static_cast<std::uint32_t>((timeout_ms % 1000) * 1000000)));
+    return take_image(read, commit);
+}
+
 int MediaSubscriber::wait_and_poll(const FrameCallback& cb, int timeout_ms)
 {
     if (!reader_)
@@ -653,6 +711,19 @@ int Image360Subscriber::poll(const FrameCallback& cb)
         return 0;
     // Latest-only delivery (drain backlog, act on the newest frame only). See DDS_SHADOW.md §2.3.
     return drain_newest<Image360Frame, Image360FrameSeq>(reader_, scratch_, last_source_ns_, cb);
+}
+
+int Image360Subscriber::take_image(const ImageRead& read, const ImageCommit& commit)
+{
+    return reader_ ? drain_in_place<Image360FrameSeq>(reader_, last_source_ns_, read, commit) : 0;
+}
+
+int Image360Subscriber::wait_and_take_image(const ImageRead& read, const ImageCommit& commit, int timeout_ms)
+{
+    if (not reader_)
+        return 0;
+    reader_->wait_for_unread_message(efd::Duration_t(timeout_ms / 1000, static_cast<std::uint32_t>((timeout_ms % 1000) * 1000000)));
+    return take_image(read, commit);
 }
 
 int Image360Subscriber::wait_and_poll(const FrameCallback& cb, int timeout_ms)

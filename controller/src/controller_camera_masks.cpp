@@ -412,14 +412,16 @@ bool ControllerCameraMasks::poll_camera()
     bool got = false;
     // Drain to the NEWEST sample: a backlog of stale frames beside a live mask set would be worse than
     // no picture, because the silhouettes would not sit on the pixels they were computed from.
-    rgb_sub_->poll([this, &got](const rc::media::ImageFrame &f, std::int64_t)
+    QImage next;
+    rgb_sub_->take_image([&next](const rc::media::ImageView &f)
     {
-        const int w = static_cast<int>(f.width());
-        const int h = static_cast<int>(f.height());
+        next = QImage();
+        const int w = static_cast<int>(f.width);
+        const int h = static_cast<int>(f.height);
         if (w <= 0 or h <= 0)
             return;
         const std::size_t npix = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
-        const std::uint32_t fmt = f.format();
+        const std::uint32_t fmt = f.format;
         std::size_t expected = 0;
         switch (fmt)
         {
@@ -428,17 +430,20 @@ bool ControllerCameraMasks::poll_camera()
             case rc::media::FORMAT_GRAY8: expected = npix;     break;
             default: return;                                   // depth streams are not a backdrop
         }
-        if (f.size() < expected)
+        if (f.data.size() < expected)
             return;
-        const auto *data = reinterpret_cast<const std::uint8_t *>(f.data().data());
+        const auto *data = reinterpret_cast<const std::uint8_t *>(f.data.data());
         const int step = static_cast<int>(expected / static_cast<std::size_t>(h));
-        QImage img = qimage_from_media(data, w, h, step, fmt);
-        if (img.isNull())
+        next = qimage_from_media(data, w, h, step, fmt);
+    },
+    [&](const rc::media::ImageHeader &header, std::int64_t)
+    {
+        if (next.isNull())
             return;
         // KEEP IT, don't replace: the frame the masks will refer to is usually NOT the newest one. A
         // ring of the last few hundred ms is what makes the pairing below possible at all.
-        const std::uint64_t stamp = f.stamp_ms();
-        camera_ring_.emplace_back(stamp, std::move(img));
+        const std::uint64_t stamp = header.stamp_ms;
+        camera_ring_.emplace_back(stamp, std::move(next));
         camera_newest_stamp_ms_ = std::max(camera_newest_stamp_ms_, stamp);
         while (camera_ring_.size() > kRingMaxFrames
                or (camera_ring_.size() > 1 and camera_ring_.front().first + kRingSpanMs

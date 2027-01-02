@@ -831,7 +831,7 @@ bool BottleFitter::ensure_instance(const DSR::Node& node, std::uint64_t room_nod
     inst.model     = BottleModel(init_state, mparams);
     // RT-tree parent (table when hung from it, else room) — write_rt_pose writes in the parent frame.
     inst.parent_id = G_->get_attrib_by_name<parent_att>(node).value_or(room_node_id_);
-    if (const auto pn = G_->get_node(inst.parent_id); pn.has_value())
+    if (const auto pn = G_->get_node_info(inst.parent_id); pn.has_value())
         inst.parent_name = pn.value().name();
 
     // ★"cylinder", NOT "bottle" — this is the CONTRACT key, and default_contract_for keys bottle's on
@@ -873,7 +873,7 @@ float BottleFitter::mover_belief(const BottleInstance& inst) const
     float best = 0.0f;
     // Resolved ONCE: the room cannot change mid-loop, and current_room_frame walks the graph.
     const std::string room_frame = rc::room::current_room_frame(*G_);
-    for (const auto& person : G_->get_nodes_by_type("person"))
+    for (const auto& person : G_->get_nodes_info_by_type("person"))
     {
         const auto c = inner_eigen_->transform(room_frame, Mat::Vector3d(0.0, 0.0, 0.0), person.name(), 0);
         if (not c.has_value())

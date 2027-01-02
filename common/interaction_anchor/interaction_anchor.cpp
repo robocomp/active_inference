@@ -49,7 +49,7 @@ std::optional<Anchor> Anchor::create(DSR::DSRGraph& G, std::uint64_t object_id, 
                                      int agent_id, const RelPose& init)
 {
     const auto obj   = G.get_node(object_id);
-    const auto aff   = G.get_node(affordance_id);
+    const auto aff   = G.get_node_info(affordance_id);
     const auto robot = robot_node(G);
     if (not obj.has_value() or not aff.has_value() or not robot.has_value())
         return std::nullopt;

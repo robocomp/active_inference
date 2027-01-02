@@ -22,7 +22,7 @@ void SpecificWorker::remove_owned_residual_nodes()
     // room→node RT edge, so no separate edge cleanup is needed. (Only OUR "residual_*" ones — the
     // controller's own temp "obstacle" nodes are left alone during the hybrid phase.)
     std::vector<std::uint64_t> to_delete;
-    for (const auto& node : G->get_nodes_by_type("obstacle"))
+    for (const auto& node : G->get_nodes_info_by_type("obstacle"))
         if (node.name().rfind("residual_", 0) == 0)
             to_delete.push_back(node.id());
     bool removed_any = false;

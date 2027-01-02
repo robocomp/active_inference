@@ -24,7 +24,7 @@ template <class N>
     }
     catch (const std::runtime_error&)
     {
-        if (g.get_node(id).has_value()) throw;   // the node is still there: a real failure, not the race
+        if (g.has_node(id)) throw;   // the node is still there: a real failure, not the race
         return false;
     }
 }

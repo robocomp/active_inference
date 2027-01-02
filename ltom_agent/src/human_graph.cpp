@@ -73,7 +73,7 @@ void HumanGraph::sync_questions(const std::map<std::uint64_t, Question>& open)
     if (not root) return;
     std::set<std::string> want;
     for (const auto& [stamp, q] : open) want.insert(kQuestionPrefix + std::to_string(stamp));
-    for (const auto& n : G_->get_nodes_by_type("metaconcept"))
+    for (const auto& n : G_->get_nodes_info_by_type("metaconcept"))
         if (n.name().starts_with(kQuestionPrefix) and not want.contains(n.name())) G_->delete_node(n.id());
     for (const auto& [stamp, q] : open)
     {

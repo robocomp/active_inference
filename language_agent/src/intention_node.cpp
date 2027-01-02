@@ -21,7 +21,7 @@ int IntentionNode::sweep_stale()
 
 bool IntentionNode::ensure()
 {
-    if (id_ != 0 and not G_->get_node(id_).has_value())
+    if (id_ != 0 and not G_->has_node(id_))
     {
         std::println("[language_agent] our '{}' node {} disappeared — recreating it", kName, id_);
         id_ = 0;
@@ -29,7 +29,7 @@ bool IntentionNode::ensure()
     }
     if (id_ == 0)
     {
-        if (const auto other = G_->get_node(kName); other.has_value())
+        if (const auto other = G_->get_node_info(kName); other.has_value())
         {
             G_->delete_node(other->id());
             std::println("[language_agent] removed stale '{}' node id={} before creating ours", kName, other->id());
@@ -53,7 +53,7 @@ bool IntentionNode::ensure()
         std::println("[language_agent] created '{}' id={}", kName, id_);
     }
     if (not edge_done_)
-        if (const auto robot = G_->get_node(kRobotNode); robot.has_value())
+        if (const auto robot = G_->get_node_info(kRobotNode); robot.has_value())
         {
             auto edge = DSR::Edge::create<has_intention_edge_type>(robot->id(), id_);
             if (G_->insert_or_assign_edge(edge))

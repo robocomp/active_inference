@@ -1201,3 +1201,11 @@ target_compile_options(wall_birth_support_test PRIVATE -O2)
 target_link_libraries(wall_birth_support_test PRIVATE Eigen3::Eigen)
 add_test(NAME wall_birth_support_test COMMAND wall_birth_support_test)
 set_tests_properties(wall_birth_support_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
+
+
+# view_area(): the room points are found once per outline; the area must stay the same float as testing every point every time.
+add_executable(view_area_test view_area_test.cpp)
+target_include_directories(view_area_test PRIVATE ../src ../../common)
+target_compile_options(view_area_test PRIVATE -O2)
+target_link_libraries(view_area_test PRIVATE Eigen3::Eigen)
+add_test(NAME view_area_test COMMAND view_area_test)
