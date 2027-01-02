@@ -2109,7 +2109,7 @@ SpecificWorker::MissionResult SpecificWorker::dispatch_mission_command(const std
 SpecificWorker::MissionResult SpecificWorker::start_door_close(const std::string &door, const char *source,
                                                                std::optional<rc::chain::NextGoal> next)
 {
-	if (not G->get_node(door).has_value())
+	if (not G->has_node(door))
 	{
 		std::println("[{}] close '{}': the door is not in the graph — nothing to close", source, door);
 		return {.kind = "close", .door = door, .reason = std::format("door '{}' is not in the graph", door)};
@@ -2140,8 +2140,8 @@ SpecificWorker::MissionResult SpecificWorker::start_door_passage(const std::stri
 {
 	const char *kind = stop_after == rc::DoorPassage::Step::Open ? "open" : "cross";
 	// ★ Live fix 3: a door NOT in the graph that door_concept REMEMBERS (it offers aff_door_look_<door>) starts with the look.
-	const bool look_first = not G->get_node(door).has_value() and rc::DoorPassage::look_available(*G, door);
-	if (not G->get_node(door).has_value() and not look_first)
+	const bool look_first = not G->has_node(door) and rc::DoorPassage::look_available(*G, door);
+	if (not G->has_node(door) and not look_first)
 	{
 		std::println("[{}] {} '{}': the door is not in the graph — nothing to {}", source, kind, door, kind);
 		return {.kind = kind, .door = door, .reason = std::format("door '{}' is not in the graph", door)};

@@ -50,7 +50,7 @@ namespace rc
             const auto parent = G.get_attrib_by_name<parent_att>(node);
             if (not parent.has_value())
                 return false;
-            const auto parent_node = G.get_node(parent.value());
+            const auto parent_node = G.get_node_info(parent.value());
             if (not parent_node.has_value())
                 return false;
 
@@ -246,7 +246,7 @@ namespace rc
 
         // Drop pins for tables whose node no longer exists (moved/deleted → stale landmark).
         for (auto it = pinned_pose_.begin(); it != pinned_pose_.end(); )
-            it = G.get_node(it->first).has_value() ? std::next(it) : pinned_pose_.erase(it);
+            it = G.has_node(it->first) ? std::next(it) : pinned_pose_.erase(it);
 
         return anchors;
     }

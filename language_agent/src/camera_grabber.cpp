@@ -53,11 +53,11 @@ void CameraGrabber::discover()
     if (now < next_try_) return;
     next_try_ = now + retry_period;
     // Node absent ⇒ this robot has no such camera (or it is not up yet): stay quiet, ask again later.
-    if (not front_ and G_->get_node(kFrontNode).has_value())
+    if (not front_ and G_->has_node(kFrontNode))
         front_ = rc::media::make_image_subscriber_from_graph(*G_, kFrontNode, kFrontStream);
-    if (not depth_ and G_->get_node(kFrontNode).has_value())
+    if (not depth_ and G_->has_node(kFrontNode))
         depth_ = rc::media::make_image_subscriber_from_graph(*G_, kFrontNode, "depth");
-    if (not pano_ and G_->get_node(kPanoNode).has_value())
+    if (not pano_ and G_->has_node(kPanoNode))
         pano_ = rc::media::make_image360_subscriber_from_graph(*G_, kPanoNode, kPanoStream);
 }
 

@@ -11,7 +11,7 @@ namespace rc
 bool JournalNode::ensure(DSR::DSRGraph& G)
 {
     const char* name = rc::em::kJournalNodeName;
-    if (id_ != 0 and not G.get_node(id_).has_value())
+    if (id_ != 0 and not G.has_node(id_))
     {
         std::println("[journal] our '{}' node {} disappeared — recreating it", name, id_);
         id_ = 0;
@@ -20,7 +20,7 @@ bool JournalNode::ensure(DSR::DSRGraph& G)
     }
     if (id_ == 0)
     {
-        if (const auto other = G.get_node(name); other.has_value())
+        if (const auto other = G.get_node_info(name); other.has_value())
         {
             G.delete_node(other->id());
             std::println("[journal] removed stale '{}' node id={} (a previous run's)", name, other->id());
@@ -41,7 +41,7 @@ bool JournalNode::ensure(DSR::DSRGraph& G)
         id_ = ins.value();
     }
     if (not edge_done_)
-        if (const auto robot = G.get_node(kRobotNode); robot.has_value())
+        if (const auto robot = G.get_node_info(kRobotNode); robot.has_value())
             edge_done_ = G.insert_or_assign_edge(DSR::Edge::create<has_edge_type>(robot->id(), id_));
     return true;
 }
@@ -49,7 +49,7 @@ bool JournalNode::ensure(DSR::DSRGraph& G)
 bool JournalNode::publish(DSR::DSRGraph& G, const std::string& wire)
 {
     if (wire.empty()) return true;
-    if (id_ != 0 and wire == last_ and G.get_node(id_).has_value()) return true;   // unchanged and still there
+    if (id_ != 0 and wire == last_ and G.has_node(id_)) return true;   // unchanged and still there
     if (not ensure(G)) return false;
     auto node = G.get_node(id_);
     if (not node.has_value()) return false;

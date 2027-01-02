@@ -357,7 +357,7 @@ void SpecificWorker::remove_stale_nodes()
     if (not G)
         return;
     std::vector<std::uint64_t> stale;
-    for (const auto& node : G->get_nodes_by_type("metaconcept"))
+    for (const auto& node : G->get_nodes_info_by_type("metaconcept"))
         if (node.name().starts_with("self_calibration"))
             stale.push_back(node.id());
     for (const auto id : stale)

@@ -203,7 +203,7 @@ void SensorInputs::ensure_subscribers()
 
     const auto present = [&](const std::string& node) -> bool
     {
-        if (G_->get_node(node).has_value())
+        if (G_->has_node(node))
             return true;
         if (not announced_absent_[node])
         {

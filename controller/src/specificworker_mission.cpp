@@ -247,7 +247,7 @@ std::optional<rc::chain::NextGoal> SpecificWorker::MissionHost::next_goal_of(con
 	if (not ref.has_value()) return std::nullopt;
 	const auto door = w_.resolve_door(*ref);
 	if (not door.has_value()) return std::nullopt;
-	const auto dn = w_.G->get_node(*door);
+	const auto dn = w_.G->get_node_info(*door);
 	const auto an = w_.G->get_node("aff_" + *door + "_approach");
 	if (not dn.has_value() or not an.has_value()) return std::nullopt;
 	const auto x = w_.G->get_attrib_by_name<epistemic_target_x_m_att>(*an);
@@ -259,7 +259,7 @@ std::optional<rc::chain::NextGoal> SpecificWorker::MissionHost::next_goal_of(con
 	const auto &gs = w_.world_model_.graph_state();
 	if (const auto room_id = rc::world::room_of(*w_.G, dn->id()); room_id != 0 and room_id != gs.room_id)
 	{
-		const auto room = w_.G->get_node(room_id);
+		const auto room = w_.G->get_node_info(room_id);
 		auto *ie = w_.world_model_.inner_eigen();
 		if (not room.has_value() or ie == nullptr) return std::nullopt;
 		const auto T = ie->get_transformation_matrix(gs.room_name, room->name());
@@ -342,7 +342,7 @@ LeafStatus SpecificWorker::MissionHost::poll(const rc::mission::Step &leaf)
 		// crossing (door_concept removed it for absence — recog_try26 leg 3: phantom door_12 removed, the passage then waited
 		// 600 s for a door that no longer existed), drop the passage and resolve the relation again.
 		if (const Ref ref = *leaf.ref("door"); rc::relation_of(ref) != rc::DoorRelationKind::None and not door_.empty()
-		    and w_.G != nullptr and not w_.G->get_node(door_).has_value()
+		    and w_.G != nullptr and not w_.G->has_node(door_)
 		    and (w_.session_.door_passage().view().step == rc::DoorPassage::Step::Approach
 		         or w_.session_.door_passage().view().step == rc::DoorPassage::Step::Open))
 		    // only while still on the NEAR side: once the passage drives THROUGH, door_concept re-makes the door on the far
@@ -396,7 +396,7 @@ LeafStatus SpecificWorker::MissionHost::poll(const rc::mission::Step &leaf)
 		}
 		// A hand-back of the APPROACH is not a failure: door_concept re-sites it; wait for the re-offer (ApproachHold).
 		const bool on_approach = v.step == rc::DoorPassage::Step::Approach;
-		const bool present = on_approach and w_.G != nullptr and w_.G->get_node("aff_" + door_ + "_approach").has_value();
+		const bool present = on_approach and w_.G != nullptr and w_.G->has_node("aff_" + door_ + "_approach");
 		switch (approach_hold_.check(on_approach, v.attempts, present, v.step_state == "executing", hold_clock_ms(),
 		                                  std::uint64_t(std::max(0.0, leaf.number("budget_s").value_or(0.0)) * 1000.0)))
 		{
@@ -567,7 +567,7 @@ std::vector<std::string> SpecificWorker::MissionHost::matches(const rc::mission:
 		if (n.name() == what->second.name or w_.G->get_attrib_by_name<object_subtype_att>(n).value_or(std::string{}) == what->second.name)
 			out.push_back(n.name());
 	// people are nodes of type "person" (human_concept), their class is "person" (final review F4: seen(person) never fired)
-	for (const auto &n : w_.G->get_nodes_by_type("person"))
+	for (const auto &n : w_.G->get_nodes_info_by_type("person"))
 		if (n.name() == what->second.name or what->second.name == "person") out.push_back(n.name());
 	return out;
 }
@@ -667,12 +667,12 @@ std::vector<rc::DoorFacts> SpecificWorker::door_facts()
 		if (not door.has_value()) continue;
 		rc::DoorFacts f{.name = name};
 		for (const auto &e : DSR::DSRGraph::get_node_edges_by_type(door.value(), "RT"))
-			if (const auto child = G->get_node(e.to()); child.has_value() and child->name().starts_with("recall_"))
+			if (const auto child = G->get_node_info(e.to()); child.has_value() and child->name().starts_with("recall_"))
 				f.recall_rooms.insert(child->name().substr(7));
 		for (const auto &e : G->get_edges_to_id(door->id()))
 			if (e.type() == "match") f.has_match = true;
 		f.crossed = rc::exit_fact::is_crossed_face(*G, door->id());
-		if (G->get_node(rc::DoorPassage::look_name(name)).has_value()) door_looked_.insert(name);
+		if (G->has_node(rc::DoorPassage::look_name(name))) door_looked_.insert(name);
 		f.looked = door_looked_.contains(name);
 		f.open = G->get_attrib_by_name<door_open_prob_att>(door.value()).value_or(-1.f) >= 0.5f;
 		if (robot_T.has_value() and inner_eigen_api_)
@@ -689,7 +689,7 @@ bool SpecificWorker::robot_in_named_room(const std::string &name)
 	const auto &gs = world_model_.graph_state();
 	std::optional<std::uint64_t> live;
 	if (G != nullptr)
-		if (const auto n = G->get_node(name); n.has_value()) live = n->id();
+		if (const auto n = G->get_node_info(name); n.has_value()) live = n->id();
 	return rc::robot_in_room(gs.room_id, gs.room_name, gs.room_aliases, live, name);
 }
 
@@ -702,7 +702,7 @@ std::expected<std::string, std::string> SpecificWorker::resolve_door(const rc::m
 		if (rc::relation_of(r) == rc::DoorRelationKind::Room)
 		{
 			rc::RoomAliases ids = world_model_.graph_state().room_aliases;
-			for (const auto &n : G->get_nodes_by_type("room")) ids[n.name()] = n.id();
+			for (const auto &n : G->get_nodes_info_by_type("room")) ids[n.name()] = n.id();
 			rc::expand_recalls(expanded, ids, r.name);   // recall_<old name> or recall_<new name> of the same room
 		}
 		if (const auto door = rc::pick_door(r, expanded); door.has_value()) return *door;
@@ -711,7 +711,7 @@ std::expected<std::string, std::string> SpecificWorker::resolve_door(const rc::m
 	if (r.kind == Ref::Kind::Node)
 	{
 		// Live fix 3: a remembered door (door_concept offers aff_door_look_<door>) resolves — the passage starts with the look
-		if (not G->get_node(r.name).has_value() and not rc::DoorPassage::look_available(*G, r.name))
+		if (not G->has_node(r.name) and not rc::DoorPassage::look_available(*G, r.name))
 			return std::unexpected(std::format("door '{}' is not in the graph", r.name));
 		return r.name;
 	}
@@ -722,7 +722,7 @@ std::expected<std::string, std::string> SpecificWorker::resolve_door(const rc::m
 	const auto passage = G->get_node(r.name);
 	if (not passage.has_value()) return std::unexpected(std::string("passage_unresolved"));
 	for (const auto &e : DSR::DSRGraph::get_node_edges_by_type(passage.value(), "match"))
-		if (const auto door = G->get_node(e.to()); door.has_value() and rc::world::room_of(*G, door->id()) == gs.room_id)
+		if (const auto door = G->get_node_info(e.to()); door.has_value() and rc::world::room_of(*G, door->id()) == gs.room_id)
 			return door->name();
 	return std::unexpected(std::string("passage_unresolved"));
 }
@@ -955,15 +955,15 @@ void SpecificWorker::set_explore_tour(bool on)
 std::string SpecificWorker::entry_mirror_of(const std::string &crossed)
 {
 	if (G == nullptr) return {};
-	const auto d = G->get_node(crossed);
+	const auto d = G->get_node_info(crossed);
 	if (not d.has_value()) return {};
-	for (const auto &n : G->get_nodes_by_type("door"))
+	for (const auto &n : G->get_nodes_info_by_type("door"))
 		if (n.name() != crossed and rc::exit_fact::twin_of(*G, n.id()) == d->id()) return n.name();
 	for (const auto &e : G->get_edges_to_id(d->id()))
 		if (e.type() == "match")
 			if (const auto p = G->get_node(e.from()); p.has_value() and p->name().starts_with("passage_"))
 				for (const auto &m : DSR::DSRGraph::get_node_edges_by_type(p.value(), "match"))
-					if (const auto other = G->get_node(m.to()); other.has_value() and other->name() != crossed) return other->name();
+					if (const auto other = G->get_node_info(m.to()); other.has_value() and other->name() != crossed) return other->name();
 	return {};
 }
 
@@ -984,13 +984,13 @@ std::vector<rc::explore::DoorCand> SpecificWorker::explore_doors(const std::stri
 			for (const auto &e : DSR::DSRGraph::get_node_edges_by_type(pn.value(), "match"))
 				for (const auto id : {e.from(), e.to()})
 					if (id != pn->id())
-						if (const auto d = G->get_node(id); d.has_value()) remembered.insert(d->name());
+						if (const auto d = G->get_node_info(id); d.has_value()) remembered.insert(d->name());
 		}
 	std::vector<rc::explore::DoorCand> doors;
 	for (const auto &f : door_facts())
 	{
 		const double p_exists = [&] { const auto n = G->get_node(f.name); return n.has_value() ? rc::explore::door_exists_p(G->get_attrib_by_name<obj_exist_prob_att>(n.value())) : 0.0; }();
-		doors.push_back({.door = f.name, .found = G->get_node("aff_" + f.name + "_approach").has_value(),
+		doors.push_back({.door = f.name, .found = G->has_node("aff_" + f.name + "_approach"),
 		                 .crossed = f.crossed or remembered.contains(f.name), .dist_m = f.dist, .p_exists = p_exists,
 		                 .evidence = explore_evidence(f.name)});
 	}
@@ -1060,7 +1060,7 @@ void SpecificWorker::service_explore_tour()
 		passage.stop();
 		explore_in_flight_.clear();
 		explore_mirror_.clear();
-		if (not in_flight_disbelieved and live.has_value() and G->get_node(*live).has_value()
+		if (not in_flight_disbelieved and live.has_value() and G->has_node(*live)
 		    and start_door_passage(*live, rc::DoorPassage::Step::Cross, "explore", /*then_affordances=*/true).accepted)
 		{
 			explore_in_flight_ = *live;
@@ -1146,7 +1146,7 @@ void SpecificWorker::service_explore_tour()
 	if (explore_in_flight_.empty() and not explore_pending_crossed_.empty())
 	{
 		if (explore_pending_room_ != gs.room_name) explore_pending_crossed_.clear();
-		else if (const auto e = rc::topo::live_door_for(topo_json, explore_pending_crossed_); e.has_value() and G->get_node(*e).has_value())
+		else if (const auto e = rc::topo::live_door_for(topo_json, explore_pending_crossed_); e.has_value() and G->has_node(*e))
 		{
 			explore_drive_->note_entered(gs.room_name, *e, now_s);
 			std::println("[explore-tour] entry door of '{}' resolved from the LTSM passage: '{}'", gs.room_name, *e);
@@ -1243,7 +1243,7 @@ void SpecificWorker::service_explore_tour()
 	{
 		// a door name goes stale when its room is left and re-entered (final review C1): the passage's live door now
 		std::string door = *d.door;
-		if (not G->get_node(door).has_value())
+		if (not G->has_node(door))
 			if (const auto live = rc::topo::live_door_for(topo_json, door); live.has_value())
 			{
 				std::println("[explore-tour] '{}' is gone; its passage's live door is '{}'", door, *live);

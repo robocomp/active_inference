@@ -449,8 +449,8 @@ std::optional<Mat::RTMat> SceneProcessor::get_room_zed_transform(FPSCounter& com
         {
             last = now;
             // Re-probe the chain each tick: localize the broken node/hop in robot→body→zed.
-            const bool has_body = graph_ and graph_->get_node("body").has_value();
-            const bool has_zed  = graph_ and graph_->get_node("zed").has_value();
+            const bool has_body = graph_ and graph_->has_node("body");
+            const bool has_zed  = graph_ and graph_->has_node("zed");
             const bool sh_body  = inner_eigen_api_->get_transformation_matrix(robot_name, "body", 0).has_value();
             const bool body_zed = inner_eigen_api_->get_transformation_matrix("body", "zed", 0).has_value();
             std::println("[RT] get_transformation_matrix('{}'<-'zed', ts=0) FAILED (robot->zed) | "

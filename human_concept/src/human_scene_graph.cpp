@@ -68,7 +68,7 @@ void HumanSceneGraph::scaffold_missing_person_nodes(const std::vector<SkeletonBo
     for (const auto& b : bodies)
     {
         const std::string name = "person_" + std::to_string(b.id);
-        if (G_->get_node(name).has_value())
+        if (G_->has_node(name))
             continue;
 
         const Eigen::Vector3f pelvis = pelvis_of(b.kp);

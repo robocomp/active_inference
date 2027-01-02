@@ -49,7 +49,7 @@ namespace rc::world
 {
     for (int hop = 0; hop < 8 and id != 0; ++hop)
     {
-        const auto n = G.get_node(id);
+        const auto n = G.get_node_info(id);
         if (not n.has_value()) return 0;
         if (n->type() == "room") return id;
         std::uint64_t up = 0;
@@ -64,7 +64,7 @@ namespace rc::world
 {
     std::vector<std::string> out;
     for (const auto& name : list_doors(G))
-        if (const auto d = G.get_node(name); d.has_value() and room_of(G, d->id()) == room_id)
+        if (const auto d = G.get_node_info(name); d.has_value() and room_of(G, d->id()) == room_id)
             out.push_back(name);
     return out;
 }
@@ -72,7 +72,7 @@ namespace rc::world
 [[nodiscard]] inline std::optional<std::string> nearest_door(DSR::DSRGraph& G, DSR::InnerEigenAPI& inner,
                                                              const std::string& room, const std::string& robot)
 {
-    const auto room_node = G.get_node(room);
+    const auto room_node = G.get_node_info(room);
     if (not room_node.has_value()) return std::nullopt;
     const auto rb = inner.get_transformation_matrix(room, robot);
     if (not rb.has_value()) return std::nullopt;
@@ -80,7 +80,7 @@ namespace rc::world
     double best_d = std::numeric_limits<double>::max();
     for (const auto& name : list_doors(G))
     {
-        const auto d = G.get_node(name);
+        const auto d = G.get_node_info(name);
         if (not d.has_value() or room_of(G, d->id()) != room_node->id()) continue;
         const auto T = inner.get_transformation_matrix(room, name);
         if (not T.has_value()) continue;

@@ -864,7 +864,7 @@ std::optional<rc::Resurrect> SpecificWorker::choose_resurrection(const Eigen::Ve
     if (not room)
         return std::nullopt;
     std::set<std::string> live_names;
-    for (const auto& n : G->get_nodes_by_type("object"))
+    for (const auto& n : G->get_nodes_info_by_type("object"))
         if (n.name().starts_with("bottle_")) live_names.insert(n.name());
     auto cands = rc::recall_candidates(*G, *room, "bottle", static_cast<std::uint32_t>(G->get_agent_id()),
                                        scene_graph_->identity_last(), live_names);

@@ -401,7 +401,7 @@ std::vector<rc::vis::Opening> SpecificWorker::room_openings(const std::vector<Ei
 {
     std::vector<rc::vis::Opening> out;
     if (not G or not inner_eigen_ or poly.size() < 3) return out;
-    const auto room = G->get_node(room_node_id_);
+    const auto room = G->get_node_info(room_node_id_);
     if (not room.has_value()) return out;
     for (const auto& name : rc::world::doors_of_room(*G, room_node_id_))
     {

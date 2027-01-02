@@ -82,7 +82,7 @@ bool RoomSceneGraph::begin_proposal_fit(const rc::proposal::Proposal& p)
     if (not room_concept_->begin_hypothesis_fit(std::move(K_int), modes, prior)) return false;
     prop_T_int_K_ = T_int_K;
     prop_judged_ = p;
-    const auto pn = G_->get_node(p.parent);
+    const auto pn = G_->get_node_info(p.parent);
     qWarning().noquote() << QString("[room][proposal] judging %1: %2 is remembered %3 — K's outline (%4 vertices) is the given "
                                     "layout, %5 pose mode(s) the relocaliser's prior, test starts at log-odds %6; the survey "
                                     "pose is published and nothing written until the verdict")
@@ -194,7 +194,7 @@ bool RoomSceneGraph::step_proposal(const rc::RoomConcept::UpdateResult& res)
         const auto pn = G_->get_node(p.node_id);
         const bool still_pending = pn.has_value()
             and G_->get_attrib_by_name<state_att>(pn.value()).value_or(std::string(rc::proposal::kPending)) == rc::proposal::kPending;
-        if (not G_->get_node(p.parent).has_value() or dsr_room_id_ != p.parent)
+        if (not G_->has_node(p.parent) or dsr_room_id_ != p.parent)
         {
             abandon_proposal_fit("P is gone or no longer this agent's room");
             return false;

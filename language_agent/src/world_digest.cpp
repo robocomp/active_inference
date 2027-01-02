@@ -66,11 +66,11 @@ Digest WorldDigest::build(DSR::InnerEigenAPI& inner, bool controller_present, co
     if (const auto r = rc::room::current_room(G); r.has_value()) room_id = *r;
     std::string room_name;
     if (room_id != 0)
-        if (const auto rn = G.get_node(room_id); rn.has_value()) room_name = rn->name();
+        if (const auto rn = G.get_node_info(room_id); rn.has_value()) room_name = rn->name();
     d.facts.room = room_name;
     d.room_id = room_id;
     std::string others;
-    for (const auto& r : G.get_nodes_by_type("room"))
+    for (const auto& r : G.get_nodes_info_by_type("room"))
     {
         if (r.id() == room_id) continue;
         others += (others.empty() ? "" : ", ") + r.name() + (rc::room::is_proto(G, r.id()) ? " (provisional)" : "");
@@ -172,7 +172,7 @@ Digest WorldDigest::build(DSR::InnerEigenAPI& inner, bool controller_present, co
         if (not n.name().starts_with("recall_")) continue;
         const auto parent = G.get_attrib_by_name<parent_att>(n);
         if (not parent.has_value()) continue;
-        if (const auto door = G.get_node(parent.value()); door.has_value())
+        if (const auto door = G.get_node_info(parent.value()); door.has_value())
             recalls.emplace_back(door->name(), n.name().substr(7));
     }
 
@@ -220,7 +220,7 @@ Digest WorldDigest::build(DSR::InnerEigenAPI& inner, bool controller_present, co
     const auto room_name_of = [&G](std::uint64_t rid) -> std::string
     {
         if (rid == 0) return {};
-        const auto rn = G.get_node(rid);
+        const auto rn = G.get_node_info(rid);
         return rn.has_value() ? rn->name() : std::string{};
     };
     for (const char* type : {"object", "person"})
@@ -290,7 +290,7 @@ Digest WorldDigest::build(DSR::InnerEigenAPI& inner, bool controller_present, co
             d.objects.push_back(std::move(o));
         }
     if (room_id != 0)
-        for (const auto& n : G.get_nodes_by_type("obstacle"))
+        for (const auto& n : G.get_nodes_info_by_type("obstacle"))
             if (rc::world::room_of(G, n.id()) == room_id) ++d.n_obstacles;
     mark_owned(d.objects, human);
     s += objects_section(d.objects, objects_nearest_, d.n_obstacles);

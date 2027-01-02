@@ -435,7 +435,7 @@ public:
         if (step_ == Step::Look)
         {
             const std::string look = look_name(door_);
-            if (G.get_node(door_).has_value())
+            if (G.has_node(door_))
             {
                 step_ = Step::Approach;
                 seen_executing_ = false;
@@ -443,7 +443,7 @@ public:
                                         name_of(Step::Approach));
                 last_event_ = *out.event;
             }
-            else if (G.get_node(look).has_value())
+            else if (G.has_node(look))
             {
                 step_state_ = state_name(state_of(G, look));
                 note_ = std::format("{} ({})", look, step_state_);
@@ -739,7 +739,7 @@ public:
             if (why_done.has_value())
             {
                 const bool satisfied = seen_executing_ and (st == State::Completed or st == State::Missing)
-                    and ((G.get_node(name_of(Step::Close)).has_value()
+                    and ((G.has_node(name_of(Step::Close))
                           and rc::affordance::read_outcome(G.get_node(name_of(Step::Close)).value()) == rc::affordance::Outcome::Satisfied)
                          or door_reads_shut(G));
                 if (close_only_ and not satisfied)
@@ -1520,7 +1520,7 @@ private:
     std::vector<std::string> target_rooms(DSR::DSRGraph& G) const
     {
         std::vector<std::string> rooms;
-        const auto door = G.get_node(door_);
+        const auto door = G.get_node_info(door_);
         if (not door.has_value()) return rooms;
         for (const auto& in : G.get_edges_to_id(door->id()))
         {
@@ -1532,7 +1532,7 @@ private:
                 if (e.to() == door->id()) continue;
                 const auto rid = rc::world::room_of(G, e.to());
                 if (rid == 0) continue;
-                if (const auto room = G.get_node(rid); room.has_value() and std::ranges::find(rooms, room->name()) == rooms.end())
+                if (const auto room = G.get_node_info(rid); room.has_value() and std::ranges::find(rooms, room->name()) == rooms.end())
                     rooms.push_back(room->name());
             }
         }

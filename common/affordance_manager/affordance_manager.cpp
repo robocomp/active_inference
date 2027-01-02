@@ -394,7 +394,7 @@ bool AffordanceManager::publish_target(const std::shared_ptr<DSR::DSRGraph> &gra
         return false;
     }
 
-    auto parent_node_opt = graph->get_node(parent_id);
+    auto parent_node_opt = graph->get_node_info(parent_id);
     if (!parent_node_opt.has_value())
         return false;
 
@@ -586,7 +586,7 @@ bool AffordanceManager::publish_executing(const std::shared_ptr<DSR::DSRGraph> &
     // The option this claim chose, when the required node is the one claimed (set_required_name); "" = its default.
     std::string option;
     if (not required_option_.empty())
-        if (const auto n = graph->get_node(affordance_id); n.has_value() and n->name() == required_name_)
+        if (const auto n = graph->get_node_info(affordance_id); n.has_value() and n->name() == required_name_)
             option = required_option_;
 
     // ★IDEMPOTENT. This is called every cycle the target decision is made, at 20 Hz. Publishing an
@@ -661,7 +661,7 @@ AffordanceManager::ClaimEvent AffordanceManager::describe_claim(const std::share
     if (const auto g = graph->get_attrib_by_name<epistemic_gain_att>(node.value()); g.has_value()) e.gain = g.value();
     e.kind_label = graph->get_attrib_by_name<aff_kind_att>(node.value()).value_or("epistemic");
     if (const auto parent = graph->get_attrib_by_name<parent_att>(node.value()); parent.has_value())
-        if (const auto p = graph->get_node(parent.value()); p.has_value())
+        if (const auto p = graph->get_node_info(parent.value()); p.has_value())
         {
             e.target = p->name();
             e.target_type = p->type();

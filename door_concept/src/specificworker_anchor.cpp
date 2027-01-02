@@ -264,7 +264,7 @@ std::optional<float> SpecificWorker::door_wall_node_yaw(const rc::DoorInstance& 
 {
     if (not G or inst.wall_node_id == 0) return std::nullopt;
     const std::string room = rc::room::current_room_frame(*G);
-    const auto room_n = room.empty() ? std::nullopt : G->get_node(room);
+    const auto room_n = room.empty() ? std::nullopt : G->get_node_info(room);
     const auto wn = G->get_node(inst.wall_node_id);
     if (not room_n.has_value() or not wn.has_value() or wn->type() != "wall") return std::nullopt;
     const auto parent_id = G->get_attrib_by_name<parent_att>(wn.value());
@@ -661,7 +661,7 @@ void SpecificWorker::step_passage_anchor()
                 and e.to() != mine[0] and e.to() != mine[1] and e.to() != mine[2]
                 and not claim_holds_.holds_affordance(e.to()))   // the crossed door's kept cross (claim_hold.h): the same crossing
             {
-                const auto n = G->get_node(e.to());
+                const auto n = G->get_node_info(e.to());
                 remove_passage_anchor(std::format("the consumer now executes '{}'", n.has_value() ? n->name() : "?"));
                 return;
             }
@@ -1306,7 +1306,7 @@ void SpecificWorker::step_passage_anchor()
     // that writes no edge (the claim just ended): "not stated", never a stale number (fix round 2).
     if (lost_room.has_value()) { if (wrote) pa.anchor->set_lost_prob(*G, pa.lost.p); }
     else pa.anchor->clear_lost_prob(*G);   // written only on a change
-    const bool alive = wrote or G->get_node(pa.anchor->id()).has_value();
+    const bool alive = wrote or G->has_node(pa.anchor->id());
     if (not alive)
     {
         std::print("door_concept: [anchor] {}@robot vanished from the graph — forgetting it\n", pa.door_name);

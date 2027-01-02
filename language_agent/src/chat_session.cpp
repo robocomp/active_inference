@@ -1667,15 +1667,15 @@ QString ChatSession::do_imagine(const QJsonObject& args)
     w.body_half_width = body_half_width_;
     w.robot_height_m = robot_height_m_;
     w.body_note = body_note_;
-    if (const auto room = G_->get_node(w.scene.room); room.has_value())
+    if (const auto room = G_->get_node_info(w.scene.room); room.has_value())
     {
         const auto robots = G_->get_nodes_by_type("robot");
         if (not robots.empty()) w.robot_sigma_m = edge_sigma_m(*G_, room->id(), robots.front().id());
         for (const auto& d : w.scene.doors)
-            if (const auto n = G_->get_node(d.name); n.has_value())
+            if (const auto n = G_->get_node_info(d.name); n.has_value())
                 if (const auto sg = edge_sigma_m(*G_, room->id(), n->id()); sg.has_value()) w.door_sigma_m[d.name] = *sg;
         for (const auto& o : w.scene.objects)
-            if (const auto n = G_->get_node(o.name); n.has_value())
+            if (const auto n = G_->get_node_info(o.name); n.has_value())
                 if (const auto sg = edge_sigma_m(*G_, room->id(), n->id()); sg.has_value()) w.object_sigma_m[o.name] = *sg;
     }
     if (const auto topo = remembered_topology(); topo.has_value()) w.topology = *topo;
@@ -2272,7 +2272,7 @@ std::string ChatSession::place_of(const rc::chat::OpenQuestion& qn, rc::chat::P2
         if (px.has_value() and py.has_value())
             for (std::size_t i = 0; i < std::min(px.value().get().size(), py.value().get().size()); ++i)
                 poly.push_back({px.value().get()[i], py.value().get()[i]});
-        for (const auto& d : G_->get_nodes_by_type("door"))
+        for (const auto& d : G_->get_nodes_info_by_type("door"))
             if (const auto t = rt->get_translation(rn, d.id()); t.has_value())
                 doors.emplace_back(d.name(), rc::chat::P2{static_cast<float>(t->x()), static_cast<float>(t->y())});
         break;
@@ -2403,7 +2403,7 @@ QString ChatSession::do_track_person(const QJsonObject& args)
     const std::string said = last_user_text_.toStdString();
     const auto who = pick_person(people, asked, said);
     if (not who.has_value()) return refuse(who.error());
-    if (not G_->get_node("aff_" + *who + "_track").has_value()) return refuse(*who + " cannot be kept in view now (they offer no track)");
+    if (not G_->has_node("aff_" + *who + "_track")) return refuse(*who + " cannot be kept in view now (they offer no track)");
     std::optional<double> seconds;   // a number, or a string holding one
     if (const auto v = args.value("seconds"); v.isDouble()) seconds = v.toDouble();
     else if (v.isString() and not v.toString().trimmed().isEmpty())
@@ -2498,7 +2498,7 @@ constexpr int kMaxPlanFixes = 2;   ///< planner re-asks with the checker's error
 
 bool ChatSession::name_exists(std::string_view name) const
 {
-    if (G_ and G_->get_node(std::string(name)).has_value()) return true;
+    if (G_ and G_->has_node(std::string(name))) return true;
     // a remembered room (named after the legs that lead into it) or a passage of the long-term memory (topology.h)
     if (rc::chat::is_remembered(remembered_now(), name)) return true;
     if (const auto topo = remembered_topology(); topo.has_value()) return rc::chat::remembered_name(*topo, name);
@@ -2507,7 +2507,7 @@ bool ChatSession::name_exists(std::string_view name) const
 
 std::optional<rc::chat::RememberedPlace> ChatSession::remembered_place(std::string_view name) const
 {
-    if (G_ and G_->get_node(std::string(name)).has_value()) return std::nullopt;   // live: it offers its own approach
+    if (G_ and G_->has_node(std::string(name))) return std::nullopt;   // live: it offers its own approach
     for (const auto& o : remembered_now().objects)
         if (o.name == name and not o.room.empty())
             return rc::chat::RememberedPlace{.pose = {.room = o.room, .x = o.x, .y = o.y},
@@ -2517,7 +2517,7 @@ std::optional<rc::chat::RememberedPlace> ChatSession::remembered_place(std::stri
 
 bool ChatSession::remembered_goto_card(const std::string& name, const QString& text)
 {
-    if (G_ and G_->get_node(name).has_value()) return false;   // live: the planner's ordinary approach
+    if (G_ and G_->has_node(name)) return false;   // live: the planner's ordinary approach
     const auto mem = remembered_now();
     const auto it = std::ranges::find(mem.objects, name, &rc::chat::RememberedObject::name);
     if (it == mem.objects.end() or it->room.empty()) return false;
@@ -3021,7 +3021,7 @@ QString ChatSession::show_lidar(const std::string& which_raw)
     else if (which.find("bpearl") != std::string::npos or which == "dome" or which == "lower") sensors = {"bpearl"};
     canvas_stop();
     lidars_.want(sensors);
-    const bool any = G_->get_node("helios").has_value() or G_->get_node("bpearl").has_value();
+    const bool any = G_->has_node("helios") or G_->has_node("bpearl");
     log_.write("draw_lidar", QJsonObject{{"which", q(which)}, {"sensor_nodes", any}});
     if (not any) return QStringLiteral("ERROR: the robot has no 3-D LiDAR nodes (helios / bpearl) in the graph");
     canvas_lidar_ = true;

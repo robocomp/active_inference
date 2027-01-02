@@ -170,7 +170,7 @@ void SpecificWorker::initialize()
         qFatal("episodic_agent needs [Agent.dsr] (alphabetically first, so G aliases it) and [Agent.em]; config "
                "declares: %s", found.c_str());
     }
-    if (not G_em_->get_node("root").has_value())
+    if (not G_em_->has_node("root"))
         qFatal("the episodic-memory graph has no root node -- is em_root.json reachable from the CWD?");
     if (pick("ltsm"))
         qFatal("episodic_agent: remove [Agent.ltsm] from the config -- ltsm memory is joined lazily ([EM] ltsm_domain)");

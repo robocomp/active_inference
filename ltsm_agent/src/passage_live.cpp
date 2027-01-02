@@ -93,14 +93,14 @@ PassageLive::Step PassageLive::step()
     // ── 1. RETIRE: a passage lives exactly as long as both of its doors ────────────────────────
     const auto door_name = [this](std::uint64_t id)
     {
-        const auto n = G_->get_node(id);
+        const auto n = G_->get_node_info(id);
         return n.has_value() ? n->name() : std::string("<gone>");
     };
     for (const auto &p : owned())
     {
         const auto matches = DSR::DSRGraph::get_node_edges_by_type(p, "match");
         const bool whole = matches.size() == 2
-                           and std::ranges::all_of(matches, [&](const auto &e) { return G_->get_node(e.to()).has_value(); });
+                           and std::ranges::all_of(matches, [&](const auto &e) { return G_->has_node(e.to()); });
         if (whole) continue;
         if (G_->delete_node(p.id()))
         {
@@ -150,7 +150,7 @@ PassageLive::Step PassageLive::step()
                 for (const auto &d : {best.value(), entry})
                     if (const auto h = ev_->remembered_hole(d); h.has_value())
                     {
-                        if (G_->get_node(h->passage.name()).has_value())
+                        if (G_->has_node(h->passage.name()))
                         {
                             // two live entries resolved to one remembered hole: the name is taken live, so this one
                             // cannot carry it (DSR names are unique). Logged, numbered fresh — never two holes on one name.

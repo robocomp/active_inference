@@ -660,7 +660,7 @@ void AgentPresenceMonitor::delete_subtree(const std::string &root_name)
         return;
     }
 
-    auto root_opt = graph->get_node(root_name);
+    auto root_opt = graph->get_node_info(root_name);
     if (!root_opt.has_value())
         return;
 
@@ -738,7 +738,7 @@ void AgentPresenceMonitor::check_node_requires()
     if (node_requires_.empty())
         return;
     const bool all_ok = std::all_of(node_requires_.begin(), node_requires_.end(),
-                                    [this](const std::string &name) { return graph->get_node(name).has_value(); });
+                                    [this](const std::string &name) { return graph->has_node(name); });
     if (all_ok == node_requires_ok_)
         return;
     node_requires_ok_ = all_ok;

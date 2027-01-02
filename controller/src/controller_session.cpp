@@ -262,7 +262,7 @@ bool ControllerSession::sync_world_state(std::uint64_t timestamp_ms,
                 const float phi = graph_->get_attrib_by_name<door_phi_rad_att>(dn.value()).value_or(-1.f);
                 // the anchor's believed leaf hypotheses, while its block is fresh (its pose is robot-relative)
                 if (rp.has_value())
-                    if (const auto an = graph_->get_node(door + std::string(rc::interaction::kAnchorSuffix)); an.has_value())
+                    if (const auto an = graph_->get_node_info(door + std::string(rc::interaction::kAnchorSuffix)); an.has_value())
                         if (const auto rd = rc::interaction::read_anchor_latest(*graph_, an->id());
                             rd.has_value() and now_ms - rd->first.stamp_ms <= rc::interaction::kAnchorStaleMs)
                         {
@@ -352,7 +352,7 @@ bool ControllerSession::sync_world_state(std::uint64_t timestamp_ms,
             const auto v = door_passage_.view();
             std::uint64_t want = 0;
             if (robot != 0 and door_passage_.active() and v.step == rc::DoorPassage::Step::Cross)
-                if (const auto d = graph_->get_node(v.door); d.has_value()
+                if (const auto d = graph_->get_node_info(v.door); d.has_value()
                     and rc::exit_fact::room_of(*graph_, d->id()) == world_model.graph_state().room_id)
                     want = d->id();
             if (want != crossing_door_ and robot != 0)
@@ -367,7 +367,7 @@ bool ControllerSession::sync_world_state(std::uint64_t timestamp_ms,
         if (dp.exit.has_value())
         {
             const auto robot = world_model.graph_state().robot_id;
-            const auto face = graph_->get_node(dp.exit->door);
+            const auto face = graph_->get_node_info(dp.exit->door);
             if (robot != 0 and face.has_value() and rc::exit_fact::write_crossed(*graph_, robot, face->id(), dp.exit->predicted_room_id))
                 std::println("[door-route] {}: exit written (predicted room id {})", dp.exit->door, dp.exit->predicted_room_id);
             else
@@ -1353,7 +1353,7 @@ std::optional<ControllerPlanningStep> ControllerSession::build_planning_step(std
         std::uint64_t want = 0;
         const bool crossing = door_passage_.view().step == rc::DoorPassage::Step::Cross;
         if (crossing and door_route_leg_.has_value() and door_route_leg_->through and door_route_leg_->cross.has_value())
-            if (const auto n = graph_->get_node("aff_" + door_route_leg_->door + "_cross"); n.has_value()) want = n->id();
+            if (const auto n = graph_->get_node_info("aff_" + door_route_leg_->door + "_cross"); n.has_value()) want = n->id();
         if (want != 0)
         {
             const int epoch = rc::AffordanceManager::producer_epoch(graph_, want).value_or(0);
@@ -1380,7 +1380,7 @@ std::optional<ControllerPlanningStep> ControllerSession::build_planning_step(std
     {
         std::uint64_t want = 0;
         if (not dp_chain_close_.empty() and robot_pose.has_value())
-            if (const auto n = graph_->get_node(dp_chain_close_); n.has_value()) want = n->id();
+            if (const auto n = graph_->get_node_info(dp_chain_close_); n.has_value()) want = n->id();
         if (want != 0)
         {
             const int epoch = rc::AffordanceManager::producer_epoch(graph_, want).value_or(0);
@@ -3138,7 +3138,7 @@ std::optional<ControllerSession::PerceivedDoor> ControllerSession::perceived_doo
 {
     if (graph_ == nullptr) return std::nullopt;
     const std::string aff = "aff_" + door + "_cross";
-    const auto n = graph_->get_node(aff);
+    const auto n = graph_->get_node_info(aff);
     if (not n.has_value()) return std::nullopt;
     const auto a = read_cross_anchor(n->id(), aff, /*accept_stale=*/false);
     if (not a.has_value() or not a->fresh or a->width_m <= 0.f or not a->pose.x.allFinite()) return std::nullopt;
@@ -3190,7 +3190,7 @@ bool ControllerSession::build_door_route(const ControllerRobotPose &robot_pose, 
             if (const auto w = graph_->get_attrib_by_name<width_m_att>(dn.value()); w.has_value() and w.value() > 0.f)
                 prm.opening_half_m = 0.5f * w.value();
     // ★The hole the robot PERCEIVES (its interaction anchor) is the axis when there is one (door_route.h).
-    prm.standpoint_live = graph_ != nullptr and graph_->get_node("aff_" + leg.door + "_approach").has_value();   // CD1: door_route.h
+    prm.standpoint_live = graph_ != nullptr and graph_->has_node("aff_" + leg.door + "_approach");   // CD1: door_route.h
     // ★ C1 (bedpilot4_P01): a SHUT door's approach is done where door_concept's approach contract holds (door_route.h in_reach)
     // (the contract's own level, `pre:door_reach_prob` on aff_<door>_approach, read once for this leg; door_concept's verdict and its
     //  published band read now — door_reach_reading.h)
@@ -5611,7 +5611,7 @@ void ControllerSession::update_affordance_view(const ControllerRobotPose &robot_
     v.policy = std::string(rc::affordance::to_string(target_contract_.policy));
     v.elapsed_s = static_cast<float>(now_ms - affordance_started_ms_) * 1e-3f;
     if (graph_ and last_target_info_->parent_node_id != 0)
-        if (const auto pn = graph_->get_node(last_target_info_->parent_node_id); pn.has_value())
+        if (const auto pn = graph_->get_node_info(last_target_info_->parent_node_id); pn.has_value())
             v.object = pn->name();
 
     // ★THE FEEDBACK NODE, RESOLVED THE WAY THE CONTRACT SAYS — not taken from feedback_node_id_.
@@ -5953,7 +5953,7 @@ void ControllerSession::log_focus(const ControllerRobotPose &robot_pose, const C
         // node ids are stable for a node's life: resolve once per name (get_node returns a full node copy), keep only hits
         auto it = focus_ids_.find(name);
         if (it == focus_ids_.end() and graph_ != nullptr)
-            if (const auto node = graph_->get_node(name); node.has_value())
+            if (const auto node = graph_->get_node_info(name); node.has_value())
                 it = focus_ids_.emplace(name, static_cast<std::int64_t>(node->id())).first;
         const std::int64_t id = it != focus_ids_.end() ? it->second : 0;
         objects.push_back({id, std::move(name), soft[i].polygon, soft[i].risk_nats, soft[i].pos_cov});
@@ -5985,7 +5985,7 @@ void ControllerSession::log_focus(const ControllerRobotPose &robot_pose, const C
     {
         auto it = focus_ids_.find(plan_target);
         if (it == focus_ids_.end() and graph_ != nullptr)
-            if (const auto node = graph_->get_node(plan_target); node.has_value())
+            if (const auto node = graph_->get_node_info(plan_target); node.has_value())
                 it = focus_ids_.emplace(plan_target, static_cast<std::int64_t>(node->id())).first;
         if (it != focus_ids_.end()) plan_target_id = it->second;
     }
@@ -7564,7 +7564,7 @@ std::optional<std::uint64_t> ControllerSession::front_mask_node_id() const
 {
     if (not graph_)
         return std::nullopt;
-    if (front_mask_node_id_ != 0 and graph_->get_node(front_mask_node_id_).has_value())
+    if (front_mask_node_id_ != 0 and graph_->has_node(front_mask_node_id_))
         return front_mask_node_id_;
     front_mask_node_id_ = 0;
     if (const auto ref = rc::masks::find_front_mask_node(*graph_); ref.has_value())

@@ -681,7 +681,7 @@ std::optional<Eigen::Affine3d> CameraVisualizer::predicted_camera_from_room(std:
     if (!graph_ || !inner_eigen_api_)
         return std::nullopt;
 
-    const auto room_node = graph_->get_node(room_frame_name());
+    const auto room_node = graph_->get_node_info(room_frame_name());
     if (!room_node.has_value())
         return std::nullopt;
 
@@ -757,7 +757,7 @@ std::vector<Eigen::Vector2f> CameraVisualizer::project_points_to_image(
         return image_points;
     }
 
-    if (!graph_ || !graph_->get_node(room_frame_name()).has_value() || !graph_->get_node(camera_node_name_).has_value())
+    if (!graph_ || !graph_->has_node(room_frame_name()) || !graph_->has_node(camera_node_name_))
     {
         const float nan = std::numeric_limits<float>::quiet_NaN();
         for (std::size_t i = 0; i < world_points.size(); ++i)
@@ -799,7 +799,7 @@ void CameraVisualizer::draw_projections(QImage& image, std::uint64_t rt_timestam
     if (!camera_data_.valid)
         return;
 
-    if (!graph_ || !graph_->get_node(room_frame_name()).has_value() || !graph_->get_node(camera_node_name_).has_value())
+    if (!graph_ || !graph_->has_node(room_frame_name()) || !graph_->has_node(camera_node_name_))
         return;
 
     auto corners_3d = get_room_corners_3d();

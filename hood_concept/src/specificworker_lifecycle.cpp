@@ -355,7 +355,7 @@ void SpecificWorker::run_instance_tracker()
     if (not res.births.empty())
     {
         std::set<std::string> live_names;
-        for (const auto& n : G->get_nodes_by_type("object"))
+        for (const auto& n : G->get_nodes_info_by_type("object"))
             if (n.name().starts_with("hood_")) live_names.insert(n.name());
         // Only when the birth parent (latched room) IS the current room ltom publishes under (rc::recall_room).
         if (const auto room = rc::recall_room(room_node_id_, rc::room::current_room(*G)))

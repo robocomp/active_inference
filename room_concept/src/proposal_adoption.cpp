@@ -297,10 +297,10 @@ const char* to_string(Admission a)
 Admission admit(DSR::DSRGraph& G, const Proposal& p, std::uint64_t provisional_room)
 {
     if (not p.well_formed) return Admission::Malformed;
-    if (provisional_room == 0 or p.parent != provisional_room or not G.get_node(p.parent).has_value()
+    if (provisional_room == 0 or p.parent != provisional_room or not G.has_node(p.parent)
         or not G.get_edge(p.parent, p.parent, "proto").has_value())
         return Admission::NotProvisional;
-    if (const auto other = G.get_node(p.live_name); other.has_value() and other->id() != p.parent)
+    if (const auto other = G.get_node_info(p.live_name); other.has_value() and other->id() != p.parent)
         return Admission::NameTaken;
     return Admission::Judge;
 }
@@ -319,7 +319,7 @@ Adoption adopt_in_place(DSR::DSRGraph& G, const Proposal& p, std::uint64_t robot
     auto P = G.get_node(p.parent);
     if (not P.has_value()) { a.why = "P is gone"; return a; }
     if (not G.get_edge(p.parent, p.parent, "proto").has_value()) { a.why = "P is not provisional (no proto edge)"; return a; }
-    if (const auto other = G.get_node(p.live_name); other.has_value() and other->id() != p.parent)
+    if (const auto other = G.get_node_info(p.live_name); other.has_value() and other->id() != p.parent)
     { a.why = "the name " + p.live_name + " is held by id " + std::to_string(other->id()); return a; }
 
     // P's own RT children (robot; walls under P or under P's floor), found BEFORE anything is written.
@@ -331,7 +331,7 @@ Adoption adopt_in_place(DSR::DSRGraph& G, const Proposal& p, std::uint64_t robot
         for (const auto& e : G.get_node_edges_by_type(fn.value(), "RT"))
         {
             if (e.from() != from) continue;
-            const auto child = G.get_node(e.to());
+            const auto child = G.get_node_info(e.to());
             if (not child.has_value()) continue;
             if ((robot_allowed and e.to() == robot_id) or child->type() == "wall") own.emplace_back(from, e.to());
         }
@@ -341,7 +341,7 @@ Adoption adopt_in_place(DSR::DSRGraph& G, const Proposal& p, std::uint64_t robot
     const bool robot_parent = robot_id != 0 and G.get_edge(robot_id, p.parent, "RT").has_value();
     for (const auto& e : G.get_node_edges_by_type(P.value(), "RT"))
         if (e.from() == p.parent)
-            if (const auto c = G.get_node(e.to()); c.has_value() and c->type() == "floor") collect(c->id(), false);
+            if (const auto c = G.get_node_info(e.to()); c.has_value() and c->type() == "floor") collect(c->id(), false);
 
     // 1. The identity change, in ONE update_node: name, room_id, outline. Refused ⇒ nothing else is written.
     P->name(p.live_name);

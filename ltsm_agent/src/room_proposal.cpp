@@ -77,7 +77,7 @@ RoomProposal::Verdict RoomProposal::verdict() const
 {
     if (id_ == 0) return Verdict::Gone;
     const auto n = live_->get_node(id_);
-    if (not n.has_value() or not live_->get_node(P_).has_value()) return Verdict::Gone;
+    if (not n.has_value() or not live_->has_node(P_)) return Verdict::Gone;
     const auto s = live_->get_attrib_by_name<state_att>(n.value()).value_or(std::string(kPending));
     if (s == kAccepted) return Verdict::Accepted;
     if (s == kRejected) return Verdict::Rejected;
@@ -109,7 +109,7 @@ std::optional<RoomProposal::Accepted> RoomProposal::accepted() const
 void RoomProposal::withdraw()
 {
     if (id_ != 0)
-        if (const auto n = live_->get_node(id_); n.has_value() and live_->delete_node(id_))
+        if (const auto n = live_->get_node_info(id_); n.has_value() and live_->delete_node(id_))
             qInfo().noquote() << QString::fromStdString(std::format("[proposal] {} withdrawn", n->name()));
     id_ = 0;
     P_ = 0;

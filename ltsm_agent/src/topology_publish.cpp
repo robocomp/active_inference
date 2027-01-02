@@ -30,11 +30,11 @@ std::optional<DSR::Node> owning_room(DSR::DSRGraph& g, const DSR::Node& n)
 std::string build_topology_json(DSR::DSRGraph& memory, DSR::DSRGraph& live)
 {
     std::vector<rc::ltsm::TopoRoom> rooms;
-    for (const auto& r : memory.get_nodes_by_type("room"))
+    for (const auto& r : memory.get_nodes_info_by_type("room"))
     {
         const auto name = rc::ltsm::live_name(r.name());
         if (std::ranges::any_of(rooms, [&](const auto& x) { return x.name == name; })) continue;
-        rooms.push_back({.name = name, .live = live.get_node(name).has_value()});
+        rooms.push_back({.name = name, .live = live.has_node(name)});
     }
     std::ranges::sort(rooms, {}, &rc::ltsm::TopoRoom::name);
     std::vector<std::uint64_t> room_ids;   // every memory room's id (a repeated live name still has its own)
@@ -47,7 +47,7 @@ std::string build_topology_json(DSR::DSRGraph& memory, DSR::DSRGraph& live)
     // far end of a passage is also "live" but its door is not the one the robot stands at.
     std::string current;
     if (const auto cid = rc::room::current_edge_room(live); cid.has_value())
-        if (const auto cn = live.get_node(cid.value()); cn.has_value()) current = cn->name();
+        if (const auto cn = live.get_node_info(cid.value()); cn.has_value()) current = cn->name();
 
     std::vector<rc::ltsm::TopoPassage> passages;
     for (const auto& n : memory.get_nodes_by_type("metaconcept"))
@@ -183,7 +183,7 @@ bool TopologyPublisher::refresh()
 
 void TopologyPublisher::remove()
 {
-    for (const auto& n : live_->get_nodes_by_type("metaconcept"))
+    for (const auto& n : live_->get_nodes_info_by_type("metaconcept"))
         if (n.name() == kNodeName) live_->delete_node(n.id());
     last_.clear();
 }

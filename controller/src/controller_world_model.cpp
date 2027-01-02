@@ -50,7 +50,7 @@ bool ControllerWorldModel::refresh_graph_state()
     //   (room_resolve.h) moves with the robot; nullopt is "nobody has told me", never a release, so the cached room
     //   is kept through a moment of ambiguity.
     // every room's name -> id, so a mission naming a room that was renamed ELSEWHERE (not the current one) still resolves
-    for (const auto &n : graph_->get_nodes_by_type("room")) graph_state_.room_aliases[n.name()] = n.id();
+    for (const auto &n : graph_->get_nodes_info_by_type("room")) graph_state_.room_aliases[n.name()] = n.id();
     // The robot's room is room_concept's (its live robot->room RT edge); ltsm's `current` only says how far it has archived
     // (spec Revision 3: a crossing closes when the two agree).
     graph_state_.archived_room_id = rc::room::current_edge_room(*graph_).value_or(0);
@@ -73,7 +73,7 @@ bool ControllerWorldModel::refresh_graph_state()
             case rc::RoomEvent::None: break;
         }
     }
-    else if (not graph_state_.room_name.empty() and !graph_->get_node(graph_state_.room_id).has_value())
+    else if (not graph_state_.room_name.empty() and !graph_->has_node(graph_state_.room_id))
     {
         graph_state_.room_id = 0;
         graph_state_.room_name.clear();
@@ -87,7 +87,7 @@ bool ControllerWorldModel::refresh_graph_state()
             graph_state_.robot_name = robot_nodes.front().name();
         }
     }
-    else if (!graph_->get_node(graph_state_.robot_id).has_value())
+    else if (!graph_->has_node(graph_state_.robot_id))
     {
         graph_state_.robot_id = 0;
         graph_state_.robot_name.clear();
@@ -194,7 +194,7 @@ std::optional<Eigen::Vector2f> ControllerWorldModel::read_node_room_xy(std::uint
 {
     if (!graph_ || !inner_eigen_api_ || !graph_state_.ready() || !params_)
         return std::nullopt;
-    const auto node = graph_->get_node(node_id);
+    const auto node = graph_->get_node_info(node_id);
     if (!node.has_value())
         return std::nullopt;
 

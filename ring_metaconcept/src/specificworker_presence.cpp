@@ -29,7 +29,7 @@ void SpecificWorker::remove_owned_dining_set_nodes()
 
     std::vector<std::uint64_t> to_delete;
     for (const std::string type : {"metaconcept", "object"})
-        for (const auto& node : G->get_nodes_by_type(type))
+        for (const auto& node : G->get_nodes_info_by_type(type))
             if (node.name().rfind(cfg_.node_prefix, 0) == 0)
                 to_delete.push_back(node.id());
 

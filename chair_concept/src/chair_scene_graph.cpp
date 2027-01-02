@@ -61,7 +61,7 @@ std::uint64_t ChairSceneGraph::create_instance_from_detection(const Eigen::Vecto
     // etc/instance_identity.csv and issues max(persisted, highest live chair_<N>) + 1, written to disk before use.
     // DSR node type is the generic "object"; the class is the name prefix "chair_".
     std::vector<std::string> live_names;
-    for (const auto& n : G_->get_nodes_by_type("object"))
+    for (const auto& n : G_->get_nodes_info_by_type("object"))
         if (n.name().starts_with("chair_"))
             live_names.push_back(n.name());
     if (not identity_)

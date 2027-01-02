@@ -11,7 +11,7 @@ namespace rc
 
 bool MissionNode::ensure(DSR::DSRGraph& G)
 {
-    if (id_ != 0 and not G.get_node(id_).has_value())
+    if (id_ != 0 and not G.has_node(id_))
     {
         std::println("[mission] our '{}' node {} disappeared — recreating it", kName, id_);
         id_ = 0;
@@ -20,7 +20,7 @@ bool MissionNode::ensure(DSR::DSRGraph& G)
     }
     if (id_ == 0)
     {
-        if (const auto other = G.get_node(kName); other.has_value())
+        if (const auto other = G.get_node_info(kName); other.has_value())
         {
             G.delete_node(other->id());
             std::println("[mission] removed stale '{}' node id={} (a previous run's)", kName, other->id());
@@ -41,7 +41,7 @@ bool MissionNode::ensure(DSR::DSRGraph& G)
         id_ = ins.value();
     }
     if (not edge_done_)
-        if (const auto robot = G.get_node(kRobotNode); robot.has_value())
+        if (const auto robot = G.get_node_info(kRobotNode); robot.has_value())
             edge_done_ = G.insert_or_assign_edge(DSR::Edge::create<has_edge_type>(robot->id(), id_));
     return true;
 }

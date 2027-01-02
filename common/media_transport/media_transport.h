@@ -504,7 +504,7 @@ make_lidar_subscriber_from_graph(Graph& graph, const std::string& node_name,
     //                  log on P3Bot.
     //   node PRESENT but no descriptor → the producer has not advertised yet. Transient and worth
     //                  reporting, so this one still speaks.
-    if (not graph.get_node(node_name).has_value())
+    if (not graph.has_node(node_name))
         return nullptr;
     auto desc = descriptor_from_graph(graph, node_name);
     auto cfg  = desc.has_value() ? desc->subscriber_config(stream_key) : std::nullopt;

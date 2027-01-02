@@ -189,7 +189,7 @@ void RoomRecognizer::end_episode()
     if (swap_ack_ and prov_id_ != 0) released_ = true;     // an executed swap's window closes with its episode
     if (node_id_ != 0)
     {
-        if (live_->get_node(node_id_).has_value()) live_->delete_node(node_id_);
+        if (live_->has_node(node_id_)) live_->delete_node(node_id_);
         node_id_ = 0;
     }
     if (prov_id_ != 0)
@@ -220,7 +220,7 @@ void RoomRecognizer::track_current()
     std::string mem_name;
     if (cur.has_value())
         if (const auto room = live_->get_node(cur.value()); room.has_value())
-            if (const auto m = ev_.memory_prefix(room.value()) + room->name(); mem_->get_node(m).has_value()) mem_name = m;
+            if (const auto m = ev_.memory_prefix(room.value()) + room->name(); mem_->has_node(m)) mem_name = m;
     if (mem_name == cur_mem_) return;
 
     // (a running episode is judged by step(): it spans the promotion)
@@ -239,10 +239,10 @@ void RoomRecognizer::track_current()
 
 void RoomRecognizer::publish(const std::vector<float> &post)
 {
-    if (node_id_ == 0 or not live_->get_node(node_id_).has_value())
+    if (node_id_ == 0 or not live_->has_node(node_id_))
     {
         node_id_ = 0;
-        if (const auto n = live_->get_node(kRecognition); n.has_value()) node_id_ = n->id();
+        if (const auto n = live_->get_node_info(kRecognition); n.has_value()) node_id_ = n->id();
     }
     if (node_id_ != 0 and ids_ == published_ids_ and post == published_) return;      // identical: no rewrite
     std::optional<DSR::Node> node = node_id_ != 0 ? live_->get_node(node_id_) : std::nullopt;
@@ -431,7 +431,7 @@ RoomRecognizer::Step RoomRecognizer::step_impl()
     bool phase_b = false;
     if (prov_id_ != 0)
     {
-        const auto cur_rid = live_->get_node(cur.value()).has_value()
+        const auto cur_rid = live_->has_node(cur.value())
                                  ? live_->get_attrib_by_name<room_id_att>(live_->get_node(cur.value()).value()) : std::nullopt;
         if (cur.value() == prov_id_) { phase_b = true; promoted_ = true; }
         else if (commit_.state == rc::recog::Commit::State::Committed and commit_.room >= 0 and commit_.room < int(ids_.size())

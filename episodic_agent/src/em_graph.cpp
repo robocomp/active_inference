@@ -111,7 +111,7 @@ bool EmGraph::upsert(const Record& r)
     if (not root) return false;
     std::uint64_t parent_id = root->id();
     if (not r.parent.empty())
-        if (const auto p = G_->get_node(r.parent); p.has_value()) parent_id = p->id();
+        if (const auto p = G_->get_node_info(r.parent); p.has_value()) parent_id = p->id();
     auto n = ensure_node(r.id, parent_id);
     if (not n) return false;
     G_->add_or_modify_attrib_local<em_record_att>(*n, compact(to_json(r)));

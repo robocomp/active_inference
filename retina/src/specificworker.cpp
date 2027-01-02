@@ -1955,7 +1955,7 @@ std::optional<SpecificWorker::SceneFrame> SpecificWorker::process_scene_frame(FP
             static std::uint64_t n_total = 0, n_clamp = 0, lag_sum = 0, lag_max = 0;
             static auto last_rep = std::chrono::steady_clock::now();
             const auto robot_n = G->get_node(robot_name);
-            const auto room_n  = G->get_node(room_name);
+            const auto room_n  = G->get_node_info(room_name);
             if (robot_n.has_value() && room_n.has_value())
                 if (auto e = G->get_rt_api()->get_edge_RT(robot_n.value(), room_n->id()); e.has_value())
                     if (auto ts = G->get_attrib_by_name<rt_timestamps_att>(e.value()); ts.has_value())

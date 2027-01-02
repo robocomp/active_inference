@@ -157,7 +157,7 @@ GraphView read_graph(DSR::DSRGraph& G, DSR::InnerEigenAPI& ie, std::span<const s
                 {
                     std::optional<rc::exclusion::DataSolid> in_room;
                     if (par.value() == room->id()) in_room = ds;
-                    else if (const auto pn = G.get_node(par.value()); pn.has_value())
+                    else if (const auto pn = G.get_node_info(par.value()); pn.has_value())
                         if (const auto Tp = ie.get_transformation_matrix(room->name(), pn->name()); Tp.has_value())
                             in_room = rc::exclusion::transformed(*ds, Tp->matrix());
                     if (in_room.has_value())

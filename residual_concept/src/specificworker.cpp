@@ -1891,7 +1891,7 @@ void SpecificWorker::publish_grid_display(const rc::OccupancyGrid::CellExplained
     // ★ LINK 5 (exit_fact.h, user 2026-10-31): our `residual` node still hangs from the room the robot left. When ltsm has
     //   archived that room (link 4) the owner deletes it — ltsm deletes nothing of ours any more — and it is re-made
     //   under the current room just below.
-    if (const auto old = G->get_node("residual"); old.has_value())
+    if (const auto old = G->get_node_info("residual"); old.has_value())
         if (const auto r = rc::exit_fact::room_of(*G, old->id()); r != 0 and r != room_node_id_ and rc::exit_fact::is_archived(*G, r))
             if (G->delete_node(old->id()))
                 std::println("[grid] 'residual' deleted under archived room {} (link 4); re-made under the current room", r);

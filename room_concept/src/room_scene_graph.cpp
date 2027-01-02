@@ -540,7 +540,7 @@ bool RoomSceneGraph::write_robot_room_rt(const Eigen::Affine2f& robot_pose_int,
     // the room's own edge was stamped `valid=false` once, at the crossing, and is never touched again.
     if (child_override == 0 and room_rt_retired_)
     {
-        if (proto_room_id_ == 0 or not G_->get_node(proto_room_id_).has_value())
+        if (proto_room_id_ == 0 or not G_->has_node(proto_room_id_))
         {
             // Losing the proto-room after retiring the room leaves nowhere truthful to publish. Say so
             // loudly and write NOTHING: an aged edge is a condition consumers already handle, whereas a
@@ -593,7 +593,7 @@ bool RoomSceneGraph::write_robot_room_rt(const Eigen::Affine2f& robot_pose_int,
     {
         if (id == 0)
             return "0:<unset>";
-        if (const auto node = G_->get_node(id); node.has_value())
+        if (const auto node = G_->get_node_info(id); node.has_value())
             return QString::number(id) + ":" + QString::fromStdString(node->name());
         return QString::number(id) + ":<missing>";
     };
@@ -616,13 +616,13 @@ bool RoomSceneGraph::write_robot_room_rt(const Eigen::Affine2f& robot_pose_int,
                    << "room=" << describe_node(dsr_room_id_);
     };
 
-    if ((dsr_world_id_ == 0 || !G_->get_node(dsr_world_id_).has_value()) ||
-        (dsr_robot_id_ == 0 || !G_->get_node(dsr_robot_id_).has_value()))
+    if ((dsr_world_id_ == 0 || !G_->has_node(dsr_world_id_)) ||
+        (dsr_robot_id_ == 0 || !G_->has_node(dsr_robot_id_)))
     {
         check_init_graph_is_valid();
     }
 
-    if (child_override == 0 && room_node_created_ && !G_->get_node(dsr_room_id_).has_value())
+    if (child_override == 0 && room_node_created_ && !G_->has_node(dsr_room_id_))
     {
         qWarning() << "dsr_update_pose: cached room node missing, resetting room state"
                    << "room_id=" << dsr_room_id_;
@@ -645,7 +645,7 @@ bool RoomSceneGraph::write_robot_room_rt(const Eigen::Affine2f& robot_pose_int,
     auto parent_opt = G_->get_node(parent_id);
     if (!parent_opt.has_value()) return false;
 
-    if (!G_->get_node(child_id).has_value())
+    if (!G_->has_node(child_id))
     {
         qWarning() << "dsr_update_pose: destination node missing, skipping RT update"
                    << "parent_id=" << parent_id
@@ -955,7 +955,7 @@ bool RoomSceneGraph::write_robot_room_rt(const Eigen::Affine2f& robot_pose_int,
     // disagree about when or where the robot was.
     if (child_override == 0 and proto_room_id_ != 0)
     {
-        if (not G_->get_node(proto_room_id_).has_value())
+        if (not G_->has_node(proto_room_id_))
         {
             qWarning() << "[room][proto] proto-room node" << proto_room_id_ << "vanished — forgetting it";
             proto_room_id_ = 0;
@@ -981,7 +981,7 @@ std::uint64_t RoomSceneGraph::room_of_node(std::uint64_t id) const
 {
     for (int hop = 0; hop < 8 and id != 0; ++hop)
     {
-        const auto n = G_->get_node(id);
+        const auto n = G_->get_node_info(id);
         if (not n.has_value()) return 0;
         if (n->type() == "room") return id;
         std::uint64_t up = 0;
@@ -1014,7 +1014,7 @@ void RoomSceneGraph::reap_archived_rooms()
             if (not n.has_value()) continue;
             for (const auto& e : DSR::DSRGraph::get_node_edges_by_type(n.value(), "RT"))
             {
-                const auto c = G_->get_node(e.to());
+                const auto c = G_->get_node_info(e.to());
                 if (not c.has_value() or c->type() == "robot" or c->type() == "root") continue;
                 if (c->type() != "wall" and c->type() != "floor")
                 {
@@ -1036,7 +1036,7 @@ void RoomSceneGraph::reap_archived_rooms()
         if (foreign) continue;   // another owner has not let its nodes go yet: next update
         std::ranges::sort(ours, [](const auto& a, const auto& b) { return a.second > b.second; });
         for (const auto& [id, depth] : ours) G_->delete_node(id);
-        const std::string name = G_->get_node(room).has_value() ? G_->get_node(room)->name() : std::string("<gone>");
+        const std::string name = G_->has_node(room) ? G_->get_node(room)->name() : std::string("<gone>");
         if (G_->delete_node(room))
             std::println("[room] {} deleted with its {} wall/floor node(s): archived by ltsm (link 4), nothing else under it",
                          name, ours.size());
@@ -1214,7 +1214,7 @@ void RoomSceneGraph::step_proto_room_impl(const rc::RoomConcept::UpdateResult& r
     // including against a graph left over from before the rename, where the first room is plain "room":
     // it carries no digits, the scan skips it, and k lands on 2 all the same.
     std::uint64_t k = 1;
-    for (const auto& r : G_->get_nodes_by_type("room"))
+    for (const auto& r : G_->get_nodes_info_by_type("room"))
         if (const std::string_view nm = r.name(); nm.starts_with("room_"))
         {
             std::uint64_t v = 0;
@@ -1250,7 +1250,7 @@ void RoomSceneGraph::step_proto_room_impl(const rc::RoomConcept::UpdateResult& r
     if (recall.has_value())
     {
         bool taken = false;
-        for (const auto& r : G_->get_nodes_by_type("room")) taken = taken or r.name() == recall->name;
+        for (const auto& r : G_->get_nodes_info_by_type("room")) taken = taken or r.name() == recall->name;
         if (not taken and recall->room_index > 0) { name = recall->name; k = recall->room_index; }
     }
 
@@ -1684,7 +1684,7 @@ bool RoomSceneGraph::sweep_foreign_rooms()
         // Only this agent's intentions (by name): another agent's under the leftover room is its owner's to
         // remove (trace S2).
         for (const auto& e : G_->get_node_edges_by_type(r, "has_intention"))
-            if (const auto c = G_->get_node(e.to()); c.has_value() and std::ranges::contains(kOwnIntentions, c->name()))
+            if (const auto c = G_->get_node_info(e.to()); c.has_value() and std::ranges::contains(kOwnIntentions, c->name()))
                 G_->delete_node(e.to());
         qWarning() << "[room][startup-proto] deleting LEFTOVER room node" << QString::fromStdString(r.name())
                    << r.id() << "— it synced in after the start-up sweep and would out-rank the start-up proto";
@@ -1733,7 +1733,7 @@ bool RoomSceneGraph::birth_startup_proto(const rc::RoomConcept::UpdateResult& re
 {
     (void) res;
     if (not G_ or not rt_api_) { why = "no_graph"; return false; }
-    if (dsr_robot_id_ == 0 or not G_->get_node(dsr_robot_id_).has_value())
+    if (dsr_robot_id_ == 0 or not G_->has_node(dsr_robot_id_))
         check_init_graph_is_valid();
     if (dsr_robot_id_ == 0) { why = "no_robot_node"; return false; }
 
@@ -1852,7 +1852,7 @@ std::optional<RoomSceneGraph::Recall> RoomSceneGraph::find_recall(const rc::Door
         //   pingpong19: the old flip fired on every recall because door frames follow their WALL's winding).
         const float half_w = 0.5f * (ap.b - ap.a).norm();
         // F_live: the live door node's pose in the current room (its RT chain), in the INTERNAL frame.
-        const auto rn = G_->get_node(dsr_room_id_);
+        const auto rn = G_->get_node_info(dsr_room_id_);
         if (not rn.has_value()) continue;
         auto ie = G_->get_inner_eigen_api();   // fresh instance: empty ts==0 cache, nothing to go stale
         // ★ THE LIVE FACE FROM THE ANCHOR WHEN THERE IS ONE (2026-11-01, user "Go"; pingpong36/37: placed via the door NODE the
@@ -3005,7 +3005,7 @@ void RoomSceneGraph::on_affordance_attr_changed(std::uint64_t node_id)
 bool RoomSceneGraph::ensure_calib_node()
 {
     if (G_ == nullptr or dsr_room_id_ == 0) return false;
-    if (G_->get_node("afford_calib").has_value()) return true;
+    if (G_->has_node("afford_calib")) return true;
 
     DSR::Node n = DSR::Node::create<affordance_node_type>("afford_calib");
     G_->add_or_modify_attrib_local<level_att>(n, 3);
@@ -4074,7 +4074,7 @@ void RoomSceneGraph::log_table_landmarks()
         float wx = std::numeric_limits<float>::quiet_NaN(), wy = wx, wyaw = wx;
         std::string parent_name = "?";
         if (const auto p = G_->get_attrib_by_name<parent_att>(n); p.has_value())
-            if (const auto pn = G_->get_node(p.value()); pn.has_value())
+            if (const auto pn = G_->get_node_info(p.value()); pn.has_value())
                 parent_name = pn->name();
         if (const auto rt = rt_api_->get_RT_pose_from_parent(n); rt.has_value())
         {
@@ -4234,7 +4234,7 @@ void RoomSceneGraph::refresh_object_anchors()
             if (not node_is_object_class(*G_, n, "table")) continue;
             std::string parent_name = "?";
             if (const auto p = G_->get_attrib_by_name<parent_att>(n); p.has_value())
-                if (const auto pn = G_->get_node(p.value()); pn.has_value())
+                if (const auto pn = G_->get_node_info(p.value()); pn.has_value())
                     parent_name = pn->name();
             if (const auto rt = rt_api_->get_RT_pose_from_parent(n); rt.has_value())
                 rc::status::print("[room][anchors]   RAW {} #{} parent='{}' t=({:.2f},{:.2f})\n",
@@ -4322,7 +4322,7 @@ RoomSceneGraph::WallNaming RoomSceneGraph::wall_naming(const std::string& room_n
 std::vector<DSR::Node> RoomSceneGraph::own_wall_nodes(const WallNaming& nm) const
 {
     std::vector<DSR::Node> out;
-    const auto own_floor = G_->get_node(nm.floor_name);
+    const auto own_floor = G_->get_node_info(nm.floor_name);
     for (auto& w : G_->get_nodes_by_type("wall"))
     {
         const auto par = G_->get_attrib_by_name<parent_att>(w);
@@ -4483,7 +4483,7 @@ void RoomSceneGraph::sync_walls_to_polygon(const std::vector<Eigen::Vector2f>& p
 void RoomSceneGraph::publish_wall_seen_prob()
 {
     if (not G_ or not free_space_.has_value() or recalled_visit_ or dsr_room_id_ == 0) return;
-    const auto room = G_->get_node(dsr_room_id_);
+    const auto room = G_->get_node_info(dsr_room_id_);
     if (not room.has_value()) return;
     const auto& fit = refiner_.last();
     if (not (fit.sigma > 0.f) or not (fit.eps > 0.f) or not (fit.ell > 0.f)) return;

@@ -30,7 +30,7 @@ namespace rc::exit_fact
 {
 inline bool is_type(DSR::DSRGraph& G, std::uint64_t id, const char* type)
 {
-    const auto n = G.get_node(id);
+    const auto n = G.get_node_info(id);
     return n.has_value() and n->type() == type;
 }
 /// A door face: door_concept's generic `object` node carrying object_subtype "door" (door_scene_graph.cpp).
@@ -161,7 +161,7 @@ inline std::uint64_t room_of(DSR::DSRGraph& G, std::uint64_t id)
 {
     for (int hop = 0; hop < 8 and id != 0; ++hop)
     {
-        const auto n = G.get_node(id);
+        const auto n = G.get_node_info(id);
         if (not n.has_value()) return 0;
         if (n->type() == "room") return id;
         std::uint64_t up = 0;
@@ -175,7 +175,7 @@ inline std::uint64_t room_of(DSR::DSRGraph& G, std::uint64_t id)
 inline std::vector<std::uint64_t> archived_rooms(DSR::DSRGraph& G)
 {
     std::vector<std::uint64_t> out;
-    for (const auto& r : G.get_nodes_by_type("room"))
+    for (const auto& r : G.get_nodes_info_by_type("room"))
         if (is_archived(G, r.id())) out.push_back(r.id());
     return out;
 }

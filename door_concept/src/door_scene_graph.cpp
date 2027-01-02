@@ -111,7 +111,7 @@ std::string DoorSceneGraph::next_door_name(std::string_view preferred_name, std:
     // name-prefix filter. The rule itself is pure (door_identity_table.h allocate_door_name) so the replay allocates the
     // same name from a recorded snapshot.
     std::vector<std::string> graph_names;
-    for (const auto& n : G_->get_nodes_by_type("object"))
+    for (const auto& n : G_->get_nodes_info_by_type("object"))
         if (n.name().rfind("door_", 0) == 0)
             graph_names.push_back(n.name());
     return rc::door::allocate_door_name(preferred_name, graph_names, next_door_index);

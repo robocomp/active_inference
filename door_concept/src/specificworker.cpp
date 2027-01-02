@@ -986,7 +986,7 @@ std::vector<std::uint64_t> SpecificWorker::own_node_ids() const
     std::vector<std::uint64_t> ids;
     if (not G) return ids;
     for (const char* type : {"object", "affordance"})
-        for (const auto& n : G->get_nodes_by_type(type))
+        for (const auto& n : G->get_nodes_info_by_type(type))
             if (rc::door::core::created_by(n.id(), static_cast<std::uint32_t>(agent_id)))
                 ids.push_back(n.id());
     std::ranges::sort(ids);
@@ -1550,7 +1550,7 @@ std::vector<std::string> SpecificWorker::executing_target_names() const
 {
     std::vector<std::string> names;
     for (const auto& e : G->get_edges_by_type("executing"))
-        if (const auto n = G->get_node(e.to()); n.has_value()) names.push_back(n->name());
+        if (const auto n = G->get_node_info(e.to()); n.has_value()) names.push_back(n->name());
     return names;
 }
 
@@ -1595,7 +1595,7 @@ bool SpecificWorker::hold_for_claim(std::uint64_t id, bool delete_door, const ch
         it->second.affordance.remove();
         for (auto* a : {&it->second.aff_approach, &it->second.aff_open, &it->second.aff_close})
         {
-            if (const auto an = G->get_node(a->node_id()); an.has_value() and claimed_by_name(an->name()))
+            if (const auto an = G->get_node_info(a->node_id()); an.has_value() and claimed_by_name(an->name()))
                 kept.push_back(a->node_id());
             else
                 a->remove();
@@ -1603,7 +1603,7 @@ bool SpecificWorker::hold_for_claim(std::uint64_t id, bool delete_door, const ch
         fitter_->forget_node(id);
     }
     if (cross_aff == 0)
-        if (const auto a = G->get_node("aff_" + door->name() + "_cross"); a.has_value()) cross_aff = a->id();
+        if (const auto a = G->get_node_info("aff_" + door->name() + "_cross"); a.has_value()) cross_aff = a->id();
     held_doors_.insert(id);   // not a door of this agent's world any more: never fitted, adopted or offered (fit_targets, add_or_assign_node_slot)
     const bool first = claim_holds_.hold(id, door->name(), cross_aff, delete_door);
     for (const auto k : kept) claim_holds_.keep(id, k);
@@ -1621,11 +1621,11 @@ void SpecificWorker::step_claim_holds()
     const auto claims = claim_names();
     for (const auto& f : claim_holds_.take_free(claims.view()))
     {
-        if (f.hold.cross_aff_id != 0 and G->get_node(f.hold.cross_aff_id).has_value())
+        if (f.hold.cross_aff_id != 0 and G->has_node(f.hold.cross_aff_id))
             G->delete_node(f.hold.cross_aff_id);
         for (const auto k : f.hold.kept_aff_ids)
-            if (G->get_node(k).has_value()) G->delete_node(k);
-        const bool door_alive = G->get_node(f.door_id).has_value();
+            if (G->has_node(k)) G->delete_node(k);
+        const bool door_alive = G->has_node(f.door_id);
         if (door_alive and f.hold.delete_door)
         {
             held_doors_.erase(f.door_id);          // a retire, as retire_instance would have done it: no late-carry bookkeeping
@@ -1989,7 +1989,7 @@ void SpecificWorker::refresh_room_geometry()
 std::string SpecificWorker::current_room_name() const
 {
     if (room_node_id_ == 0) return {};
-    if (const auto n = G->get_node(room_node_id_); n.has_value())
+    if (const auto n = G->get_node_info(room_node_id_); n.has_value())
         room_name_cache_ = {room_node_id_, n->name()};
     // ltsm evicts the room left behind BEFORE release_room runs; its doors are still written under its name.
     return room_name_cache_.first == room_node_id_ ? room_name_cache_.second : std::string{};
@@ -2020,7 +2020,7 @@ void SpecificWorker::step_door_memory()
             // NAME (cortex's name index) and by TYPE (a walk that skips the index), so a lost insert and a stale index tell apart.
             // Logged when the reason changes and every 10 s while it lasts (a log period, not a model constant).
             std::string by_type = "none";
-            for (const auto& n : G->get_nodes_by_type("metaconcept"))
+            for (const auto& n : G->get_nodes_info_by_type("metaconcept"))
                 if (n.name() == "ltsm_topology") by_type = std::to_string(n.id());
             const auto reason = std::format("{}; by name {}, by type {}", topo.error(),
                                             t.has_value() ? std::to_string(t->id()) : std::string("none"), by_type);
@@ -3663,7 +3663,7 @@ std::optional<std::uint64_t> SpecificWorker::resolve_current_room() const
     int n_room_edges = 0;
     for (const auto& e : G->get_edges_by_type("current"))
     {
-        const auto dst = G->get_node(e.to());
+        const auto dst = G->get_node_info(e.to());
         if (not dst.has_value() or dst.value().type() != "room")
             continue;                       // a `current` edge to something that is not a room is not ours to read
         ++n_room_edges;
@@ -3762,13 +3762,13 @@ void SpecificWorker::step_entry_mirrors()
         // ★ THE ROOM, NOT ITS `proto` EDGE (2026-10-11). `proto` is room_concept's "layout provisional" and may go
         //   before ltsm moves `current`; the mirror must survive until then, when release_room ADOPTS it as this
         //   room's door. Retiring it on promotion deleted the second face of ltsm's passage (live).
-        const bool room_ok   = G->get_node(room_id).has_value();
-        const bool source_ok = fitter_->instances().contains(mir.source_id) and G->get_node(mir.source_id).has_value();
-        const bool mirror_ok = G->get_node(mir.node_id).has_value();
+        const bool room_ok   = G->has_node(room_id);
+        const bool source_ok = fitter_->instances().contains(mir.source_id) and G->has_node(mir.source_id);
+        const bool mirror_ok = G->has_node(mir.node_id);
         // ★ A SOURCE THAT DIES WITH ITS ROOM DOES NOT END THE MIRROR (2026-10-12, eviction ON). ltsm moves `current`
         //   to the new room and then deletes the old one, door included; if that deletion reaches this cycle before
         //   the `current` move does, retiring here would delete the door release_room is about to adopt.
-        const bool source_node_gone = not G->get_node(mir.source_id).has_value();
+        const bool source_node_gone = not G->has_node(mir.source_id);
         if (room_ok and mirror_ok and (source_ok or source_node_gone))
         {
             ++it;
@@ -3826,7 +3826,7 @@ void SpecificWorker::step_entry_mirrors()
         const auto from_room = [&]() -> std::string
         {
             if (const auto r = rc::exit_fact::room_of(*G, best->id()); r != 0)
-                if (const auto rn = G->get_node(r); rn.has_value()) return rn->name();
+                if (const auto rn = G->get_node_info(r); rn.has_value()) return rn->name();
             return current_room_name();
         }();
         const auto topo = read_topology();
@@ -3841,7 +3841,7 @@ void SpecificWorker::step_entry_mirrors()
         {
             EntryMirror em{id, best->id()};
             em.name = best->name();   // the source's name (information only: the mirror keeps its own)
-            const auto room_now = G->get_node(room_node_id_);
+            const auto room_now = G->get_node_info(room_node_id_);
             const auto src_it = fitter_->instances().find(best->id());
             if (room_now.has_value() and src_it != fitter_->instances().end() and src_it->second.ai2_initialized)
                 if (const auto Ts = inner_eigen_->get_transformation_matrix(room_now->name(), best->name(), 0); Ts.has_value())
@@ -3936,7 +3936,7 @@ std::vector<std::string> SpecificWorker::live_door_names() const
 {
     std::vector<std::string> out;
     if (not G) return out;
-    for (const auto& n : G->get_nodes_by_type("object"))
+    for (const auto& n : G->get_nodes_info_by_type("object"))
         if (n.name().starts_with("door_"))
             out.push_back(n.name());
     return out;
@@ -4013,7 +4013,7 @@ bool SpecificWorker::rename_door(std::uint64_t id, const std::string& name)
     for (auto& r : identities_)
         if (r.name == old and std::ranges::none_of(identities_, [&](const DoorIdentity& o) { return o.room == r.room and o.name == name; }))
             if (const auto rn = rc::exit_fact::room_of(*G, id); rn != 0)
-                if (const auto room = G->get_node(rn); room.has_value() and room->name() == r.room)
+                if (const auto room = G->get_node_info(rn); room.has_value() and room->name() == r.room)
                     r.name = name;
     return true;
 }
@@ -4038,7 +4038,7 @@ void SpecificWorker::reap_archived_rooms()
     {
         // REAP_HOLD (RoomTransitionExit.tla): a door a claim is executing on is reaped only after the claim ends. This runs
         // every cycle, so a skipped door is simply tried again. THE ONE CLAIM RULE: an edgeless claim counts (claim_hold.h).
-        if (const auto dn = G->get_node(id); dn.has_value() and rc::door::door_is_claimed(dn->name(), claims.view()))
+        if (const auto dn = G->get_node_info(id); dn.has_value() and rc::door::door_is_claimed(dn->name(), claims.view()))
         {
             hold_for_claim(id, /*delete_door=*/false, "its room was archived");
             continue;
@@ -4085,7 +4085,7 @@ void SpecificWorker::release_room(std::uint64_t old_room, std::uint64_t new_room
         std::print("door_concept: [anchor] {}@robot KEPT through the room switch — the cross goes on until the robot is through\n",
                    passage_anchor_->door_name);
     }
-    const bool old_room_lives = G->get_node(old_room).has_value();
+    const bool old_room_lives = G->has_node(old_room);
     // ★ AND THE CROSSED DOOR IS ALREADY KNOWN IN THE NEW ROOM: its entry mirror (step_entry_mirrors) sits under the
     //   new room at the exact transform of the source door. It becomes this room's door instance, so a detection of
     //   that door from inside the new room associates with it instead of being born as a duplicate (live: door_26).
@@ -4124,7 +4124,7 @@ void SpecificWorker::release_room(std::uint64_t old_room, std::uint64_t new_room
     // ★ OUR OWN MIRROR OF IT, NOW. Both rooms are live at this instant, so each held door's pose in the new room is a
     //   direct chain; after the switch the door is no longer fitted and its memo is never refreshed again.
     if (carry_pending_room_ != 0 and inner_eigen_ and fitter_)
-        if (const auto room_n = G->get_node(new_room); room_n.has_value())
+        if (const auto room_n = G->get_node_info(new_room); room_n.has_value())
             for (const auto& [id, inst] : fitter_->instances())
                 if (const auto m = door_memo_.find(id); m != door_memo_.end())
                     if (const auto Tx = inner_eigen_->get_transformation_matrix(room_n->name(), m->second.name, 0);
@@ -4216,7 +4216,7 @@ void SpecificWorker::latch_recall_names()
                     recall_late_names_.insert(room);
                 // WARM START: hung from the robot, not late — ltsm's start-up recall of the room the robot starts in
                 if (const auto par = G->get_attrib_by_name<parent_att>(n); par.has_value())
-                    if (const auto pn = G->get_node(par.value()); pn.has_value()
+                    if (const auto pn = G->get_node_info(par.value()); pn.has_value()
                         and rc::room_transition::is_startup_recall(rc::room_transition::kRecallSubtype, pn->type(), late)
                         and recall_startup_names_.insert(room).second)
                         std::print("door_concept: [restore] ltsm's START-UP recall announces '{}' — the room the robot starts in "
@@ -4300,7 +4300,7 @@ void SpecificWorker::step_crossing_proof()
 {
     if (not carried_crossing_ or carried_crossing_->room_id != room_node_id_) return;
     if (rc::room::is_proto(*G, room_node_id_)) return;
-    const auto room = G->get_node(room_node_id_);
+    const auto room = G->get_node_info(room_node_id_);
     if (not room.has_value() or rc::door::crossing_withdrawn(room->name(), carried_crossing_->source_room)) return;
     confirm_carried_crossing();
 }
@@ -4421,7 +4421,7 @@ std::optional<rc::door::RobotFix> SpecificWorker::robot_fix_in_room(std::uint64_
 {
     if (not G or not rt_api_) return std::nullopt;
     const std::string robot = robot_node_name();
-    const auto robot_n = robot.empty() ? std::nullopt : G->get_node(robot);
+    const auto robot_n = robot.empty() ? std::nullopt : G->get_node_info(robot);
     if (not robot_n.has_value()) return std::nullopt;
     const auto read = [&](std::uint64_t from, std::uint64_t to, bool invert) -> std::optional<rc::door::RobotFix>
     {
@@ -4453,7 +4453,7 @@ void SpecificWorker::reseat_doors_after_adoption(std::uint64_t room_id, const rc
     int n = 0;
     for (auto& [id, inst] : fitter_->instances())
     {
-        const auto dn = G->get_node(id);
+        const auto dn = G->get_node_info(id);
         if (not dn.has_value()) continue;
         const auto parent_of = [&](std::uint64_t x) -> std::uint64_t
         {
@@ -4635,7 +4635,7 @@ void SpecificWorker::step_restore_from_notes()
     //  would restore a crossed door as uncrossed for good: the restore WAITS for it (polled every cycle) and says so, once per room.
     std::optional<rc::topo::Topology> topo;
     std::string topo_missing;
-    if (const auto t = G->get_node("ltsm_topology"); not t.has_value())
+    if (const auto t = G->get_node_info("ltsm_topology"); not t.has_value())
         topo_missing = "no ltsm_topology node";
     else if (const auto j = G->get_attrib_by_name<ltsm_topology_att>(t.value()); not j.has_value())
         topo_missing = "ltsm_topology has no topology attribute";
@@ -4952,7 +4952,7 @@ void SpecificWorker::step_remembered_looks()
     const auto sensor    = scene_sensor();
     const auto furniture = rc::nbv::obstacles_excluding(scene_obstacles(), 0);
     const auto cam       = fitter_->camera_in_room();
-    const auto room_node = G->get_node(room_node_id_);
+    const auto room_node = G->get_node_info(room_node_id_);
     if (not room_node.has_value())
         return;
 
@@ -5477,7 +5477,7 @@ void SpecificWorker::step_doorway_hypotheses()
 void SpecificWorker::publish_door_questions(bool open)
 {
     const std::string state = open ? "open" : "settled";
-    if (door_questions_room_ == room_node_id_ and door_questions_state_ == state and G->get_node("door_questions").has_value())
+    if (door_questions_room_ == room_node_id_ and door_questions_state_ == state and G->has_node("door_questions"))
         return;
     auto node = G->get_node("door_questions");
     if (not node.has_value())
@@ -5526,7 +5526,7 @@ void SpecificWorker::install_carried_door(std::uint64_t new_room, std::uint64_t 
         {
             std::print("door_concept: [room] the entry mirror {} is now this room's door (the crossed door, seen from "
                        "inside)\n", n->name());
-            const auto room_n = G->get_node(new_room);
+            const auto room_n = G->get_node_info(new_room);
             if (adopted_from.has_value() and adopted_from->has_leaf and room_n.has_value())
                 if (auto it = fitter_->instances().find(adopt_mirror); it != fitter_->instances().end())
                     if (const auto Tm = inner_eigen_->get_transformation_matrix(room_n->name(), n->name(), 0); Tm.has_value())
@@ -5879,7 +5879,7 @@ void SpecificWorker::remember_door(const rc::DoorInstance& inst)
     if (const auto v = G->get_attrib_by_name<door_phi_rad_att>(node.value()); v.has_value())   em.phi_rad = v.value();
     em.name = node->name();
     em.room = current_room_name();   // DN1: the face's room, the key (with its name) of memory's passage
-    for (const auto& r : G->get_nodes_by_type("room"))
+    for (const auto& r : G->get_nodes_info_by_type("room"))
         if (r.id() != room_node_id_)
             if (const auto Tx = inner_eigen_->get_transformation_matrix(r.name(), node->name(), 0);
                 Tx.has_value() and Tx->matrix().allFinite())
