@@ -15,6 +15,7 @@
 
 #include "body18.h"   // rc::human::KP
 #include "../../common/graph_provenance/creation_stamp.h"   // rc::provenance::stamp_creation
+#include "../../common/rt_write/rt_write.h"   // rc::rt::discard — the shared, commented discard of a timed RT write's result
 
 namespace rc {
 
@@ -90,8 +91,8 @@ void HumanSceneGraph::scaffold_missing_person_nodes(const std::vector<SkeletonBo
             qWarning() << "human_concept: failed to insert node" << name.c_str();
             continue;
         }
-        rt_api_->insert_or_assign_edge_RT(room_opt.value(), id_opt.value(),
-                                          {pelvis.x(), pelvis.y(), pelvis.z()}, {0.0f, 0.0f, 0.0f});
+        rc::rt::discard(rt_api_->insert_or_assign_edge_RT(room_opt.value(), id_opt.value(),   // fresh edge, no timestamp: TooOld/StoredAsFixed impossible
+                                          {pelvis.x(), pelvis.y(), pelvis.z()}, {0.0f, 0.0f, 0.0f}));
 
         std::print("human_concept: created node '{}' id={} at room ({:.2f}, {:.2f}, {:.2f})\n",
                    name, id_opt.value(), pelvis.x(), pelvis.y(), pelvis.z());
@@ -175,9 +176,20 @@ void HumanSceneGraph::write_rt_pose(HumanInstance& inst)
     // Body orientation from the Kabsch rotation (canonical→room): euler XYZ.
     const Eigen::Vector3f euler = inst.last_result.R.cast<float>().eulerAngles(0, 1, 2);
 
-    rt_api_->insert_or_assign_edge_RT(parent_opt.value(), inst.node_id,
-                                      {pelvis.x(), pelvis.y(), pelvis.z()},
-                                      {euler.x(), euler.y(), euler.z()});
+    // Untimestamped (wall clock): if a clock step or faster peer left newer blocks in the ring,
+    // TooOld must not overwrite covariance or advance last_written_x/y/z as if the pose landed.
+    const auto write_result = rt_api_->insert_or_assign_edge_RT(parent_opt.value(), inst.node_id,
+                                                                 {pelvis.x(), pelvis.y(), pelvis.z()},
+                                                                 {euler.x(), euler.y(), euler.z()});
+    if (write_result == DSR::RT_API::WriteResult::TooOld)
+    {
+        if (rt_write_too_old_nodes_.insert(inst.node_id).second)
+            qWarning() << "human_concept: RT pose for node" << inst.node_id
+                       << "NOT stored (TooOld: ring full of newer blocks)";
+        return;
+    }
+    if (rt_write_too_old_nodes_.erase(inst.node_id) > 0)
+        qWarning() << "human_concept: RT poses for node" << inst.node_id << "stored again (TooOld cleared)";
 
     // Covariance proxy on the RT edge: a 6×6 diagonal scaled by tr(cov). The estimator's Lambda is
     // over joint angles, not the global pose, so this is a coarse uncertainty signal until a free-flyer

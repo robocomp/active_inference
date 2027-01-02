@@ -4,6 +4,7 @@
 // obstacles_excluding(collect_graph_obstacles_identified(G, ie, 0), X) for every X, with and without the vertical band.
 // The timing prints ms/call and is NOT asserted (no fitted bound): per-door x sites (old) vs once per cycle (new).
 #include "../../common/nbv/graph_obstacles.h"
+#include "../../common/rt_write/rt_write.h"   // rc::rt::discard — test fixtures write fresh edges: the result cannot matter
 
 #include <chrono>
 #include <print>
@@ -54,7 +55,7 @@ int main()
             G.add_or_modify_attrib_local<parent_att>(n, room);
             const auto id = add(n);
             if (auto p = G.get_node(room); p.has_value())
-                rt->insert_or_assign_edge_RT(p.value(), id, {0.3f * float(i), -0.2f * float(i % 5), 0.f}, {0.f, 0.f, 0.1f * float(i)});
+                rc::rt::discard(rt->insert_or_assign_edge_RT(p.value(), id, {0.3f * float(i), -0.2f * float(i % 5), 0.f}, {0.f, 0.f, 0.1f * float(i)}));
             ids.push_back(id);
         }
     };

@@ -83,6 +83,9 @@ public:
     // or any write fails.
     static std::optional<Anchor> create(DSR::DSRGraph& G, std::uint64_t object_id, std::uint64_t affordance_id,
                                         int agent_id, const RelPose& init);
+    // The stamped RT edge Shadow → anchor. false if the robot is missing, the write throws, or the pose was
+    // NOT stored (WriteResult::TooOld — the ring is full of newer blocks; reported on the change of state):
+    // the caller must not then claim the pose as seen or drivable.
     bool write(DSR::DSRGraph& G, const RelPose& r);              // the stamped RT edge Shadow → anchor
     bool relink(DSR::DSRGraph& G, std::uint64_t new_object_id);  // the original, after re-identification
     // Name this anchor on `affordance_id` (fresh read, whole-node update, written only when the link is
@@ -121,6 +124,7 @@ private:
     Anchor() = default;
     std::uint64_t id_ = 0, object_id_ = 0, affordance_id_ = 0, robot_id_ = 0;
     std::shared_ptr<DSR::RT_API> rt_;                            // shared: Anchor stays copyable
+    bool dropped_reported_ = false;                              // a TooOld drop is reported on the change of state, not per cycle
 };
 
 // Startup: delete this agent's leaked anchors (a SIGKILLed previous run) and the links its own

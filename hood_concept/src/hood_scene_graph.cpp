@@ -11,6 +11,7 @@
 #include "hood_scene_graph.h"
 
 #include "../../common/rt_covariance/rt_covariance.h"   // rc::rtcov::publish (SHARED)
+#include "../../common/rt_write/rt_write.h"   // rc::rt::discard — the shared, commented discard of a timed RT write's result
 
 #include <algorithm>
 #include <cmath>
@@ -111,8 +112,8 @@ std::uint64_t HoodSceneGraph::create_instance_from_detection(const Eigen::Vector
         return 0;
 
     const float z = cfg_.body_z0_m;   // underside of the hanging body — same origin convention as write_rt_pose
-    rt_api_->insert_or_assign_edge_RT(room_opt.value(), id_opt.value(),
-                                      {centroid_room.x(), centroid_room.y(), z}, {0.0f, 0.0f, 0.0f});
+    rc::rt::discard(rt_api_->insert_or_assign_edge_RT(room_opt.value(), id_opt.value(),   // fresh edge, no timestamp: TooOld/StoredAsFixed impossible
+                                      {centroid_room.x(), centroid_room.y(), z}, {0.0f, 0.0f, 0.0f}));
 
     if (relayout_)
         relayout_();
@@ -366,9 +367,9 @@ void HoodSceneGraph::write_rt_pose(std::uint64_t room_id, HoodInstance& inst)
     // unchanged (origin = base, top = origin.z + height_m ⇒ 1.55 + 0.50 = 2.05); only the floor-anchored
     // assumption that base ≡ 0 is gone.
     const float z = std::max(0.0f, s.z0());
-    rt_api_->insert_or_assign_edge_RT(room_opt.value(), inst.node_id,
+    rc::rt::discard(rt_api_->insert_or_assign_edge_RT(room_opt.value(), inst.node_id,   // untimestamped, sole writer: TooOld/StoredAsFixed impossible
                                       {s.cx, s.cy, z},
-                                      {0.0f, 0.0f, s.yaw});
+                                      {0.0f, 0.0f, s.yaw}));
     inst.last_written_cx = s.cx;
     inst.last_written_cy = s.cy;
     inst.last_written_yaw = s.yaw;

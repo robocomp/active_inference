@@ -17,6 +17,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include <Eigen/Dense>
@@ -65,6 +66,7 @@ private:
     DSR::InnerEigenAPI* inner_eigen_ = nullptr;
     HumanConfig&         cfg_;
     std::function<void()> relayout_;
+    std::unordered_set<std::uint64_t> rt_write_too_old_nodes_;   // per-node change-of-state reporting on WriteResult::TooOld
 };
 
 }  // namespace rc

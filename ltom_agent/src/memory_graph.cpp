@@ -1,6 +1,7 @@
 #include "memory_graph.h"
 #include "recall_publisher.h"
 #include "../../common/rt_covariance/rt_covariance.h"
+#include "../../common/rt_write/rt_write.h"   // rc::rt::discard — the shared, commented discard of a timed RT write's result
 
 #include <array>
 #include <ctime>
@@ -59,7 +60,7 @@ std::uint64_t MemoryGraph::ensure_room(std::int64_t key)
     if (key >= 0) G_->add_or_modify_attrib_local<room_id_att>(n, static_cast<std::uint64_t>(key));
     const auto id = G_->insert_node(n);
     if (not id) { warn_once(name, "insert_node failed"); return 0; }
-    rt_api_->insert_or_assign_edge_RT(*root, *id, {0.f, 0.f, 0.f}, {0.f, 0.f, 0.f});
+    rc::rt::discard(rt_api_->insert_or_assign_edge_RT(*root, *id, {0.f, 0.f, 0.f}, {0.f, 0.f, 0.f}));   // fresh edge, no timestamp: TooOld impossible
     return *id;
 }
 
@@ -67,8 +68,8 @@ void MemoryGraph::write_pose(std::uint64_t room_id, std::uint64_t id, const std:
 {
     auto room = G_->get_node(room_id);
     if (not room) { warn_once(name, "room node vanished"); return; }
-    rt_api_->insert_or_assign_edge_RT(*room, id, {static_cast<float>(kf.pose.x), static_cast<float>(kf.pose.y), 0.f},
-                                      {0.f, 0.f, static_cast<float>(kf.pose.yaw)});
+    rc::rt::discard(rt_api_->insert_or_assign_edge_RT(*room, id, {static_cast<float>(kf.pose.x), static_cast<float>(kf.pose.y), 0.f},
+                                      {0.f, 0.f, static_cast<float>(kf.pose.yaw)}));   // untimestamped, sole writer: TooOld impossible
     float last_trace = 0.f;
     if (not rc::rtcov::publish(*G_, room_id, id, keyframe_variances(kf), last_trace, true, name))
         warn_once(name, "rt_covariance write failed");
@@ -135,7 +136,7 @@ void MemoryGraph::show(const Entry& e, std::uint64_t room_id, const std::string&
     if (pose_stale)
     {
         if (has_kf) write_pose(room_id, node->id(), e.name, kf);
-        else if (auto rn = G_->get_node(room_id)) rt_api_->insert_or_assign_edge_RT(*rn, node->id(), {0.f, 0.f, 0.f}, {0.f, 0.f, 0.f});
+        else if (auto rn = G_->get_node(room_id)) rc::rt::discard(rt_api_->insert_or_assign_edge_RT(*rn, node->id(), {0.f, 0.f, 0.f}, {0.f, 0.f, 0.f}));   // untimestamped, sole writer: TooOld impossible
     }
     written_[e.uid] = {.room = room, .state = state, .history = history, .kf = kf, .has_kf = has_kf};
 }

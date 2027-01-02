@@ -13,6 +13,7 @@
 #include <dsr/core/types/type_checking/dsr_attr_name.h>
 #include <dsr/core/types/type_checking/dsr_node_type.h>
 #include <dsr/core/types/type_checking/dsr_edge_type.h>
+#include "../../common/rt_write/rt_write.h"   // rc::rt::discard — a bench fixture's writes carry no meaning
 
 int main(int argc, char** argv)
 {
@@ -32,7 +33,7 @@ int main(int argc, char** argv)
         G.add_or_modify_attrib_local<level_att>(n, 2);
         G.add_or_modify_attrib_local<parent_att>(n, room);
         const auto id = G.insert_node(n).value_or(0);
-        if (auto p = G.get_node(room); p.has_value()) rt->insert_or_assign_edge_RT(p.value(), id, {1.f * i, 0.f, 0.f}, {0.f, 0.f, 0.f});
+        if (auto p = G.get_node(room); p.has_value()) rc::rt::discard(rt->insert_or_assign_edge_RT(p.value(), id, {1.f * i, 0.f, 0.f}, {0.f, 0.f, 0.f}));
         doors.push_back(id);
     }
     std::vector<float> res(900);
@@ -60,7 +61,7 @@ int main(int argc, char** argv)
         const auto t2 = Clock::now();
         for (const auto id : doors)
         {
-            if (auto p = G.get_node(room); p.has_value()) rt->insert_or_assign_edge_RT(p.value(), id, {f, 0.f, 0.f}, {0.f, 0.f, f});
+            if (auto p = G.get_node(room); p.has_value()) rc::rt::discard(rt->insert_or_assign_edge_RT(p.value(), id, {f, 0.f, 0.f}, {0.f, 0.f, f}));
             const auto dn = G.get_node(id);
             if (not dn.has_value()) continue;
             volatile auto m = ie->get_transformation_matrix("room_1", dn->name(), 0); (void)m;

@@ -82,6 +82,9 @@ void ControllerObstacleTracker::delete_published_obstacle_node(const TemporaryOb
     if (!graph_)
         return;
 
+    if (instance.published_node_id != 0)
+        temp_write_too_old_nodes_.erase(instance.published_node_id);
+
     if (instance.published_node_id != 0 && graph_->delete_node(instance.published_node_id))
     {
         if (graph_layout_callback_)
@@ -149,11 +152,25 @@ void ControllerObstacleTracker::sync_temporary_obstacles_to_dsr(std::uint64_t ti
         if (!graph_->update_node(node))
             continue;
 
-        rt_api_->insert_or_assign_edge_RT(room_node.value(),
-                                          instance.published_node_id,
-                                          {state.center.x(), state.center.y(), 0.5f * kPublishedObstacleHeightM},
-                                          {0.f, 0.f, state.yaw_rad},
-                                          timestamp_ms);
+        // timestamp_ms is system_clock (wall time, not monotonic) and obs<id> may reuse a pre-existing node,
+        // so TooOld is possible if the clock stepped back or a pre-existing ring holds newer stamps.
+        const auto write_result = rt_api_->insert_or_assign_edge_RT(room_node.value(),
+                                                                    instance.published_node_id,
+                                                                    {state.center.x(), state.center.y(), 0.5f * kPublishedObstacleHeightM},
+                                                                    {0.f, 0.f, state.yaw_rad},
+                                                                    timestamp_ms);
+        if (write_result == DSR::RT_API::WriteResult::TooOld)
+        {
+            if (temp_write_too_old_nodes_.insert(instance.published_node_id).second)
+                qWarning().noquote() << "[obstacles] temporary obstacle pose NOT stored (TooOld): the room->"
+                                     << QString::fromStdString(node_name)
+                                     << " ring is full of newer blocks; the edge keeps its previous blocks";
+        }
+        else if (temp_write_too_old_nodes_.erase(instance.published_node_id) > 0)
+        {
+            qWarning().noquote() << "[obstacles] temporary obstacle poses stored again (TooOld cleared): room->"
+                                 << QString::fromStdString(node_name);
+        }
     }
 
     if (inserted_obstacle_node && graph_layout_callback_)
@@ -461,24 +478,43 @@ ControllerPolygons ControllerObstacleTracker::read_obstacle_polygons(std::uint64
     std::vector<bool> adopted_temporary_obstacles(temporary_obstacles_.size(), false);
     auto adopt_temporary_obstacle_into_object = [this, &room_node, timestamp_ms](DSR::Node &node, const ControllerObstacleState &state)
     {
-        if (!graph_ || !rt_api_ || !room_node.has_value())
+        if (not graph_ or not rt_api_ or not room_node.has_value())
             return false;
 
         const auto parent_id = room_node->id();
 
+        // ★THIS EDGE IS NOT OURS. The room→object RT ring belongs to the object's owning agent, whose
+        // stamps can run ahead of this host's wall clock (cross-host clock skew, NTP step, or faster writer),
+        // so TooOld IS possible here. Write the RT edge BEFORE update_node so a discarded pose does not
+        // overwrite the foreign object's dimensions or parent while leaving its old RT pose in place.
+        const auto write_result = rt_api_->insert_or_assign_edge_RT(room_node.value(),
+                                                                    node.id(),
+                                                                    {state.center.x(), state.center.y(), 0.5f * kPublishedObstacleHeightM},
+                                                                    {0.f, 0.f, state.yaw_rad},
+                                                                    timestamp_ms);
+        if (write_result == DSR::RT_API::WriteResult::TooOld)
+        {
+            if (adopt_write_too_old_nodes_.insert(node.id()).second)
+            {
+                qWarning().noquote() << "[obstacles] adopted pose NOT stored (TooOld): the room->"
+                                     << QString::fromStdString(node.name())
+                                     << " ring is full of newer blocks; the temporary obstacle stays tracked";
+            }
+            return false;
+        }
+        if (adopt_write_too_old_nodes_.erase(node.id()) > 0)
+            qWarning().noquote() << "[obstacles] adopted poses stored again (TooOld cleared): room->"
+                                 << QString::fromStdString(node.name());
+
+        if (auto fresh = graph_->get_node(node.id()); fresh.has_value())
+            node = std::move(fresh.value());
         graph_->add_or_modify_attrib_local<width_m_att>(node, state.width_m);
         graph_->add_or_modify_attrib_local<depth_m_att>(node, state.depth_m);
         graph_->add_or_modify_attrib_local<height_m_att>(node, kPublishedObstacleHeightM);
         graph_->add_or_modify_attrib_local<level_att>(node, 3);
         graph_->add_or_modify_attrib_local<parent_att>(node, parent_id);
-        if (!graph_->update_node(node))
+        if (not graph_->update_node(node))
             return false;
-
-        rt_api_->insert_or_assign_edge_RT(room_node.value(),
-                                          node.id(),
-                                          {state.center.x(), state.center.y(), 0.5f * kPublishedObstacleHeightM},
-                                          {0.f, 0.f, state.yaw_rad},
-                                          timestamp_ms);
         return true;
     };
 

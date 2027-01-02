@@ -5,6 +5,7 @@
 #include "bottle_scene_graph.h"
 
 #include "../../common/rt_covariance/rt_covariance.h"   // rc::rtcov::publish (SHARED)
+#include "../../common/rt_write/rt_write.h"   // rc::rt::discard — the shared, commented discard of a timed RT write's result
 
 #include <algorithm>
 #include <cmath>
@@ -168,9 +169,9 @@ std::uint64_t BottleSceneGraph::create_instance_from_detection(const Eigen::Vect
     Mat::Vector3d c_parent(centroid_room.x(), centroid_room.y(), cz);
     if (const auto cp = inner_eigen_->transform(parent_node.name(), c_parent, rc::room::current_room_frame(*G_), 0); cp.has_value())
         c_parent = cp.value();
-    rt_api_->insert_or_assign_edge_RT(parent_node, id_opt.value(),
+    rc::rt::discard(rt_api_->insert_or_assign_edge_RT(parent_node, id_opt.value(),   // fresh edge, no timestamp: TooOld/StoredAsFixed impossible
                                       {static_cast<float>(c_parent.x()), static_cast<float>(c_parent.y()),
-                                       static_cast<float>(c_parent.z())}, {0.0f, 0.0f, 0.0f});
+                                       static_cast<float>(c_parent.z())}, {0.0f, 0.0f, 0.0f}));
 
     std::print("bottle_concept: [tracker] BIRTH '{}' id={} parent='{}' at room ({:.2f},{:.2f},{:.2f})\n",
                name, id_opt.value(), parent_node.name(), centroid_room.x(), centroid_room.y(), cz);
@@ -310,10 +311,22 @@ void BottleSceneGraph::write_rt_pose(BottleInstance& inst)
     Mat::Vector3d p_parent(s.cx, s.cy, s.cz);
     if (const auto pp = inner_eigen_->transform(inst.parent_name, p_parent, rc::room::current_room_frame(*G_), 0); pp.has_value())
         p_parent = pp.value();
-    rt_api_->insert_or_assign_edge_RT(parent_opt.value(), inst.node_id,
-                                      {static_cast<float>(p_parent.x()), static_cast<float>(p_parent.y()),
-                                       static_cast<float>(p_parent.z())},
-                                      {0.0f, 0.0f, 0.0f});
+    // Untimestamped (wall clock), but room→bottle may also be written by controller_obstacle_tracker
+    // or experience a clock step, so TooOld must skip covariance update and not advance last_written_*.
+    const auto write_result = rt_api_->insert_or_assign_edge_RT(parent_opt.value(), inst.node_id,
+                                                                 {static_cast<float>(p_parent.x()), static_cast<float>(p_parent.y()),
+                                                                  static_cast<float>(p_parent.z())},
+                                                                 {0.0f, 0.0f, 0.0f});
+    if (write_result == DSR::RT_API::WriteResult::TooOld)
+    {
+        if (rt_write_too_old_nodes_.insert(inst.node_id).second)
+            std::print(stderr, "bottle_concept: [RT] '{}' id={} pose NOT stored (TooOld: ring full of newer blocks)\n",
+                       inst.node_name, inst.node_id);
+        return;
+    }
+    if (rt_write_too_old_nodes_.erase(inst.node_id) > 0)
+        std::print(stderr, "bottle_concept: [RT] '{}' id={} poses stored again (TooOld cleared)\n",
+                   inst.node_name, inst.node_id);
 
     // Attach P_bottle (Laplace covariance) on the RT edge as the 6×6 SE3
     // covariance (rt_covariance_att, row-major [x,y,z,rx,ry,rz]). The 3×3

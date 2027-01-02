@@ -6,6 +6,7 @@
 // wall_1 (the +x wall) at (3, 0.5), its x axis = the wall tangent (+y); the robot stands 0.6 m past it.
 #include "../src/room_eviction.h"
 #include "../src/seam_fusion.h"
+#include "../../common/rt_write/rt_write.h"   // rc::rt::discard — test fixtures write fresh edges: the result cannot matter
 #include <QCoreApplication>
 #include <cstdio>
 #include <algorithm>
@@ -20,8 +21,8 @@ static void check(bool ok, const std::string &what) { if (!ok) ++failures; std::
 static void put_edge(DSR::DSRGraph &G, std::uint64_t from, std::uint64_t to, const Vec3 &p, std::optional<Mat3> cov)
 {
     auto n = G.get_node(from).value();
-    G.get_rt_api()->insert_or_assign_edge_RT(n, to, std::vector<float>{(float)p.x(), (float)p.y(), 0.f},
-                                             std::vector<float>{0.f, 0.f, (float)p.z()});
+    rc::rt::discard(G.get_rt_api()->insert_or_assign_edge_RT(n, to, std::vector<float>{(float)p.x(), (float)p.y(), 0.f},
+                                             std::vector<float>{0.f, 0.f, (float)p.z()}));
     if (cov)
     {
         Eigen::Matrix<double, 6, 6> C = Eigen::Matrix<double, 6, 6>::Zero();

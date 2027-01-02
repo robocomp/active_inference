@@ -9,6 +9,7 @@
 #include <cmath>
 #include <print>
 #include "../../common/graph_provenance/creation_stamp.h"   // rc::provenance::stamp_creation
+#include "../../common/rt_write/rt_write.h"   // rc::rt::discard — the shared, commented discard of a timed RT write's result
 
 namespace rc
 {
@@ -142,8 +143,8 @@ std::uint64_t RingSceneGraph::ensure_rig_node(RigKey key, const RingBelief& beli
 
     // Centre + phase as the room→rig RT edge (the rig IS placed in the world, it just has no body).
     if (rt_api_)
-        rt_api_->insert_or_assign_edge_RT(room_opt.value(), entry.node_id,
-                                          {s.cx, s.cy, 0.0f}, {0.0f, 0.0f, s.yaw});
+        rc::rt::discard(rt_api_->insert_or_assign_edge_RT(room_opt.value(), entry.node_id,   // untimestamped, sole writer: TooOld/StoredAsFixed impossible
+                                          {s.cx, s.cy, 0.0f}, {0.0f, 0.0f, s.yaw}));
     return entry.node_id;
 }
 

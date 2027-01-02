@@ -32,6 +32,7 @@
 
 #include <dsr/api/dsr_api.h>
 #include "../../common/graph_provenance/creation_stamp.h"   // rc::provenance::stamp_creation
+#include "../../common/rt_write/rt_write.h"   // rc::rt::discard — the shared, commented discard of a timed RT write's result
 
 SpecificWorker::SpecificWorker(const ConfigLoader& configLoader, TuplePrx tprx, bool startup_check)
     : GenericWorker(configLoader, tprx)
@@ -971,7 +972,7 @@ void SpecificWorker::publish_grid_display(const rc::OccupancyGrid::CellExplained
         rc::provenance::stamp_creation(*G, gn);   // birth stamp: epoch ms + local ISO-8601
         const auto idopt = G->insert_node(gn);
         if (not idopt.has_value()) return;
-        rt_api_->insert_or_assign_edge_RT(room.value(), idopt.value(), {0.f, 0.f, 0.f}, {0.f, 0.f, 0.f});
+        rc::rt::discard(rt_api_->insert_or_assign_edge_RT(room.value(), idopt.value(), {0.f, 0.f, 0.f}, {0.f, 0.f, 0.f}));   // fresh edge, no timestamp: TooOld impossible
         graph_dirty_ = true;
         std::println("[grid] published 'residual' node id={} under room", idopt.value());
         gopt = G->get_node(idopt.value());

@@ -10,6 +10,7 @@
 // Build+run:  make -C build sensor_inputs_test && ../bin/sensor_inputs_test
 #include "../src/sensor_inputs.h"
 #include "../../common/media_transport/media_transport.h"
+#include "../../common/rt_write/rt_write.h"   // rc::rt::discard — test fixtures: the result cannot matter
 
 #include <dsr/api/dsr_api.h>
 #include <dsr/api/dsr_inner_eigen_api.h>
@@ -105,7 +106,7 @@ int main(int argc, char** argv)
         CHECK(rid.has_value());
         auto rt = G->get_rt_api();
         auto rn = G->get_node(robot.id()).value();
-        rt->insert_or_assign_edge_RT(rn, *rid, std::vector<float>{1.f, 2.f, 0.f}, std::vector<float>{0.f, 0.f, kYaw});
+        rc::rt::discard(rt->insert_or_assign_edge_RT(rn, *rid, std::vector<float>{1.f, 2.f, 0.f}, std::vector<float>{0.f, 0.f, kYaw}));
         std::vector<float> cov(36, 0.f);
         cov[0] = 0.01f; cov[7] = 0.02f; cov[35] = 0.003f;
         CHECK(rt->insert_or_assign_edge_RT_covariance(robot.id(), *rid, DSR::RT_API::CovarianceKind::Pose, cov));

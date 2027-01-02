@@ -14,6 +14,7 @@
 #include "countable_pose_cov.h"
 
 #include "../../common/rt_covariance/rt_covariance.h"   // rc::rtcov::publish (SHARED)
+#include "../../common/rt_write/rt_write.h"   // rc::rt::discard — the shared, commented discard of a timed RT write's result
 
 #include <algorithm>
 #include <cmath>
@@ -122,8 +123,8 @@ std::uint64_t CountableSceneGraph::create_instance_from_detection(const Eigen::V
     // OF1 Task 8: a resting body's origin is its base — the caller's expected base at the detection (the support candidates' prior-
     // only readout there), which ensure_instance reads back as the instance's first base. Floor-anchored and hanging: as before.
     const float z = span.hangs() ? span.z0(cfg_.ai2_prior_height_m) : span.rests_on() ? rest_base_m : cfg_.tracker_birth_height_m * 0.5f;
-    rt_api_->insert_or_assign_edge_RT(room_opt.value(), id_opt.value(),
-                                      {centroid_room.x(), centroid_room.y(), z}, {0.0f, 0.0f, 0.0f});
+    rc::rt::discard(rt_api_->insert_or_assign_edge_RT(room_opt.value(), id_opt.value(),   // fresh edge, no timestamp: TooOld/StoredAsFixed impossible
+                                      {centroid_room.x(), centroid_room.y(), z}, {0.0f, 0.0f, 0.0f}));
 
     if (relayout_)
         relayout_();
@@ -460,9 +461,9 @@ void CountableSceneGraph::write_rt_pose(std::uint64_t room_id, CountableInstance
     // parented to the room and floated. Keep the base on the floor so top = 0 + height = height.
     // A hanging class's origin is its BODY's underside z = H − e (graph_obstacles.h: band [z, z + height_m]), not the floor; a
     // resting one's is the top of its support, the instance's base b (OF1).
-    rt_api_->insert_or_assign_edge_RT(room_opt.value(), inst.node_id,
+    rc::rt::discard(rt_api_->insert_or_assign_edge_RT(room_opt.value(), inst.node_id,   // untimestamped, sole writer: TooOld/StoredAsFixed impossible
                                       {s.cx, s.cy, z},
-                                      {0.0f, 0.0f, s.yaw});
+                                      {0.0f, 0.0f, s.yaw}));
 }
 
 // ─── Epistemic proposal ──────────────────────────────────────────────────────────────────────────

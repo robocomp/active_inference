@@ -24,6 +24,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include <Eigen/Dense>
@@ -110,6 +111,7 @@ private:
     std::function<void()> relayout_;   // re-run the graph twopi layout after a node is created/removed
 
     std::optional<rc::identity::InstanceCounter> identity_;   // persisted bottle_<N> numbers (common/instance_identity), opened at the first birth
+    std::unordered_set<std::uint64_t> rt_write_too_old_nodes_;   // per-node change-of-state reporting on WriteResult::TooOld
 };
 
 }  // namespace rc

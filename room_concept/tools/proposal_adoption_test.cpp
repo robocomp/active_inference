@@ -9,6 +9,7 @@
 #include <dsr/api/dsr_api.h>
 #include <dsr/api/dsr_rt_api.h>
 #include <dsr/core/types/type_checking/dsr_attr_name.h>
+#include "../../common/rt_write/rt_write.h"   // rc::rt::discard — test fixtures: the result cannot matter
 
 #include <QCoreApplication>
 #include <clocale>
@@ -36,7 +37,7 @@ static const Eigen::Vector3f kK_in_P{2.f, 1.f, std::numbers::pi_v<float> / 2};  
 static void put_rt(std::uint64_t from, std::uint64_t to, const Eigen::Vector3f& q, float z = 0.f)
 {
     auto n = G->get_node(from).value();
-    G->get_rt_api()->insert_or_assign_edge_RT(n, to, std::vector<float>{q.x(), q.y(), z}, std::vector<float>{0.f, 0.f, q.z()});
+    rc::rt::discard(G->get_rt_api()->insert_or_assign_edge_RT(n, to, std::vector<float>{q.x(), q.y(), z}, std::vector<float>{0.f, 0.f, q.z()}));
 }
 
 static const std::array<std::uint64_t, 3> kStamps{1000, 1100, 1200};
@@ -82,8 +83,8 @@ static void reset(bool proto = true, bool with_proposal = true)
         {
             auto pn = G->get_node(P).value();
             const auto q = robot_at(i);
-            G->get_rt_api()->insert_or_assign_edge_RT(pn, robot, std::vector<float>{q.x(), q.y(), 0.f},
-                                                     std::vector<float>{0.f, 0.f, q.z()}, cov, kStamps[i]);
+            rc::rt::discard(G->get_rt_api()->insert_or_assign_edge_RT(pn, robot, std::vector<float>{q.x(), q.y(), 0.f},
+                                                     std::vector<float>{0.f, 0.f, q.z()}, cov, kStamps[i]));
         }
     }
     door = add("door", "door_9", P);
@@ -262,10 +263,10 @@ int main(int argc, char** argv)
         {
             auto rn = G->get_node(robot).value();
             const auto q = pose_of(se2(robot_at(i)).inverse());   // T(robot←P)
-            G->get_rt_api()->insert_or_assign_edge_RT(rn, P, DSR::RT_API::RTBlock{
+            rc::rt::discard(G->get_rt_api()->insert_or_assign_edge_RT(rn, P, DSR::RT_API::RTBlock{
                 .translation = {q.x(), q.y(), 0.f}, .rotation_euler = {0.f, 0.f, q.z()}, .covariance = cov,
                 .twist_linear = std::vector<float>{v_P.x(), v_P.y(), 0.f}, .twist_angular = std::vector<float>{0.f, 0.f, w_P},
-                .twist_covariance = vcov}, kStamps[i]);
+                .twist_covariance = vcov}, kStamps[i]));
         }
         const auto p = the_proposal();
         const auto a = p.has_value() ? adopt_in_place(*G, *p, robot) : Adoption{};
@@ -338,7 +339,7 @@ int main(int argc, char** argv)
         {
             auto rn = G->get_node(robot).value();
             const auto q = pose_of(se2(robot_at(i)).inverse());
-            G->get_rt_api()->insert_or_assign_edge_RT(rn, P, std::vector<float>{q.x(), q.y(), 0.f}, std::vector<float>{0.f, 0.f, q.z()}, kStamps[i]);
+            rc::rt::discard(G->get_rt_api()->insert_or_assign_edge_RT(rn, P, std::vector<float>{q.x(), q.y(), 0.f}, std::vector<float>{0.f, 0.f, q.z()}, kStamps[i]));
         }
         std::vector<float> cov(36, 0.f);
         cov[0] = 0.04f; cov[7] = 0.01f; cov[35] = 0.002f;

@@ -17,6 +17,7 @@
 #include <print>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace
 {
@@ -130,6 +131,56 @@ int main()
         const auto anchor_id = a->id();
         a->remove(*s.G);
         CHECK(not rc::interaction::read_anchor_latest(*s.G, anchor_id).has_value());
+    }
+
+    // ── 3. Discarded timed RT write (WriteResult::TooOld): must NOT be reported as written. ──────────────────────────────
+    // Fails without the rt-write-callers change (Anchor::write used to ignore TooOld and return true).
+    {
+        auto s = scene(2);
+        CHECK(s.door != 0 and s.aff != 0);
+        auto a = rc::interaction::Anchor::create(*s.G, s.door, s.aff, 979, pose(0.f, 2.f, t0));
+        CHECK(a.has_value());
+        if (not a.has_value()) return 1;
+        const auto rt = s.G->get_rt_api();
+        const std::uint32_t ring_size = rt->HISTORY_SIZE;
+        // Fill all remaining ring slots monotonically so every slot is newer than t0 - 100 and head wraps to slot 0.
+        std::int64_t last_ts = t0;
+        for (std::uint32_t k = 1; k < ring_size; ++k)
+        {
+            last_ts = t0 + static_cast<std::int64_t>(k) * 50;
+            CHECK(a->write(*s.G, pose(0.f, 2.f - 0.1f * static_cast<float>(k), last_ts)));
+        }
+        const auto robots = s.G->get_nodes_by_type("robot");
+        CHECK(not robots.empty());
+        if (robots.empty()) return 1;
+        const auto robot = robots.front();
+        const auto edge_before = s.G->get_edge(robot.id(), a->id(), "RT");
+        CHECK(edge_before.has_value());
+        std::vector<std::uint64_t> stamps_before;
+        if (edge_before.has_value())
+            if (const auto st = s.G->get_attrib_by_name<rt_timestamps_att>(edge_before.value()); st.has_value())
+                stamps_before = st->get();
+        CHECK(not stamps_before.empty());
+
+        // Pose strictly older than every block in the full ring: TooOld -> write() MUST return false.
+        const bool wrote_too_old = a->write(*s.G, pose(9.f, 9.f, t0 - 100)) and a->set_drivable(*s.G, true);
+        CHECK(not wrote_too_old);
+        // Edge was not altered, and caller short-circuit kept the anchor NOT drivable.
+        const auto latest = rc::interaction::read_anchor_latest(*s.G, a->id());
+        CHECK(latest.has_value() and latest->first.stamp_ms == last_ts);
+        CHECK(latest.has_value() and std::abs(latest->first.x.x() - 9.f) > 1.f);
+        CHECK(not rc::interaction::read_anchor(*s.G, a->id(), last_ts).has_value());
+        if (const auto edge_after = s.G->get_edge(robot.id(), a->id(), "RT"); edge_after.has_value() and not stamps_before.empty())
+        {
+            const auto stamps_after = s.G->get_attrib_by_name<rt_timestamps_att>(edge_after.value());
+            CHECK(stamps_after.has_value() and stamps_after->get() == stamps_before);
+        }
+        // Recovery: a newer pose stores again and returns true.
+        const std::int64_t newer_ts = last_ts + 50;
+        CHECK(a->write(*s.G, pose(0.f, 1.1f, newer_ts)) and a->set_drivable(*s.G, true));
+        const auto recovered = rc::interaction::read_anchor(*s.G, a->id(), newer_ts);
+        CHECK(recovered.has_value() and recovered->first.stamp_ms == newer_ts);
+        a->remove(*s.G);
     }
 
     std::println("test_anchor_newest_block: {} checks, {} failures", checks, failures);

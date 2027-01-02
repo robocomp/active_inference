@@ -22,6 +22,7 @@
 #include <dsr/api/dsr_inner_eigen_api.h>
 #include <dsr/api/dsr_rt_api.h>
 #include <dsr/core/types/type_checking/dsr_attr_name.h>
+#include "../../common/rt_write/rt_write.h"   // rc::rt::discard — selftest fixtures: the result cannot matter
 
 #include <QCoreApplication>
 
@@ -60,7 +61,7 @@ int main(int argc, char** argv)
     DSR::Node room = DSR::Node::create<room_node_type>("room_t");
     const auto room_id = G->insert_node(room);
     if (not room_id.has_value()) { std::printf("room insert failed\n"); return 1; }
-    rt->insert_or_assign_edge_RT(root.value(), room_id.value(), std::vector<float>{0.f, 0.f, 0.f}, std::vector<float>{0.f, 0.f, 0.f});
+    rc::rt::discard(rt->insert_or_assign_edge_RT(root.value(), room_id.value(), std::vector<float>{0.f, 0.f, 0.f}, std::vector<float>{0.f, 0.f, 0.f}));
 
     DSR::Node door = DSR::Node::create<object_node_type>("door_t");
     G->add_or_modify_attrib_local<object_subtype_att>(door, std::string("door"));
@@ -71,7 +72,7 @@ int main(int argc, char** argv)
     auto write_door = [&](float x, float y, float yaw)
     {
         auto rn = G->get_node(room_id.value());
-        rt->insert_or_assign_edge_RT(rn.value(), door_id.value(), std::vector<float>{x, y, 0.f}, std::vector<float>{0.f, 0.f, yaw});
+        rc::rt::discard(rt->insert_or_assign_edge_RT(rn.value(), door_id.value(), std::vector<float>{x, y, 0.f}, std::vector<float>{0.f, 0.f, yaw}));
         for (int k = 0; k < 5; ++k) QCoreApplication::processEvents();
     };
 

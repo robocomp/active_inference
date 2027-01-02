@@ -4,6 +4,8 @@
 
 #include "kitchen_scene_graph.h"
 
+#include "../../common/rt_write/rt_write.h"   // rc::rt::discard — the shared, commented discard of a timed RT write's result
+
 #include <chrono>
 #include <cmath>
 #include <limits>
@@ -113,9 +115,9 @@ std::uint64_t KitchenSceneGraph::ensure_node(const KitchenBelief& belief, std::u
         // Centre back in the room frame, with the frame's own axis as its yaw.
         if (rt_api_)
             if (auto room = G_->get_node(room_id); room.has_value())   // non-const: the RT API takes Node&
-                rt_api_->insert_or_assign_edge_RT(room.value(), node_id_,
+                rc::rt::discard(rt_api_->insert_or_assign_edge_RT(room.value(), node_id_,   // untimestamped, sole writer: TooOld/StoredAsFixed impossible
                                                   {uc * ca - vc * sa, uc * sa + vc * ca, 0.0f},
-                                                  {0.0f, 0.0f, s.axis});
+                                                  {0.0f, 0.0f, s.axis}));
         return node_id_;
     }
 

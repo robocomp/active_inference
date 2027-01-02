@@ -31,6 +31,7 @@
 
 #include <QtGlobal>
 #include "../../common/graph_provenance/creation_stamp.h"   // rc::provenance::stamp_creation
+#include "../../common/rt_write/rt_write.h"   // rc::rt::discard — the shared, commented discard of a timed RT write's result
 
 GraphPublisher::GraphPublisher(std::shared_ptr<DSR::DSRGraph> graph,
                                const RetinaParams& params,
@@ -92,7 +93,7 @@ bool GraphPublisher::ensure_node(const char* name, const char* color, bool& read
 
     ready = true;
     qInfo() << "[GraphPublisher] Created" << name << "node id=" << *id << "(semantic_grid) under" << parent_name;
-    G_->get_rt_api()->insert_or_assign_edge_RT(zed_node.value(), *id, {0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f});
+    rc::rt::discard(G_->get_rt_api()->insert_or_assign_edge_RT(zed_node.value(), *id, {0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}));   // fresh edge, no timestamp: TooOld impossible
     if (relayout and relayout_)
         relayout_();
     return true;

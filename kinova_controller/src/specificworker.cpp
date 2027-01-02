@@ -19,6 +19,7 @@
 #include "specificworker.h"
 
 #include "../../common/config_report/config_read.h"   // rc::cfg::Reader (SHARED)
+#include "../../common/rt_write/rt_write.h"   // rc::rt::discard — the shared, commented discard of a timed RT write's result
 #include "pick_and_place_fsm.h"
 
 #include <chrono>
@@ -857,28 +858,28 @@ void SpecificWorker::update_bottle_pose_in_dsr()
                    euler_rt.x(), euler_rt.y(), euler_rt.z());
         geom_logged = true;
     }
-    rt_api_->insert_or_assign_edge_RT(
+    rc::rt::discard(rt_api_->insert_or_assign_edge_RT(
         robot_node.value(), table_node.value().id(),
         std::vector<float>{static_cast<float>(table_in_robot.x()),
                            static_cast<float>(table_in_robot.y()),
                            static_cast<float>(table_in_robot.z())},
         std::vector<float>{static_cast<float>(euler_rt.x()),
                            static_cast<float>(euler_rt.y()),
-                           static_cast<float>(euler_rt.z())});
+                           static_cast<float>(euler_rt.z())}));   // untimestamped; StoredAsFixed expected on bootstrap rt_static edge (pose still stored)
 
     // table→bottle: bottle expressed in the table frame.
     const Eigen::Quaterniond q_table_inv = q_table_w.conjugate();
     const Eigen::Vector3d    bottle_in_table = q_table_inv * (bottle_w - table_w);
     const Eigen::Vector3d    euler_bt =
         (q_table_inv * q_bottle_w).toRotationMatrix().eulerAngles(0, 1, 2);
-    rt_api_->insert_or_assign_edge_RT(
+    rc::rt::discard(rt_api_->insert_or_assign_edge_RT(
         table_node.value(), bottle_node.value().id(),
         std::vector<float>{static_cast<float>(bottle_in_table.x()),
                            static_cast<float>(bottle_in_table.y()),
                            static_cast<float>(bottle_in_table.z())},
         std::vector<float>{static_cast<float>(euler_bt.x()),
                            static_cast<float>(euler_bt.y()),
-                           static_cast<float>(euler_bt.z())});
+                           static_cast<float>(euler_bt.z())}));   // untimestamped; StoredAsFixed expected on bootstrap rt_static edge (pose still stored)
 }
 
 void SpecificWorker::respawn_bottle(double x, double y)
