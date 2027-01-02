@@ -45,6 +45,12 @@ LIST(APPEND SOURCES
   ../src/svg_room_loader.cpp
   ../src/epistemic_controller.cpp
   ../src/room_scene_graph.cpp
+  ../src/room_scene_graph_proto.cpp
+  ../src/room_scene_graph_startup.cpp
+  ../src/room_scene_graph_layout.cpp
+  ../src/room_scene_graph_affordance.cpp
+  ../src/room_scene_graph_calibration.cpp
+  ../src/room_scene_graph_nodes.cpp
   ../src/room_scene_graph_explored.cpp
   ../src/room_scene_graph_late_recall.cpp
   ../src/proposal_adoption.cpp
@@ -111,6 +117,10 @@ set(RC_ESTIMATOR_SOURCES
   ${CMAKE_CURRENT_LIST_DIR}/corner_detector.cpp
   ${CMAKE_CURRENT_LIST_DIR}/wall_segmenter.cpp
   ${CMAKE_CURRENT_LIST_DIR}/wall_map.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/wall_map_manhattan.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/wall_map_evidence.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/wall_map_splice.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/wall_map_rederive.cpp
   ${CMAKE_CURRENT_LIST_DIR}/room_boxes.cpp
   ${CMAKE_CURRENT_LIST_DIR}/room_boxes_channel.cpp
   ${CMAKE_CURRENT_LIST_DIR}/pointcloud_center_estimator.cpp
