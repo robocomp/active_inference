@@ -572,3 +572,82 @@ Original line 521:
     // Default OFF — the whole glance→orient loop is opt-in.
 ```
 
+
+---
+
+# Contradicting comments corrected (from commit `7da09da1`)
+
+Line 24 (at `7da09da1`):
+
+```cpp
+// ─── the three PRAGMATIC door affordances: approach / open / cross ────────────────────────────────
+```
+
+Line 53 (at `7da09da1`):
+
+```cpp
+    // ★CLEARANCE FOR THE LEAF'S OWN SWEPT ARC — a SAFETY quantity, not a preference.
+    // A leaf hinged on a vertical aperture edge sweeps a circle of radius equal to its own width, so at
+    // 90 degrees it reaches a full `w` out from the wall plane. If it opens TOWARD the robot, anything
+    // standing closer than that is inside the arc and gets struck by the door it just asked to be opened.
+    // ★AND WE DO NOT KNOW WHICH WAY IT OPENS. `LeafState::swing` is never fitted — door_fitter.cpp sets
+    // it once from config and it stays there — so "it opens away from me" is an assumption with nothing
+    // behind it. The only safe reading of an unestimated direction is that it could come at us.
+    // Hence the minimum stand-off is DERIVED, not configured: aperture width + half the robot's body +
+    // this margin. Configuring it as a distance would be silently wrong the first time a wider door
+    // appeared; deriving it cannot be.
+```
+
+Line 72 (at `7da09da1`):
+
+```cpp
+    // Prior width of the leaf-angle belief when estimate_phi() has no fresh mask to refill phi_curve:
+    // P(passable) is marginalised over N(phi_est, this). Setting 0 disables this fallback so open/cross
+    // appear only while the door is actively segmented. Published via door_open_prob_from_curve.
+```
+
+Line 194 (at `7da09da1`):
+
+```cpp
+    // Door is pose-only N=3 [cx,cy,yaw] → no size gain.
+// position (cx,cy) shared-error std per m/s
+```
+
+Line 265 (at `7da09da1`):
+
+```cpp
+    // Upload the door pose covariance onto the room→door RT edge (rt_covariance_att, 6×6 SE3), built
+    // from the belief's full Σ over [cx,cy,cz,yaw,...]: x←cx, y←cy, z←cz, yaw←ψ; roll/pitch are
+```
+
+Line 330 (at `7da09da1`):
+
+```cpp
+    // ── Openable door: APERTURE / LEAF decomposition (M0 = structure only) ─────────────────────────
+    // A door is an APERTURE (a static hole in a wall) plus a LEAF (a rigid panel hinged on one of its
+    // vertical edges) — see door_geometry.h. M0 introduces the decomposition with phi PINNED at 0, so the
+    // leaf is flush in the aperture and behaviour is unchanged; phi becomes a fitted DOF in M1 and the
+    // hinge side / swing direction become discrete hypotheses in M2. This flag does NOT enable estimation:
+    // with it ON, phi is a CONSTANT read from PhiInitRad — a structural smoke test (open the door in the
+    // model and confirm the existence channel no longer deletes it), not an inference.
+    // Read in exactly one place, DoorFitter::make_belief_params, so the M0 pin cannot drift.
+// Openable.Enabled — false ⇒ phi is the literal 0.0f everywhere
+// Openable.PhiInitRad — constant opening angle (rad)
+```
+
+Line 341 (at `7da09da1`):
+
+```cpp
+// Openable.SwingDir — +1 / −1: side of the wall it opens toward
+// Openable.PhiMaxRad — physical hinge travel limit (M1 uses it)
+    // ── Door panel priors (wall-frame belief θ=[s,w,h]) ────────────────────────────────────────────
+    // s (along-wall offset) has a broad prior; w and h have tight template priors (realised via
+    // seed Σ + tiny process noise). Thickness is fixed (not a DOF).
+```
+
+Line 373 (at `7da09da1`):
+
+```cpp
+    // The three pragmatic affordances (approach / open / cross) — see DoorPragmaticCfg above.
+```
+

@@ -604,3 +604,47 @@ Original line 792:
     // which are themselves `object` nodes and so obstacles to the looks below).
 ```
 
+
+---
+
+# Contradicting comments corrected (from commit `7da09da1`)
+
+Line 23 (at `7da09da1`):
+
+```cpp
+ * Owns the generative model (7-param state + compound SDF) for every door
+ * node in the DSR graph.  Runs a free-energy minimisation loop, maintains a
+```
+
+Line 96 (at `7da09da1`):
+
+```cpp
+// rc::door::InteractionState + the three contracts
+```
+
+Line 199 (at `7da09da1`):
+
+```cpp
+    // ── The three PRAGMATIC door affordances: approach / open / cross ─────────────────────────────
+```
+
+Line 256 (at `7da09da1`):
+
+```cpp
+// shutdown: persist the doors still alive
+```
+
+Line 501 (at `7da09da1`):
+
+```cpp
+// Task 12 Fix E: a room switch came during the cross — still crossing                     // Task 12 fix A: the anchor carries the leaf (logs the transitions)
+```
+
+Line 630 (at `7da09da1`):
+
+```cpp
+    // Bottom panel (replaces the old pose-σ time-series): the WHOLE belief — every state DOF with its
+    // posterior σ, Σ as a correlation heatmap, and the 4-mode yaw posterior. The door publishes no σ*,
+    // so the inspector drops the σ*/adequacy columns rather than show invented targets.
+```
+

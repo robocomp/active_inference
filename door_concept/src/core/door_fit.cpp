@@ -212,10 +212,9 @@ rc::DoorBeliefParams DoorFit::make_belief_params() const
                            ? cfg_.door_recess_prior_std
                            : std::sqrt(band.wall_thickness_m * band.wall_thickness_m / 12.0f + band.sigma_m * band.sigma_m);
     }
-    // ── Leaf articulation (openable door, M0) ──
-    // The ONE place the leaf state is authored, so the M0 pin cannot drift. With Openable.Enabled false
-    // phi is the literal 0.0f, which makes every geometry consumer reduce EXACTLY to the wall-plane
-    // behaviour (see door_geometry.h). phi becomes a fitted DOF in M1; hinge/swing hypotheses are M2.
+    // ── Leaf articulation (aperture + hinged leaf, door_geometry.h) ──
+    // Single site authoring initial LeafState. When openable_enabled is false, initial phi is 0.0f
+    // (flush in the aperture); estimate_phi() fits phi, hinge side, and swing direction per cycle.
     p.leaf.phi   = cfg_.openable_enabled ? cfg_.openable_phi_init : 0.0f;
     p.leaf.hinge = (cfg_.openable_enabled and cfg_.openable_hinge_side == 1) ? door::HingeSide::Far
                                                                             : door::HingeSide::Near;
@@ -898,12 +897,10 @@ float DoorFit::run_inference(rc::DoorFitState& inst, const DoorObservation& obse
                 mb.var_common += inst.ai2_belief.hull_mismatch_var(mb) / credit;
             frame.bearings = mb;
         }
-        // AIF "be-still-to-update" as CONTINUOUS PRECISION: a frame's authority to MOVE the mean is capped via the
-        // per-frame common-mode (NOT per-point R), by a variance that grows with MOTION × OFF-AXIS position. Still
-        // (motion→0) OR well-centred (periphery→0) ⇒ ~0 common-mode ⇒ full authority; moving AND peripheral ⇒ large
-        // common-mode ⇒ the frame can only CONFIRM. No gate — "confirmation-only" is the precision→0 limit. The
-        // periphery factor is why a centred mask stays trustworthy while moving (the user's exception, emergent).
-        // The along-wall position uncertainty is the pose-chain XY variance projected onto u, plus range/motion.
+        // Continuous-precision motion attenuation (when cfg_.ai2_motion_confirm_only is false):
+        // caps a frame's authority to move the mean via per-frame common-mode variance growing with
+        // motion * off-axis position (still or well-centred keeps authority; moving and peripheral
+        // confirms only). Along-wall uncertainty adds pose-chain XY variance projected onto u.
         const float motion_mag  = motion_magnitude(inst);
         const float periph      = periphery_penalty(inst);
         const float mot_pos_var = std::pow(cfg_.motion_cm_pos_gain * motion_mag, 2.0f) * periph;   // m² (along-wall s)
@@ -1100,25 +1097,13 @@ bool DoorFit::confirm_only(const rc::DoorFitState& inst) const
     return true;   // moving AND the mask is off-centre → confirmation only
 }
 
-// ─── M1: PHI AS A FITTED DOF ─────────────────────────────────────────────────────────────────────
+// ─── Leaf articulation estimation (phi, hinge side, swing side) ──────────────────────────────────
 //
-// Score candidate leaf angles against the door mask that is actually in the image, and take the best.
-// Three things make this honest rather than a way of believing whatever we commanded:
-//
-//  1. ★THE COMMAND IS A PRIOR, NOT AN ANSWER. While a swing we requested is in flight, the expected
-//     angle is known exactly — start, target and the provider's advertised rate — so it centres the
-//     search and wins ties. But every candidate is still scored against the image, and if the door did
-//     not move the evidence says so and the estimate stays put. That is the difference between
-//     anticipating a change you caused and asserting it.
-//
-//  2. ★NO EVIDENCE ⇒ NO MOVEMENT OF THE ESTIMATE. With no door mask in the frame every candidate
-//     scores 0 and the search is uninformative; the estimate then follows the command prior if one is
-//     live, and otherwise holds. It must never drift on an empty scoreboard — a flat likelihood is not
-//     a measurement.
-//
-//  3. ★RATE-LIMITED. A leaf is a rigid body on a hinge: it cannot jump 90 degrees between frames. The
-//     step cap is the provider's own swing rate (or a generic bound when nobody is actuating), so a
-//     single bad frame cannot teleport the model onto a spurious match.
+// Scores candidate leaf angles, hinge sides, and swing directions against LiDAR doorway rays
+// (phi_field_loglik) and updates the four-branch leaf channel (rc::door::leaf_channel_step).
+// Any active open/close command supplies a prior over phi (expected angle = start + rate * elapsed),
+// while uninformative / ray-less cycles hold the belief (or follow an active command prior).
+// phi_est is set to the posterior mean from leaf_channel_step.
 void DoorFit::estimate_phi(rc::DoorFitState& inst)
 {
     // ★CLEAR FIRST, BEFORE ANY EARLY RETURN. The curve is consumed by the silhouette channel in the

@@ -34,7 +34,7 @@ namespace rc::loc
 
         // ===== Boundary Prior Quality Gate =====
         // When the previous frame's localization was poor (sdf_mse_prev > sigma_sdf),
-        // the boundary prior anchors ADAM to a bad pose, preventing convergence.
+        // the boundary prior anchors the optimizer to a bad pose, preventing convergence.
         // This gate scales the boundary prior weight by:
         //   w = min(1, (sigma_sdf / sqrt(sdf_mse_prev))^2)
         // so a well-localised prior (sdf_mse ≈ 0) has full weight (w≈1),
@@ -135,15 +135,6 @@ namespace rc::loc
         // Set to 0 to disable. Note: under webots-bridge angular speed comes from supervisor ground truth.
         float encoder_rot_slip_k = 0.15f;  // dimensionless: fraction of the rotation that slips
 
-        // ===== Online Motion Model Learning =====
-        // Continuously adapt noise parameters from post-optimisation residuals.
-        // Uses three EMA estimators:
-        //   • learned_slip_k       — replaces encoder_rot_slip_k (rot-slip model)
-        //   • learned_odom_noise_trans — replaces odom_noise_trans (translational noise fraction)
-        //   • odom_bias            — systematic odometry bias subtracted per step
-        // All updates are gated on localization quality < boundary_hessian_quality_threshold.
-                                                      // (more permissive than boundary_hessian_quality_threshold)
-
         int manual_reset_skip_frames = 5;      // Frames to skip optimization after manual pose set
 
         // ===== Relocalisation (reloc_search.h) =====
@@ -239,11 +230,10 @@ namespace rc::loc
         /// Apply rest hypothesis to the predicted increment at prior selection (acts on the mean).
         bool  zupt_on_prediction = false;
         float zupt_pred_v_max    = 1.0f;   ///< m/s   — width of the "moving" hypothesis, not a limit
-        float zupt_pred_w_max    = 2.0f;
+        float zupt_pred_w_max    = 2.0f;   ///< rad/s — the base's plausible range, not a clamp
         /// Decide rest vs moving with RestMotionChannel (rest_density_learner.h); false uses the
         /// per-cycle mixture.
         bool  zupt_pred_learn_rest = false;
-   ///< rad/s — the base's plausible range, not a clamp
         /// Where the calibration WINDOW (evidence, never parameters) is kept between runs.
         std::string calib_state_file = "etc/motion_calib_state.csv";
         bool motion_preintegration = false;
@@ -300,10 +290,8 @@ namespace rc::loc
         /// Compare published sigma against the window normal equations (writes etc/hessian_check.csv
         /// on optimised frames).
         bool  hessian_check = true;
-        /// Take the published covariance from the GN solver's own normal equations (the newest
-        /// pose's Schur-complemented marginal) instead of a double-backward autograd Hessian folded
-        /// into a recursion.
-        /// GN only; with any other optimizer the old path runs regardless.
+        /// Take the published covariance from the GN solver's normal equations (newest pose's
+        /// Schur-complemented marginal) instead of recursive covariance filtering.
         bool  covariance_from_solver = true;
         bool  adaptive_cov_enabled = false;
         float adaptive_cov_lambda  = 0.02f;   // EMA rate for innovation second moment (~50-frame memory)
@@ -312,7 +300,7 @@ namespace rc::loc
         float combined_motion_weight = 1.2f;           // Weight when both translating and rotating
 
         // ===== Corner Detection =====
-        bool  enable_corner_tracking = true;      // Master switch for corner factors in Adam loss
+        bool  enable_corner_tracking = true;      // Master switch for corner factors in the GN loss
         bool  sdf_current_slot_only = false;           // If true, SDF obs evaluated only for the newest slot;
                                                        // older slots contribute via motion + corner factors only.
         float corner_obs_sigma = 0.04f;                // Corner measurement noise (meters)
@@ -349,7 +337,7 @@ namespace rc::loc
         // Corner-consistency gate on the prediction early-exit. Without it, the early-exit validates the
         // predicted pose on SDF ALONE — and a rot180-flipped pose is SDF-ambiguous, so a flip slips through
         // while the corners (which DO disagree) are bypassed. When on, a predicted pose whose worst corner
-        // whitened residual m=√(rᵀΛ_det r) exceeds corner_early_exit_sigma is rejected → Adam runs and the
+        // whitened residual m=√(rᵀΛ_det r) exceeds corner_early_exit_sigma is rejected → the optimizer runs and the
         // corner factor pulls it back. Flag-gated (A/B) — the anchor early-exit gate destabilized before,
         // but corners are re-detected per-frame + graded, so a bad detection can't force a bad correction.
         bool  corner_early_exit_check = false;         // OFF by default — flip on to A/B
@@ -358,7 +346,7 @@ namespace rc::loc
         // must NOT force a full optimization when the others corroborate the prediction. Reject the
         // early-exit only when at least this many corners disagree (m>σ). A true rot180 flip trips ALL
         // corners, so consensus still catches it; a single outlier is outvoted.
-        int   corner_early_exit_min_bad = 2;           // # of disagreeing corners required to force Adam
+        int   corner_early_exit_min_bad = 2;           // # of disagreeing corners required to force optimization
 
         // ===== Object anchors (validated modelled objects as SE(2) pose landmarks) =====
         // As the room fills with confidently-localised objects (tables, …) their poses

@@ -169,7 +169,7 @@ namespace rc::calib
         /// The ESTIMATE, regardless of whether it is allowed to act. For logging only.
         [[nodiscard]] float estimated_yaw_offset() const noexcept
         { return taught(rc::calib::P_EPS_YAW) ? last_.value[rc::calib::P_EPS_YAW] : 0.f; }
-        /// Multiplies forward (and lateral) wheel displacement.
+        /// Multiplies forward wheel displacement (lateral displacement uses lateral_scale()).
         [[nodiscard]] float forward_scale() const noexcept
         { return acting(rc::calib::P_K_V) ? 1.f + last_.value[rc::calib::P_K_V] : 1.f; }
         /// The ESTIMATE, regardless of whether it is allowed to act. For logging only.
@@ -377,10 +377,8 @@ namespace rc::calib
                 e.p_applied[i] = acting(i) ? last_.value[i] : 0.f;
             ++episodes_;
 
-            // OFFER it -- do not assume it will be taken. The intake owns the admission policy and
-            // the estimator; this class only BUILDS episodes from whatever the robot happened to do.
-            // Source is Passive because this path is ordinary driving; a manoeuvre offers through the
-            // same door with a different tag, which changes the reporting and nothing else.
+            // Offer episode with current source_hint_ (default Passive; manoeuvres override via
+            // set_source(), affecting reporting only). The intake owns admission policy and estimation.
             last_verdict_ = intake_.offer(e, source_hint_, acc_fit_);
             last_ = intake_.estimate();
             last_info_ = information();

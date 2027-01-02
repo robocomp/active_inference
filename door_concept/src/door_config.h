@@ -21,7 +21,7 @@ namespace rc {
 inline constexpr float kDoorOwnWallPlaneM = 0.20f;
 
 
-// ─── the three PRAGMATIC door affordances: approach / open / cross ────────────────────────────────
+// ─── the four pragmatic door affordances: approach / open / cross / close ────────────────────────
 // The tunables, all PHYSICAL: a body width, a reach, two stand-offs, plus the OFFER POLICY (the one
 // decision boundary, stated as the probability it actually is, with a Schmitt band). The model that
 // turns these into preconditions is door_pragmatics.h; read its header before changing any of them.
@@ -50,16 +50,9 @@ struct DoorPragmaticCfg
     // (RtCovAddChain off, or no mask fitted yet): a probability computed with σ == 0 would be a step
     // function, i.e. exactly the distance threshold this design exists to avoid.
     float pose_sigma_floor_m    = 0.10f;
-    // ★CLEARANCE FOR THE LEAF'S OWN SWEPT ARC — a SAFETY quantity, not a preference.
-    // A leaf hinged on a vertical aperture edge sweeps a circle of radius equal to its own width, so at
-    // 90 degrees it reaches a full `w` out from the wall plane. If it opens TOWARD the robot, anything
-    // standing closer than that is inside the arc and gets struck by the door it just asked to be opened.
-    // ★AND WE DO NOT KNOW WHICH WAY IT OPENS. `LeafState::swing` is never fitted — door_fitter.cpp sets
-    // it once from config and it stays there — so "it opens away from me" is an assumption with nothing
-    // behind it. The only safe reading of an unestimated direction is that it could come at us.
-    // Hence the minimum stand-off is DERIVED, not configured: aperture width + half the robot's body +
-    // this margin. Configuring it as a distance would be silently wrong the first time a wider door
-    // appeared; deriving it cannot be.
+    // Safety clearance (m) added beyond the swing-weighted swept arc of the leaf and half the
+    // robot's passage width when deriving minimum actuation stand-off (swing direction is weighted
+    // via fitted swing_llr in compute_interaction_state).
     float swing_clearance_m     = 0.20f;
     // Provider's leaf swing rate (rad/s), used to predict leaf angle (rate * elapsed) during
     // actuation. If faster than the real hinge, the agent believes the door is open while it is
@@ -69,9 +62,9 @@ struct DoorPragmaticCfg
     // Target leaf angle for an OPEN request (rad; request apertureHint and anticipated swing end).
     // ⚠ DoorModel.PhiMaxRad (leaf estimator range) must be >= this.
     float actuation_open_rad = 2.0943951f;
-    // Prior width of the leaf-angle belief when estimate_phi() has no fresh mask to refill phi_curve:
-    // P(passable) is marginalised over N(phi_est, this). Setting 0 disables this fallback so open/cross
-    // appear only while the door is actively segmented. Published via door_open_prob_from_curve.
+    // Prior width of the leaf-angle belief when estimate_phi() has no LiDAR phi_curve this cycle:
+    // P(passable) is marginalised over N(phi_est, this). Setting 0 disables this fallback.
+    // Published via door_open_prob_from_curve.
     float phi_sigma_rad         = 0.25f;
 
     // ── VALUE: policy placeholders ranked by consumers (deliberately low until a mission layer writes them) ──
@@ -191,8 +184,8 @@ struct DoorConfig
     // Ego-motion common-mode: route a moving frame's shared mask smear into frame.chain_cov_*
     // (not per-point R, which averages shared error away) so moving frames confirm rather than
     // shift the mean. Continuous (0 at stillness); std growth per m/s of motion_dotd (0 disables).
-    // Door is pose-only N=3 [cx,cy,yaw] → no size gain.
-    float motion_cm_pos_gain = 0.30f;   // position (cx,cy) shared-error std per m/s
+    // (Door belief is wall-frame [s, w, h, d]; size common-mode is set separately by ai2_common_mode_size_std.)
+    float motion_cm_pos_gain = 0.30f;   // position shared-error std per m/s
     float motion_cm_yaw_gain = 0.50f;   // yaw shared-error std (rad) per m/s
     // Continuous-precision motion attenuation: authority to move the mean falls smoothly with
     // motion * off-axis-position (combining motion_dotd and ego-speed; centroid radius^2).
@@ -262,8 +255,8 @@ struct DoorConfig
     // ⚠ Must match webots-bridge etc/config.toml (port 10017).
     std::string door_control_endpoint = "doorcontrol:tcp -h localhost -p 10017";
 
-    // Upload the door pose covariance onto the room→door RT edge (rt_covariance_att, 6×6 SE3), built
-    // from the belief's full Σ over [cx,cy,cz,yaw,...]: x←cx, y←cy, z←cz, yaw←ψ; roll/pitch are
+    // Upload the door pose covariance onto the room→door RT edge (rt_covariance_att, 6×6 SE3),
+    // projected from the wall-frame belief Σ over [s, w, h] into room frame; roll/pitch are
     // unobservable (large). rt_cov_scale calibrates the raw variance toward NEES≈1.
     bool  rt_cov_upload = true;
     float rt_cov_scale  = 1.0f;
@@ -327,22 +320,17 @@ struct DoorConfig
     float exist_max_room_s         = 300.0f; // Existence.MaxRoomS — mirrors controller ExploreTour.MaxRoomS (s); C_delete(route) = C_delete(ordinary) + this
     float exist_look_speed_mps     = 0.50f;  // Existence.LookSpeedMps — mirrors controller nominal advance speed; look travel time = straight line / this
     float exist_look_dwell_s       = 3.0f;   // Existence.LookDwellS — mirrors controller post-arrival dwell (s)
-    // ── Openable door: APERTURE / LEAF decomposition (M0 = structure only) ─────────────────────────
-    // A door is an APERTURE (a static hole in a wall) plus a LEAF (a rigid panel hinged on one of its
-    // vertical edges) — see door_geometry.h. M0 introduces the decomposition with phi PINNED at 0, so the
-    // leaf is flush in the aperture and behaviour is unchanged; phi becomes a fitted DOF in M1 and the
-    // hinge side / swing direction become discrete hypotheses in M2. This flag does NOT enable estimation:
-    // with it ON, phi is a CONSTANT read from PhiInitRad — a structural smoke test (open the door in the
-    // model and confirm the existence channel no longer deletes it), not an inference.
-    // Read in exactly one place, DoorFitter::make_belief_params, so the M0 pin cannot drift.
-    bool  openable_enabled     = false;      // Openable.Enabled — false ⇒ phi is the literal 0.0f everywhere
-    float openable_phi_init    = 0.0f;       // Openable.PhiInitRad — constant opening angle (rad)
+    // ── Openable door initial leaf configuration (door_geometry.h) ─────────────────────────────────
+    // Initial LeafState authored in DoorFit::make_belief_params. When openable_enabled is false,
+    // initial phi is 0.0f (flush in aperture); estimate_phi() fits phi, hinge side, and swing per cycle.
+    bool  openable_enabled     = false;      // Openable.Enabled — false ⇒ initial phi is 0.0f
+    float openable_phi_init    = 0.0f;       // Openable.PhiInitRad — initial opening angle (rad)
     int   openable_hinge_side  = 0;          // Openable.HingeSide — 0 = near (s) edge, 1 = far (s+w) edge
-    float openable_swing_dir   = 1.0f;       // Openable.SwingDir — +1 / −1: side of the wall it opens toward
-    float openable_phi_max_rad = 1.5707963f; // Openable.PhiMaxRad — physical hinge travel limit (M1 uses it)
-    // ── Door panel priors (wall-frame belief θ=[s,w,h]) ────────────────────────────────────────────
-    // s (along-wall offset) has a broad prior; w and h have tight template priors (realised via
-    // seed Σ + tiny process noise). Thickness is fixed (not a DOF).
+    float openable_swing_dir   = 1.0f;       // Openable.SwingDir — +1 / −1: initial side of the wall it opens toward
+    float openable_phi_max_rad = 1.5707963f; // Openable.PhiMaxRad — physical hinge travel limit
+    // ── Door panel priors (wall-frame belief θ=[s,w,h,d]) ──────────────────────────────────────────
+    // s (along-wall offset) has a broad prior; w and h have tight template priors (seed Σ + fixed
+    // template anchor in accumulate_extra; process noise Q is inferred from permanence). Thickness is fixed.
     // ⚠ Defaults match the deployment's doors (1.00 m × 2.10 m); override per deployment in etc/config.toml.
     float door_prior_w_m   = 1.00f;   // width prior mean (m)
     float door_prior_w_std = 0.06f;   // width prior std (m) — strong
@@ -370,7 +358,7 @@ struct DoorConfig
     float bearing_across_std_m     = 0.30f;   // Bearing.AcrossStdM — Σ std ACROSS the ray (bearing known)
     float bearing_yaw_std_rad      = 3.14f;   // Bearing.YawStdRad — orientation fully unknown at birth
 
-    // The three pragmatic affordances (approach / open / cross) — see DoorPragmaticCfg above.
+    // The four pragmatic affordances (approach / open / cross / close) — see DoorPragmaticCfg above.
     DoorPragmaticCfg pragmatic{};
 };
 

@@ -1104,7 +1104,8 @@ namespace rc::boxch
             // the irreducible common-mode wall flatness sigma_flat. (EFE stops via max G(v) <= 0.)
             if (not efe and worst_face_sigma_ <= p_.sigma_flat) { phase_ = Phase::Done; return out; }
 
-            // Stand square to it, at about 1.3 m.
+            // Pick a viewpoint square to the worst face within [0.7, 2.6] m, ranked by cosi / (1 + 0.25*d)
+            // (or EFE G(v) > 0).
             // ⚠ Require is_inside so free cells leaked outside the walls are never chosen as viewpoints.
             std::pair<int, int> goal{0, 0}; double bestv = -1.0; bool gotv = false;
             for (const auto& [k, d] : dist)
@@ -1458,8 +1459,7 @@ namespace rc::boxch
                 { out.erase(out.begin() + static_cast<long>(i)); break; }
             }
 
-        // Into the layout frame, and keep only boxes that touch the growing union so the region
-        // stays connected — a detached box would be a second apartment.
+        // Transform valid boxes into the layout frame (connectivity is enforced by the adoption judge below).
         // (under WS_COVER_LAYOUT the rectangles are already in the layout frame: identity)
         const float cy = cover_layout ? 1.f : std::cos(-yaw_), sy = cover_layout ? 0.f : std::sin(-yaw_);
         rc::boxes::Layout N;

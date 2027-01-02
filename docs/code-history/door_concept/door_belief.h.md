@@ -748,3 +748,74 @@ Original line 1004:
 // Task 15: the leaf angle's σ (rad), for the mask frame's along-wall common mode
 ```
 
+
+---
+
+# Contradicting comments corrected (from commit `7da09da1`)
+
+Line 9 (at `7da09da1`):
+
+```cpp
+ *   State θ = [s, w, h]   (3 DOF)
+```
+
+Line 19 (at `7da09da1`):
+
+```cpp
+ * ONE panel primitive ⇒ n_prims()=1, responsibilities → [panel, clutter]. There is NO orientation
+ * ambiguity (the wall fixes yaw), so the chair's 4-way resolve_orientation / flip accumulator / mode
+ * posterior are GONE. Inference is the shared recursive variational-Laplace filter (3×3 Σ). Pure Eigen,
+```
+
+Line 71 (at `7da09da1`):
+
+```cpp
+    // ── Leaf articulation (openable door, M0) ────────────────────────────────────────────────────
+    // The hinged panel's opening angle + which aperture edge it hangs from. NOT part of theta (theta is [s, w, h, d]; d, the leaf plane's depth, since Task 5b)
+    // and the shared inference engine is untouched. M0 pins phi = 0 (leaf flush in the aperture, so every
+    // geometry consumer reduces exactly to the old wall-plane behaviour); phi becomes a fitted DOF in M1
+    // and hinge/swing become discrete hypotheses in M2. Authored by DoorFitter::make_belief_params.
+```
+
+Line 83 (at `7da09da1`):
+
+```cpp
+    // ── Priors (seed Σ diagonal). s is the localised DOF (BROAD); w,h are STRONG template priors. Because
+    //    the shared engine's prior is TEMPORAL (it pulls each frame toward the PREVIOUS state, not a fixed
+    //    template), a strong w/h prior is realised as a tight seed Σ + tiny process noise: Σ_ww/Σ_hh stay
+    //    small so the per-frame prior keeps re-anchoring w,h near their seeded 0.70/2.00, and only sustained
+    //    consistent evidence moves them. The per-frame common-mode on w,h (below) caps how far any single
+    //    mask can push them. No gate — the arbitration is a covariance ratio. ──
+```
+
+Line 249 (at `7da09da1`):
+
+```cpp
+    // Estimated per cycle (DoorFitter::estimate_phi) from silhouette agreement with actuation prior;
+```
+
+Line 255 (at `7da09da1`):
+
+```cpp
+    // 1-D Kalman update on [s, w, h] through Σ's first column. No-op if var <= 0 or non-finite.
+```
+
+Line 272 (at `7da09da1`):
+
+```cpp
+    // PDA update of augmented [s, w, h, b] observing z = s + b (H = [1 0 0 1]) with innovation nu,
+```
+
+Line 422 (at `7da09da1`):
+
+```cpp
+    // [s + b, w, h] on augmented [s, w, h, b]. Caller removes pose chain from frame common mode since b carries it.
+```
+
+Line 752 (at `7da09da1`):
+
+```cpp
+    // Unnormalized mixture terms [panel, clutter] at p (likelihood×prior). Shared by responsibilities()
+    // (normalizes) and association_nll() (sums).
+```
+

@@ -6,19 +6,20 @@
  * room polygon) fixes the door's yaw, its lateral off-wall position, and its floor datum; what remains is
  * WHERE along the wall it sits and HOW BIG it is. The belief therefore works in the WALL FRAME:
  *
- *   State θ = [s, w, h]   (3 DOF)
+ *   State θ = [s, w, h, d]   (4 DOF; kReported = 3 reports [s, w, h])
  *     s = along-wall offset of the door's NEAR edge from the wall's near corner O   (localised — broad prior)
  *     w = panel width  (along the wall)                                             (strong prior ~0.70 m)
  *     h = panel height (vertical, base pinned to the floor)                         (strong prior ~2.00 m)
+ *     d = leaf plane depth beyond the wall line (positive = out of room)
  *
  * The wall frame (near corner O, along-wall unit u, fixed thickness T) is authored by the FITTER each
  * cycle from the room-polygon wall this door is associated to (params_.wall_O / wall_u / thickness). The
  * single primitive is one thin box: centre_room = O + (s + w/2)·u  (xy)  + (floor_z + h/2)·ẑ, oriented by
  * the wall (local x = u along the wall, local y = n across it, local z up), half-extents [w/2, T/2, h/2].
  *
- * ONE panel primitive ⇒ n_prims()=1, responsibilities → [panel, clutter]. There is NO orientation
- * ambiguity (the wall fixes yaw), so the chair's 4-way resolve_orientation / flip accumulator / mode
- * posterior are GONE. Inference is the shared recursive variational-Laplace filter (3×3 Σ). Pure Eigen,
+ * Two hinge primitives ⇒ n_prims()=2, responsibilities → [believed leaf, other jamb's leaf, clutter].
+ * There is NO orientation ambiguity (the wall fixes yaw). Inference is the shared recursive
+ * variational-Laplace filter (4×4 Σ; covariance() returns the reported 3×3 top-left block). Pure Eigen,
  * no torch, no DSR — unit-testable in isolation (self_test()).
  */
 
@@ -68,11 +69,9 @@ struct DoorBeliefParams
     float floor_z   = 0.0f;                  // room-frame floor: the door base is PINNED here (not a DOF)
     float floor_std = 0.03f;                 // floor-height uncertainty (m) → published z covariance
 
-    // ── Leaf articulation (openable door, M0) ────────────────────────────────────────────────────
-    // The hinged panel's opening angle + which aperture edge it hangs from. NOT part of theta (theta is [s, w, h, d]; d, the leaf plane's depth, since Task 5b)
-    // and the shared inference engine is untouched. M0 pins phi = 0 (leaf flush in the aperture, so every
-    // geometry consumer reduces exactly to the old wall-plane behaviour); phi becomes a fitted DOF in M1
-    // and hinge/swing become discrete hypotheses in M2. Authored by DoorFitter::make_belief_params.
+    // ── Leaf articulation (aperture + hinged leaf, door_geometry.h) ──────────────────────────────
+    // Hinged panel's opening angle, hinge jamb, and swing side; kept outside theta ([s, w, h, d])
+    // and updated per cycle by DoorFit::estimate_phi(). Initialised in DoorFit::make_belief_params.
     door::LeafState leaf{};
 
     // Observation model
@@ -80,12 +79,9 @@ struct DoorBeliefParams
     float clutter_frac    = 0.10f;
     float clutter_scale_m = 0.12f;
 
-    // ── Priors (seed Σ diagonal). s is the localised DOF (BROAD); w,h are STRONG template priors. Because
-    //    the shared engine's prior is TEMPORAL (it pulls each frame toward the PREVIOUS state, not a fixed
-    //    template), a strong w/h prior is realised as a tight seed Σ + tiny process noise: Σ_ww/Σ_hh stay
-    //    small so the per-frame prior keeps re-anchoring w,h near their seeded 0.70/2.00, and only sustained
-    //    consistent evidence moves them. The per-frame common-mode on w,h (below) caps how far any single
-    //    mask can push them. No gate — the arbitration is a covariance ratio. ──
+    // ── Priors (seed Σ diagonal). s has a broad prior; w and h have tight seed priors reinforced
+    //    every frame by the fixed template anchor (tpl_w/tpl_h in accumulate_extra), with process
+    //    noise Q inferred from permanence (volatility.h) and per-frame common-mode capping single-mask moves. ──
     float prior_s_std = 0.60f;   // broad: the fit localises s
     float prior_w_std = 0.06f;   // strong: standard door leaf ≈ 0.70 m
     float prior_h_std = 0.08f;   // strong: standard door leaf ≈ 2.00 m
@@ -246,13 +242,13 @@ public:
     door::Aperture aperture()   const { return aperture_at(state_); }
     door::LeafPose leaf_pose_at(const DoorBeliefState& s) const { return door::leaf_pose(aperture_at(s), params_.leaf); }
     door::LeafPose leaf_pose()  const { return leaf_pose_at(state_); }
-    // Estimated per cycle (DoorFitter::estimate_phi) from silhouette agreement with actuation prior;
+    // Estimated per cycle (DoorFit::estimate_phi) from LiDAR doorway rays with actuation prior;
     // stays outside theta ([s, w, h, d]).
     void  set_leaf_phi(float phi) { params_.leaf.phi = phi; }
     void  set_leaf_hinge(door::HingeSide h) { params_.leaf.hinge = h; }
     void  set_leaf_swing(float swing) { params_.leaf.swing = swing; }   // MAP swing side (±1)
     // Fuse Gaussian observation of aperture slide along wall, innovation ds (m) with variance var:
-    // 1-D Kalman update on [s, w, h] through Σ's first column. No-op if var <= 0 or non-finite.
+    // 1-D Kalman update on [s, w, h, d] through Σ's first column. No-op if var <= 0 or non-finite.
     void  fuse_slide(float ds, float var)
     {
         if (not std::isfinite(ds) or not std::isfinite(var) or not (var > 0.f)) return;
@@ -269,7 +265,7 @@ public:
         L(0, 0) = 1.0 / double(var); eta(0) = double(ds) / double(var);
         finish_measurement(x0, P0, L, eta);
     }
-    // PDA update of augmented [s, w, h, b] observing z = s + b (H = [1 0 0 1]) with innovation nu,
+    // PDA update of augmented [s, w, h, d, b] observing z = s + b (H = [1 0 0 0 1]) with innovation nu,
     // variance R, and association weight beta in [0, 1] (door_opening_edges.h). Updates Σ, state,
     // and caller's bias / Pb / c.
     void  fuse_along_wall(float nu, float R, float beta, float& bias, float& Pb, Eigen::Matrix<float, 4, 1>& c)
@@ -419,7 +415,7 @@ public:
 
     // Mask update sharing the scan registration offset b with LiDAR (door_opening_edges.h): runs
     // update_core(), extracts information (J = Σ1^-1 - Σ0^-1, g), and folds it as an observation of
-    // [s + b, w, h] on augmented [s, w, h, b]. Caller removes pose chain from frame common mode since b carries it.
+    // [s + b, w, h, d] on augmented [s, w, h, d, b]. Caller removes pose chain from frame common mode since b carries it.
     float update_sharing_offset(const DoorFrame& frame, float& bias, float& Pb, Eigen::Matrix<float, 4, 1>& c)
     {
         using MN = Eigen::Matrix<float, N, N>;
@@ -749,8 +745,8 @@ private:
     double steps_since_update_ = 0.0;   // predict periods since the last update the volatility learned from
     float  pending_k_ = std::numeric_limits<float>::quiet_NaN();   // periods the next predict integrates (NaN = unknown ⇒ 1)
     bool   had_posterior_ = false;
-    // Unnormalized mixture terms [panel, clutter] at p (likelihood×prior). Shared by responsibilities()
-    // (normalizes) and association_nll() (sums).
+    // Unnormalized mixture terms [believed leaf, other jamb's leaf, clutter] at p (likelihood×prior).
+    // Shared by responsibilities() (normalizes) and association_nll() (sums).
     std::array<float, 3> mixture_unnorm(const Eigen::Vector3f& p, const DoorBeliefState& s, float R) const;
     // Compute model error variances on s and w (m^2) from mask-sides residuals via d = Sigma*J*r / (J^2*Sigma + R),
     // variance = d^2; replaced each mask frame without moving the mean.

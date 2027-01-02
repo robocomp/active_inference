@@ -589,3 +589,56 @@ Comments moved verbatim from `door_concept/src/core/door_fit.cpp` (base `b56383a
 >   plane, its thickness across, on the floor datum) gives fills that follow the range. The ROI centring above keeps
 >   the leaf box: it frames the panel the servo turns to.
 
+
+---
+
+# Contradicting comments corrected (from commit `7da09da1`)
+
+Line 215 (at `7da09da1`):
+
+```cpp
+    // ── Leaf articulation (openable door, M0) ──
+    // The ONE place the leaf state is authored, so the M0 pin cannot drift. With Openable.Enabled false
+    // phi is the literal 0.0f, which makes every geometry consumer reduce EXACTLY to the wall-plane
+    // behaviour (see door_geometry.h). phi becomes a fitted DOF in M1; hinge/swing hypotheses are M2.
+```
+
+Line 901 (at `7da09da1`):
+
+```cpp
+        // AIF "be-still-to-update" as CONTINUOUS PRECISION: a frame's authority to MOVE the mean is capped via the
+        // per-frame common-mode (NOT per-point R), by a variance that grows with MOTION × OFF-AXIS position. Still
+        // (motion→0) OR well-centred (periphery→0) ⇒ ~0 common-mode ⇒ full authority; moving AND peripheral ⇒ large
+        // common-mode ⇒ the frame can only CONFIRM. No gate — "confirmation-only" is the precision→0 limit. The
+        // periphery factor is why a centred mask stays trustworthy while moving (the user's exception, emergent).
+        // The along-wall position uncertainty is the pose-chain XY variance projected onto u, plus range/motion.
+```
+
+Line 1103 (at `7da09da1`):
+
+```cpp
+// ─── M1: PHI AS A FITTED DOF ─────────────────────────────────────────────────────────────────────
+```
+
+Line 1105 (at `7da09da1`):
+
+```cpp
+// Score candidate leaf angles against the door mask that is actually in the image, and take the best.
+// Three things make this honest rather than a way of believing whatever we commanded:
+//
+//  1. ★THE COMMAND IS A PRIOR, NOT AN ANSWER. While a swing we requested is in flight, the expected
+//     angle is known exactly — start, target and the provider's advertised rate — so it centres the
+//     search and wins ties. But every candidate is still scored against the image, and if the door did
+//     not move the evidence says so and the estimate stays put. That is the difference between
+//     anticipating a change you caused and asserting it.
+//
+//  2. ★NO EVIDENCE ⇒ NO MOVEMENT OF THE ESTIMATE. With no door mask in the frame every candidate
+//     scores 0 and the search is uninformative; the estimate then follows the command prior if one is
+//     live, and otherwise holds. It must never drift on an empty scoreboard — a flat likelihood is not
+//     a measurement.
+//
+//  3. ★RATE-LIMITED. A leaf is a rigid body on a hinge: it cannot jump 90 degrees between frames. The
+//     step cap is the provider's own swing rate (or a generic bound when nobody is actuating), so a
+//     single bad frame cannot teleport the model onto a spurious match.
+```
+

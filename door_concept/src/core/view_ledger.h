@@ -101,8 +101,8 @@ inline constexpr double kViewBlindProb = 1.0 / 74.0;     // π0
 /// Probability a camera is blind to a door from all viewpoints (caps per-camera silence at ln π_b).
 /// ⚑ Re-measure on a second world.
 inline constexpr double kCameraBlindProb = 1.0 / 7.0;    // π_b
-/// Place-level door rate scale prior: s ~ LogNormal(0, σ_s). σ_s = ln 2: "a door's rate is known to
-/// within a factor of two". ⚑ Generic constant, not fitted.
+/// Place-level door rate scale prior: s ~ LogNormal(0, σ_s), with σ_s = ln 1.5.
+/// ⚑ Generic constant, not fitted.
 inline constexpr double kDoorRateScaleSigma = 0.40546510810816438;   // σ_s = ln 1.5
 /// Per-view log-marginals {d, n} under door D (at multiplier u) and nothing N (persistent reporter
 /// shares the same multiplier u so D's rate scale cannot out-explain N under an image cause).
@@ -189,14 +189,9 @@ public:
         if (not (R > 0.f) or not std::isfinite(R) or not std::isfinite(spread_m)) return npos;
         return std::get<0>(locate(cam_xy, door_xy, door_normal, R, spread_m, visit));
     }
-    /// One frame of a camera channel (Zed or Ricoh): q = detect_prob, m = that camera's model (f_eff and the hit constant are
-    /// derived here), hit_w = association weight of a hit (0 for a miss frame).
-    /// `confusion` (object_confusion.h): c, the rate at which modelled objects on the sightlines report a door at the place (q is then
-    /// already the door's VISIBLE share). Both hypotheses gain that cause: the frame enters as P(report | D) = q ⊕ c, P(report | N) = f ⊕ c,
-    /// so the hit constant is ln[(q ⊕ c) / (f ⊕ c)] and the miss ln[(1 − q)/(1 − f)] (c cancels in miss_llr of the two). c = 0: the old
-    /// arithmetic exactly (that branch is untouched). The aggregates and the string format are unchanged.
-    /// One frame of a camera channel. q = the door's own P(report) from this frame (no modelled object in it), cam_z = the camera's height
-    /// (room frame) for the view's cover (apply_cover). The effective sums carry the view's current cover.
+    /// One frame of a camera channel (Zed or Ricoh): q = door's own P(report) from this frame (no
+    /// modelled object in it), m = camera model, hit_w = hit association weight (0 for miss),
+    /// cam_z = camera height (room frame) for apply_cover(), ci = per-frame image confusion rate.
     void add_bernoulli(std::size_t v, Channel c, float q, const DetectorModel& m, float hit_w, float cam_z = 0.f, float ci = 0.f)
     {
         if (v >= views_.size()) return;
@@ -467,9 +462,9 @@ public:
         return r;
     }
     [[nodiscard]] double door_rate_sum() const { return rate_sums().door; }
-    /// Sk: the same views under a LOOK-ALIKE (place_belief.h's saturation). Geometry, support and the hits-only ricoh as under a door; no hole
-    /// tests; the channels that count misses with ONE unknown rate fraction u ~ U(0, 1] for the whole place (view_bern_llr), integrated by the
-    /// midpoint rule on 256 nodes (log-sum-exp). At u = 1 it is the door's own sum, so Sk never exceeds what a door-rate look-alike would give.
+    /// Sk: the same views under a look-alike (place_belief.h saturation). Geometry, support, and
+    /// hits-only Ricoh as under a door; leaf depth uses sum_k; miss-counting channels integrate
+    /// v = u*s via rate_sums() (512 coarse nodes + 64x peak refinement).
     [[nodiscard]] double lookalike_sum() const
     {
         if (not view_rate_model) return perceptual_sum() + depth_lookalike_shift();
@@ -516,8 +511,8 @@ public:
             s += std::format(" FD2 {}", views_.size());
             for (const auto& v : views_) s += std::format(" {} {} {}", v.fd.n, v.fd.sum, v.fd.sum_k);
         }
-        // "CV1 <nviews>": per view, per camera channel: raw(0/1) raw_q raw_f raw_hit_c cam_z — raw frames
-        // before any modelled object, so a reader re-prices them against its claims.
+        // "CV2 <nviews>": per view, per camera channel: raw(0/1) raw_q raw_f raw_hit_c cam_z raw_ci raw_ciq raw_cif
+        // (raw frames before any modelled object, so a reader re-prices them against its claims).
         if (std::ranges::any_of(views_, [](const View& v) { return v.bern[0].raw or v.bern[1].raw; }))
         {
             s += std::format(" CV2 {}", views_.size());
