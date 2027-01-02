@@ -59,9 +59,9 @@ FieldEmaDown = 0.30   # ...and falls at this one (0.30 ≈ 1 s settle; lower = s
 # What a known model explains, decided per latched cell at read-out (evidence is never deleted):
 FloorZ0M = 0.04               # floor: cells whose band lies below this (nvblox already judged the floor per sweep)
 CeilZM = 1.80                 # ceiling / overhead structure
-RobotRadiusM = 0.32           # robot body around its axis (controller body half-width; 0.45 explained real obstacles
+RobotRadiusM = 0.45   # the same as residual_concept, for a like-for-like comparison
                               # ~13 cm off the bumper)
-WallMarginM = 0.05            # outside the room polygon or within this of its boundary = wall (a return > 5 cm off
+WallMarginM = 0.35   # the same as residual_concept
                               # the wall is likely an obstacle)
 # Objects collapse SOFTLY: P(explained) = Φ(−sdf/σ), σ = the object's own published position covariance
 # (rt_covariance, range-aware through the localisation chain) ⊕ this sensor noise. Watch the [collapse] log.
