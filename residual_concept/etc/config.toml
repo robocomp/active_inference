@@ -46,6 +46,11 @@ nodes = ["residual_concept 14", "residual*"]   # "residual*" covers the belief-f
 
 # ── residual_concept agent loop ───────────────────────────────────────────────
 [ResidualConcept]
+# true: residual_nvblox (GPU) makes the obstacle map instead of this program; false: this program does. Restart the agent after a change.
+# Measured 2027-01-02: 0.27 cores against 0.65, and 640 MB more GPU memory. NvbloxConfig is relative to residual_nvblox/
+# (config_webots.toml = simulator, config.toml = the real robot).
+UseNvblox = true
+NvbloxConfig = "etc/config_webots.toml"
 FEps = 0.005
 KStable = 20
 DivergedRetireFrames = 0      # OFF — removal is now the evidence-based occupancy carve (see [Carve]), not a

@@ -16,4 +16,6 @@ $CXX -I src -I ../common -I ../common/media_transport -DAGENT_DIR="\"$PWD\"" -o 
 LANG=es_ES.UTF-8 "$out/test_residual_card"
 $CXX -o "$out/test_wall_explanation" tests/test_wall_explanation.cpp
 "$out/test_wall_explanation"
+$CXX -isystem "${ROBOCOMP:-$HOME/robocomp}/classes" -I src -o "$out/test_nvblox_switch" tests/test_nvblox_switch.cpp "${ROBOCOMP:-$HOME/robocomp}/classes/ConfigLoader/ConfigLoader.cpp"
+"$out/test_nvblox_switch" "$out/switch"
 echo "residual_concept tests: ALL PASS"

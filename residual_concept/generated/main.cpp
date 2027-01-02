@@ -76,6 +76,7 @@
 
 #include "genericworker.h"
 #include "../src/specificworker.h"
+#include "../src/nvblox_switch.h"   // hand edit: keep it when this file is generated again
 
 
 #include <Gridder.h>
@@ -260,6 +261,7 @@ int main(int argc, char* argv[])
 		}
 
 	}
+	if (not startup_check_flag) rc::residual::hand_over_to_nvblox(configFile.toStdString());   // hand edit, see nvblox_switch.h
 	residual_concept app(configFile, prefix, startup_check_flag);
 
 	return app.main(argc, argv, app.getInitializationDataIce());
