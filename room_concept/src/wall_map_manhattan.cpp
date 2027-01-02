@@ -471,6 +471,10 @@ namespace rc::wallmap
                     xf(w.prior_mu.x(), w.prior_mu.y(), w.prior_info, nullptr, nullptr);
             }
             for (auto& cd : trial_.candidates) xf(cd.phi, cd.d, cd.information, &cd.s_min, &cd.s_max);
+            // The two outlines on trial are compared with beams in this frame.
+            const Eigen::Matrix2f Rt = rot2(-rot);
+            for (auto* verts : {&trial_.inc_verts, &trial_.cha_verts})
+                for (auto& v : *verts) v = Rt * (v - c);
         }
         if (theta0_born) theta0 = wrap_pi(theta0 - rot);
         // THE GAUGE MOVES WITH THE FRAME IT IS A CONVENTION ABOUT. A re-anchor rewrites the internal
