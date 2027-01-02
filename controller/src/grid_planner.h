@@ -214,7 +214,7 @@ public:
     // metres-equivalent per metre): the A* charges a step of length L as L·(1 + tight + residual_risk_weight·R), so the
     // density is residual_risk_weight·R with R = body_risk_at — NOT risk_at (one cell's nats), and NOT divided by the cell
     // size: the planner already prices risk per metre travelled. 0 with no soft layer.
-    float body_risk_at(const Eigen::Vector2f& pos_room) const;
+    float body_risk_at(const Eigen::Vector2f& pos_room, bool include_exclusive = true) const;
     // ── Task 3c: -log P(the body fits at p), from the same belief (standpoint_fit.h) ──────────────────────────────────
     // fit_nats_some_heading: the body standing at ONE heading (the cheapest): min over the hard-free headings of the soft
     //   nats it covers; +inf when no heading is hard-free (a wall, an object polygon, a corroborated residual cell).
@@ -403,7 +403,7 @@ private:
     void  build_distance_field() const;   // lazy; fills dist_ with metres, sets dist_valid_
     // Total soft risk (nats) under the footprint at heading `h` centred on (ix,iy). Same offsets as
     // cell_free, so "what the body covers" is one definition. 0 when there is no soft layer.
-    float state_risk(int ix, int iy, int h) const;
+    float state_risk(int ix, int iy, int h, bool include_exclusive = true) const;
 
     std::vector<std::uint8_t> occ_;
     // ★ TRUE EXTENT FOR THE TURN SWEEP (why_cannot_sweep): the lattice stores a 0.05 m residual cell as the enclosing planner cells
@@ -416,7 +416,8 @@ private:
     std::vector<std::uint8_t> live_only_;   // Task 3c: cells occ_ marks ONLY because of a live-hard residual cell (or empty)
     bool cell_free_persistent(int ix, int iy, int h) const;
     // K3: the shared oracle's view of this planner's raster (no copy): the fit kernel runs on it.
-    rc::standpoint::RasterView raster_view() const { return {xmin_, ymin_, cell_, w_, h_, occ_, live_only_, risk_, obj_nats_, obj_mask_, unc_p_, unc_q_, unc_support_}; }
+    rc::standpoint::RasterView raster_view() const
+    { return {xmin_, ymin_, cell_, w_, h_, occ_, live_only_, risk_, obj_nats_, obj_mask_, unc_p_, unc_q_, unc_support_, excl_w_, excl_mask_, excl_groups_}; }
     // Soft residual risk per planner cell, nats (0 = none). Empty when nothing soft was supplied, which
     // is how plan() skips the footprint sum entirely in the common case.
     std::vector<float> risk_;
@@ -425,6 +426,9 @@ private:
     std::vector<float>         unc_p_;      // CS1: P(exists) of each pose-uncertain soft object
     std::vector<float>         unc_q_;      // CS1: its soft footprint (convolved with the pose Gaussian), cell-major
     std::vector<std::uint64_t> unc_support_;   // CS1: where each is non-zero (kernel culling)
+    std::vector<double>                             excl_w_;       // mutually exclusive soft-object weights
+    std::vector<std::uint64_t>                      excl_mask_;    // their footprint bit planes
+    std::vector<rc::standpoint::ExclusiveGroupMeta> excl_groups_;  // per exclusive group [begin, end, total]
     int   residual_soft_in_ = 0, residual_hard_in_ = 0;
     float last_route_risk_nats_ = 0.f;
     float last_route_cost_m_ = 0.f;

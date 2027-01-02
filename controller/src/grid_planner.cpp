@@ -135,7 +135,7 @@ void GridPlanner::set_world(const std::vector<Eigen::Vector2f>& room_polygon,
         mix(static_cast<std::uint32_t>(cells.risk_nats.size())); for (const float r : cells.risk_nats) mixf(r);
         mix(static_cast<std::uint32_t>(cells.live_hard.size())); for (const auto v : cells.live_hard) mix(v);
         mix(static_cast<std::uint32_t>(objects.size()));
-        for (const auto& o : objects) { mixpoly(o.polygon); mixf(o.risk_nats); mixpoly(o.live_hits); for (int i = 0; i < 4; ++i) mixf(o.pos_cov.data()[i]); }
+        for (const auto& o : objects) { mixpoly(o.polygon); mixf(o.risk_nats); mixpoly(o.live_hits); for (int i = 0; i < 4; ++i) mixf(o.pos_cov.data()[i]); mix(o.exclusive_group); }
         if (k == world_key_ and w_ > 0 and room_polygon.size() >= 3) return;
         world_key_ = k;
     }
@@ -147,6 +147,9 @@ void GridPlanner::set_world(const std::vector<Eigen::Vector2f>& room_polygon,
     unc_p_.clear();
     unc_q_.clear();
     unc_support_.clear();
+    excl_w_.clear();
+    excl_mask_.clear();
+    excl_groups_.clear();
     residual_soft_in_ = residual_hard_in_ = 0;
     live_only_.clear();
     if (room_polygon.size() < 3) { w_ = h_ = 0; occ_.clear(); occ_nocells_.clear(); src_squares_.clear(); dist_.clear(); return; }
@@ -180,6 +183,9 @@ void GridPlanner::set_world(const std::vector<Eigen::Vector2f>& room_polygon,
         unc_p_ = std::move(r.unc_p);
         unc_q_ = std::move(r.unc_q);
         unc_support_ = std::move(r.unc_support);
+        excl_w_ = std::move(r.excl_w);
+        excl_mask_ = std::move(r.excl_mask);
+        excl_groups_ = std::move(r.excl_groups);
         src_squares_ = std::move(r.src_squares);
         residual_soft_in_ = r.soft_in;
         residual_hard_in_ = r.hard_in;
@@ -251,13 +257,13 @@ float GridPlanner::risk_at(const Eigen::Vector2f& pos_room) const
     return risk_[idx(ix, iy)];
 }
 
-float GridPlanner::body_risk_at(const Eigen::Vector2f& pos_room) const
+float GridPlanner::body_risk_at(const Eigen::Vector2f& pos_room, bool include_exclusive) const
 {
     int ix, iy;
     if (risk_.empty() or offsets_.size() != kHeadings or not world_to_cell(pos_room, ix, iy)) return 0.f;
     float r = std::numeric_limits<float>::infinity();
-    for (int h = 0; h < kHeadings; ++h) r = std::min(r, state_risk(ix, iy, h));
-    return std::isfinite(r) ? r : 0.f;
+    for (int h = 0; h < kHeadings; ++h) r = std::min(r, state_risk(ix, iy, h, include_exclusive));
+    return r;
 }
 
 bool GridPlanner::cell_free_persistent(int ix, int iy, int h) const
@@ -277,8 +283,8 @@ float GridPlanner::fit_nats_turning(const Eigen::Vector2f& pos_room, bool persis
     return rc::standpoint::fit_nats_turning(raster_view(), offsets_, pos_room, persistent_only);
 }
 
-float GridPlanner::state_risk(int ix, int iy, int h) const
-{ return rc::standpoint::body_nats(raster_view(), offsets_, ix, iy, h); }
+float GridPlanner::state_risk(int ix, int iy, int h, bool include_exclusive) const
+{ return rc::standpoint::body_nats(raster_view(), offsets_, ix, iy, h, include_exclusive); }
 
 // ── Snapshot ─────────────────────────────────────────────────────────────────────────────────────
 // One row of '0'/'1' per grid row, preceded by everything needed to place it in the room frame. Text
@@ -309,7 +315,7 @@ void GridPlanner::write_grid(std::ostream& os) const
 
 bool GridPlanner::read_grid(std::istream& is)
 {
-    w_ = h_ = 0; occ_.clear(); occ_nocells_.clear(); src_squares_.clear(); live_only_.clear(); dist_.clear(); dist_valid_ = false; risk_.clear(); obj_nats_.clear(); obj_mask_.clear(); unc_p_.clear(); unc_q_.clear(); unc_support_.clear(); world_key_ = 0; free_memo_.clear();
+    w_ = h_ = 0; occ_.clear(); occ_nocells_.clear(); src_squares_.clear(); live_only_.clear(); dist_.clear(); dist_valid_ = false; risk_.clear(); obj_nats_.clear(); obj_mask_.clear(); unc_p_.clear(); unc_q_.clear(); unc_support_.clear(); excl_w_.clear(); excl_mask_.clear(); excl_groups_.clear(); world_key_ = 0; free_memo_.clear();
     std::string tok;
     while (is >> tok and tok != "grid") is.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
     if (tok != "grid") return false;

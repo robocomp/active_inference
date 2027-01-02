@@ -11,6 +11,7 @@
 #include "standpoint_fit.h"      // Task 3c: does an affordance standpoint serve, or is it handed back
 #include "../../common/affordance_manager/affordance_room_scope.h"   // Task 4: explore room_X scopes the contest
 #include "door_leaf_geometry.h"      // the canvas draws every door as aperture + believed leaf
+#include "door_leaf_obstacles.h"     // mutually exclusive leaf hypotheses as planner ObjectObstacles
 #include "controller_approach_view.h"   // the canvas draws an object-approach's options (one arrow per side)
 #include "door_route.h"                 // the door route's waypoints (controller_door_passage.h ROUTE MODE)
 #include "local_policy/contact.h"       // Task 6: denoise_returns, the policy's surface model
@@ -595,6 +596,30 @@ bool ControllerSession::sync_world_state(std::uint64_t timestamp_ms,
     // cycle: residual collapses whatever a modelled object explains, so a phantom's low p must not price away the real thing
     // its box was inflated around (bed_30 on a TV stand). docs/superpowers/specs/2026-12-09-ox1-existence-weighted-obstacles.md
     std::vector<rc::ObjectObstacle> soft_objects = obstacle_tracker.soft_objects();
+    std::vector<std::string> soft_object_labels = obstacle_tracker.soft_object_labels();
+    soft_object_labels.resize(soft_objects.size());
+    // clean18 + leaf-guesses: the door the robot has just come through enters as ONE mutually exclusive obstacle group
+    // (door_leaf_obstacles): a single certain hypothesis (p = 1) stays hard in occ; multiple hypotheses share one
+    // exclusive_group so the planner and the policy's field price them as a mixture, and live body-band LiDAR returns
+    // below harden only the cells actually seen. Not during a cross: there the opening is the goal and door_leaf_density
+    // models the leaf with residual coupling.
+    const bool passed_leaf_known = not anchor_cross_.has_value() and not policy_passed_leaf_.empty()
+                                   and policy_passed_leaf_room_ == current_room_name_;
+    if (passed_leaf_known)
+    {
+        const std::string label = std::format("passed_leaf:{}@{}", policy_passed_leaf_room_, current_room_name_);
+        for (auto &o : rc::policy::door_leaf_obstacles(policy_passed_leaf_, grid_planner_.cell_size()))
+        {
+            soft_objects.push_back(std::move(o));
+            soft_object_labels.push_back(label);
+        }
+        if (policy_passed_leaf_logged_ != current_room_name_)
+        {
+            std::println("[policy] the leaf of the door just crossed ({} hypotheses) is a known obstacle for the planner in '{}'",
+                         policy_passed_leaf_.hyps.size(), current_room_name_);
+            policy_passed_leaf_logged_ = current_room_name_;
+        }
+    }
     if (auto *lidar = obstacle_tracker.lidar_buffer(); lidar != nullptr and (not residual_risk.empty() or not soft_objects.empty()))
         if (const auto [cloud_opt] = lidar->read_last(); cloud_opt.has_value())
         {
@@ -606,7 +631,7 @@ bool ControllerSession::sync_world_state(std::uint64_t timestamp_ms,
             const std::size_t n = std::min({xs.size(), ys.size(), zs.size()});
             for (auto &o : soft_objects)
             {
-                if (o.polygon.size() < 3) continue;
+                if (not std::isfinite(o.risk_nats) or o.polygon.size() < 3) continue;
                 Eigen::Vector2f lo = o.polygon.front(), hi = lo;
                 for (const auto &v : o.polygon) { lo = lo.cwiseMin(v); hi = hi.cwiseMax(v); }
                 for (std::size_t i = 0; i < n; ++i)
@@ -644,23 +669,6 @@ bool ControllerSession::sync_world_state(std::uint64_t timestamp_ms,
         policy_leaf_evidence_ = std::move(ev);
     }
     else policy_leaf_mass_logged_ = -1.f;
-    // clean18: the door the robot has just come through is a known obstacle for the planner, in the room frame it was taken in.
-    // Not during a cross: there the opening is the goal, and the leaf's hypotheses are priced by its own model above.
-    const bool passed_leaf_known = not anchor_cross_.has_value() and not policy_passed_leaf_.empty()
-                                   and policy_passed_leaf_room_ == current_room_name_;
-    ControllerPolygons polygons_with_leaf;
-    if (passed_leaf_known)
-    {
-        polygons_with_leaf = obstacle_tracker.obstacle_polygons();
-        for (auto &poly : rc::policy::door_leaf_polygons(policy_passed_leaf_, grid_planner_.cell_size()))
-            polygons_with_leaf.push_back(std::move(poly));
-        if (policy_passed_leaf_logged_ != current_room_name_)
-        {
-            std::println("[policy] the leaf of the door just crossed ({} hypotheses) is a known obstacle for the planner in '{}'",
-                         policy_passed_leaf_.hyps.size(), current_room_name_);
-            policy_passed_leaf_logged_ = current_room_name_;
-        }
-    }
     // PORT STEP 3 (2026-11-11): while the CHAIN drives, the controller-local marks (unmapped obstacles the chain's window found,
     // with their belief; controller_chain_monitor.cpp) are obstacles for the planner — and, being in its world, they also
     // count as "explained" for the next unmapped test, so a mark is never drawn twice. Not while the planner was told the
@@ -675,18 +683,16 @@ bool ControllerSession::sync_world_state(std::uint64_t timestamp_ms,
     ControllerPolygons polygons_with_marks;
     if (chain_marks_in_world_)
     {
-        polygons_with_marks = passed_leaf_known ? polygons_with_leaf : obstacle_tracker.obstacle_polygons();
+        polygons_with_marks = obstacle_tracker.obstacle_polygons();
         if (frozen) polygons_with_marks.insert(polygons_with_marks.end(), chain_ep_marks_.begin(), chain_ep_marks_.end());
         else for (auto &poly : chain_marks_.polygons(grid_planner_.params.cell_size_m)) polygons_with_marks.push_back(std::move(poly));
     }
     const ControllerPolygons &planner_polygons = chain_marks_in_world_ ? std::as_const(polygons_with_marks)
-                                               : passed_leaf_known ? std::as_const(polygons_with_leaf) : obstacle_tracker.obstacle_polygons();
-    // planner_attrib.h: one name per planner polygon, in planner_polygons' order (the tracker's, then the passed leaf, then the
-    // chain marks — the order the two blocks above append in), so a hard cell in the policy's field dump names its layer.
+                                                                       : obstacle_tracker.obstacle_polygons();
+    // planner_attrib.h: one name per planner polygon, in planner_polygons' order (the tracker's, then the chain marks),
+    // so a hard cell in the policy's field dump names its layer. The passed leaf carries its label in soft_object_labels.
     std::vector<std::string> planner_labels = obstacle_tracker.obstacle_labels();
     planner_labels.resize(obstacle_tracker.obstacle_polygons().size());
-    if (passed_leaf_known)
-        planner_labels.resize(polygons_with_leaf.size(), std::format("passed_leaf:{}@{}", policy_passed_leaf_room_, current_room_name_));
     if (chain_marks_in_world_) planner_labels.resize(polygons_with_marks.size(), frozen ? "chain_mark:episode" : "chain_mark");
     planner_labels.resize(planner_polygons.size());
     // 1 = finite before harden_corroborated, +inf after (the leaf never hardens a cell)
@@ -710,7 +716,7 @@ bool ControllerSession::sync_world_state(std::uint64_t timestamp_ms,
                                               .cell_size_m = obstacle_tracker.residual_cell_size_m(),
                                               .risk_nats = residual_risk, .live_hard = std::move(live_hard)};
     planner_inputs_.objects = soft_objects;
-    planner_inputs_.object_labels = obstacle_tracker.soft_object_labels();
+    planner_inputs_.object_labels = std::move(soft_object_labels);
     planner_inputs_.room_mask_usable = grid_planner_.room_mask_usable();
     // One line when the split changes materially — the soft/hard census is what says whether a "no route"
     // was decided by belief or by measurement.

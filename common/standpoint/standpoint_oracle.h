@@ -128,6 +128,15 @@ struct ObjectObstacle
     //   · p = 1 (or no stated p) stays the HARD polygon at its mean: a hard stamp has no probability to spread. Every countable
     //     publishes p < 1 (its log-odds clamp), so every uncertain countable takes the soft path.
     Eigen::Matrix2f pos_cov = Eigen::Matrix2f::Zero();
+    // ── MUTUALLY EXCLUSIVE HYPOTHESES OF ONE OBSTACLE (0 = independent, OX1 default) ──────────────────────────────────
+    // Members sharing a non-zero group represent alternative states of ONE physical obstacle (e.g. a door leaf's hinge x swing
+    // hypotheses, Σ p_k = 1). Each member's probability weight is w_k = −expm1(−risk_nats), normalised over its group: a body
+    // covering a subset S hits the obstacle with probability Σ_{k ∈ S} w_k / Σ_{k ∈ G} w_k, priced
+    //   −log(Σ_{k ∉ S} w_k / Σ_{k ∈ G} w_k)
+    // (+inf when every hypothesis in the group is touched, 0 when none is). Include an empty-polygon member with weight
+    // 1 − P(exists) when the obstacle may also be absent. A single certain member (risk_nats = +inf, p = 1) is stamped HARD
+    // in occ, bit-identical to a hard polygon, and accounts for all probability of its group.
+    std::uint32_t exclusive_group = 0;
 };
 
 // −log(1 − P(exists)) in nats; +inf for P = 1, for no stated P, and for an unusable one (NaN, outside [0, 1]); 0 for P = 0.
@@ -183,6 +192,15 @@ inline Offsets body_offsets(RobotFootprint body, float cell, float margin)
 // A residual cell's source square (true extent), kept for the exact-geometry turn sweep.
 struct SourceSquare { Eigen::Vector2f c; float half = 0.f; };
 
+// Metadata for one mutually exclusive soft-object group (ObjectObstacle::exclusive_group > 0).
+// Members of a group are stored contiguously at indices [begin, end) in Raster::excl_w and Raster::excl_mask.
+struct ExclusiveGroupMeta
+{
+    std::uint32_t begin = 0;
+    std::uint32_t end = 0;
+    double        total = 0.0;   // Σ_{m ∈ [begin, end)} excl_w[m]
+};
+
 // ── THE RASTER ───────────────────────────────────────────────────────────────────────────────────────────────────────────
 struct Raster
 {
@@ -201,6 +219,11 @@ struct Raster
     std::vector<float>         unc_p;
     std::vector<float>         unc_q;
     std::vector<std::uint64_t> unc_support;   // ceil(K/64) planes of w*h words; bit j%64 of plane j/64 set where unc_q > 0 (kernel culling)
+    // Mutually exclusive soft-object groups (ObjectObstacle::exclusive_group > 0): bit m%64 of plane m/64 of excl_mask is
+    // set on cells inside member m's polygon (empty polygon = no bits set, acts as "absent" mass).
+    std::vector<double>             excl_w;
+    std::vector<std::uint64_t>      excl_mask;
+    std::vector<ExclusiveGroupMeta> excl_groups;
     std::vector<SourceSquare> src_squares;   // hard residual cells (and live object hits) at their true extent
     int  soft_in = 0, hard_in = 0;           // residual cells handed in as soft / hard
     bool room_mask_usable = true;            // false ⇒ the room polygon was discarded (marked ≥ 95 % outside)
@@ -220,6 +243,9 @@ struct RasterView
     std::span<const float>         unc_p = {};      // CS1: P(exists) of each pose-uncertain soft object (Raster::unc_p)
     std::span<const float>         unc_q = {};      // CS1: its soft footprint, cell-major (Raster::unc_q)
     std::span<const std::uint64_t> unc_support = {};   // CS1: where each is non-zero (Raster::unc_support)
+    std::span<const double>             excl_w = {};
+    std::span<const std::uint64_t>      excl_mask = {};
+    std::span<const ExclusiveGroupMeta> excl_groups = {};
 
     bool in_bounds(int ix, int iy) const { return ix >= 0 and ix < w and iy >= 0 and iy < h; }
     int  idx(int ix, int iy) const { return iy * w + ix; }
@@ -230,7 +256,8 @@ struct RasterView
         return in_bounds(ix, iy);
     }
 };
-inline RasterView view(const Raster& r) { return {r.xmin, r.ymin, r.cell, r.w, r.h, r.occ, r.live_only, r.risk, r.obj_nats, r.obj_mask, r.unc_p, r.unc_q, r.unc_support}; }
+inline RasterView view(const Raster& r)
+{ return {r.xmin, r.ymin, r.cell, r.w, r.h, r.occ, r.live_only, r.risk, r.obj_nats, r.obj_mask, r.unc_p, r.unc_q, r.unc_support, r.excl_w, r.excl_mask, r.excl_groups}; }
 
 inline Eigen::Vector2f cell_centre(float xmin, float ymin, float cell, int ix, int iy)
 {
@@ -358,10 +385,20 @@ inline Raster rasterise(std::span<const Eigen::Vector2f> room, std::span<const s
     {
         const std::size_t N = static_cast<std::size_t>(W) * H;
         std::size_t k = 0;
-        std::vector<const ObjectObstacle*> unc;   // CS1: objects whose footprint position is uncertain
+        std::vector<const ObjectObstacle*> unc;    // CS1: objects whose footprint position is uncertain
+        std::vector<const ObjectObstacle*> excl;   // mutually exclusive soft-object hypotheses (exclusive_group > 0)
+        std::unordered_set<std::uint32_t> hard_groups;
+        for (const auto& o : objects)
+            if (o.exclusive_group != 0 and not std::isfinite(o.risk_nats)) hard_groups.insert(o.exclusive_group);
         for (const auto& o : objects)
         {
-            if (not std::isfinite(o.risk_nats) or o.risk_nats <= 0.f or o.polygon.size() < 3) continue;
+            if (not std::isfinite(o.risk_nats) or o.risk_nats <= 0.f) continue;
+            if (o.exclusive_group != 0)
+            {
+                if (not hard_groups.contains(o.exclusive_group)) excl.push_back(&o);
+                continue;
+            }
+            if (o.polygon.size() < 3) continue;
             if (has_uncertainty(o.pos_cov)) { unc.push_back(&o); continue; }   // CS1: a soft footprint
             const std::size_t plane = k / 64;
             const std::uint64_t bit = std::uint64_t{1} << (k % 64);
@@ -369,6 +406,37 @@ inline Raster rasterise(std::span<const Eigen::Vector2f> room, std::span<const s
             for_cells_inside(o.polygon, [&](int ix, int iy) { r.obj_mask[plane * N + static_cast<std::size_t>(iy * W + ix)] |= bit; });
             r.obj_nats.push_back(o.risk_nats);
             ++k;
+        }
+        // Mutually exclusive soft-object groups: sort stably by group ID so each group occupies a contiguous bit range.
+        if (not excl.empty())
+        {
+            std::ranges::stable_sort(excl, [](const ObjectObstacle* a, const ObjectObstacle* b)
+            { return a->exclusive_group < b->exclusive_group; });
+            const std::size_t M = excl.size();
+            r.excl_w.reserve(M);
+            r.excl_mask.assign(((M + 63) / 64) * N, 0);
+            std::size_t i = 0;
+            while (i < M)
+            {
+                const std::uint32_t gid = excl[i]->exclusive_group;
+                const std::size_t begin = i;
+                double total = 0.0;
+                for (; i < M and excl[i]->exclusive_group == gid; ++i)
+                {
+                    const double w = -std::expm1(-static_cast<double>(excl[i]->risk_nats));
+                    r.excl_w.push_back(w);
+                    total += w;
+                    if (excl[i]->polygon.size() >= 3)
+                    {
+                        const std::size_t plane = i / 64;
+                        const std::uint64_t bit = std::uint64_t{1} << (i % 64);
+                        for_cells_inside(excl[i]->polygon, [&](int ix, int iy)
+                        { r.excl_mask[plane * N + static_cast<std::size_t>(iy * W + ix)] |= bit; });
+                    }
+                }
+                if (total > 0.0)
+                    r.excl_groups.push_back(ExclusiveGroupMeta{static_cast<std::uint32_t>(begin), static_cast<std::uint32_t>(i), total});
+            }
         }
         // ── CS1: THE SOFT FOOTPRINT. q_c = E_δ[ 1(c ∈ polygon + δ) ], δ ~ N(0, pos_cov): the footprint convolved with the pose
         // Gaussian, by Gauss-Hermite quadrature along Σ's principal axes (49 rigid shifts of the polygon, each rasterised by the
@@ -401,7 +469,7 @@ inline Raster rasterise(std::span<const Eigen::Vector2f> room, std::span<const s
             }
         }
         // The layer is priced: a consumer that skips "no soft layer" by risk.empty() must see this one.
-        if ((not r.obj_nats.empty() or not r.unc_p.empty()) and r.risk.empty()) r.risk.assign(N, 0.f);
+        if ((not r.obj_nats.empty() or not r.unc_p.empty() or not r.excl_groups.empty()) and r.risk.empty()) r.risk.assign(N, 0.f);
         for (const auto& o : objects)
         {
             if (not std::isfinite(o.risk_nats)) continue;   // a hard object needs no measurement to be hard
@@ -438,9 +506,10 @@ inline bool body_free(const RasterView& v, const Offsets& off, int ix, int iy, i
 namespace detail
 {
 // OX1: Σ_k −log(1 − p_k) over the soft objects any visited cell belongs to, each object ONCE (its cells share one Bernoulli).
-// `visit(fn)` calls fn(cell index) for every in-bounds cell the body covers. 0 with no soft object.
+// Mutually exclusive groups (excl_groups) charge −log(Σ_{k ∉ S} w_k / Σ_{k ∈ G} w_k) once per group (+inf when all members of a
+// group are touched). `visit(fn)` calls fn(cell index) for every in-bounds cell the body covers. 0 with no soft object.
 template <class Visit>
-float object_nats(const RasterView& v, Visit&& visit)
+float object_nats(const RasterView& v, Visit&& visit, bool include_exclusive = true)
 {
     const std::size_t N = static_cast<std::size_t>(v.w) * static_cast<std::size_t>(v.h);
     float r = 0.f;
@@ -479,15 +548,45 @@ float object_nats(const RasterView& v, Visit&& visit)
                 r -= std::log1p(-v.unc_p[b * 64 + j] * qmax[j]);
             }
         }
+    if (include_exclusive and not v.excl_groups.empty() and not v.excl_w.empty())
+    {
+        const std::size_t M = v.excl_w.size();
+        const std::size_t eplanes = (M + 63) / 64;
+        if (v.excl_mask.size() == eplanes * N)
+            for (const auto& grp : v.excl_groups)
+            {
+                if (not (grp.total > 0.0) or grp.begin >= grp.end) continue;
+                double untouched = 0.0;
+                bool any_touched = false;
+                const std::size_t p0 = grp.begin / 64, p1 = (grp.end - 1) / 64;
+                for (std::size_t p = p0; p <= p1; ++p)
+                {
+                    std::uint64_t acc = 0;
+                    visit([&](std::size_t i) { acc |= v.excl_mask[p * N + i]; });
+                    const std::size_t lo = std::max<std::size_t>(grp.begin, p * 64);
+                    const std::size_t hi = std::min<std::size_t>(grp.end, (p + 1) * 64);
+                    const std::size_t cnt = hi - lo;
+                    const std::uint64_t gmask = (cnt == 64 ? ~std::uint64_t{0} : ((std::uint64_t{1} << cnt) - 1u)) << (lo - p * 64);
+                    const std::uint64_t hit = acc & gmask;
+                    if (hit != 0) any_touched = true;
+                    for (std::uint64_t free_bits = gmask & ~hit; free_bits != 0; free_bits &= free_bits - 1)
+                        untouched += v.excl_w[p * 64 + static_cast<std::size_t>(std::countr_zero(free_bits))];
+                }
+                if (not any_touched) continue;
+                if (not (untouched > 0.0)) return std::numeric_limits<float>::infinity();
+                r += static_cast<float>(std::max(0.0, -std::log(untouched / grp.total)));
+            }
+    }
     return r;
 }
 }  // namespace detail
 
 // Soft nats under the body at heading h (GridPlanner::state_risk): residual's cells (independent, summed per cell) plus each
-// soft object the body touches, once (OX1). 0 with no soft layer.
-inline float body_nats(const RasterView& v, const Offsets& off, int ix, int iy, int h)
+// soft object (and mutually exclusive object group, when include_exclusive) the body touches, once (OX1). 0 with no soft layer.
+inline float body_nats(const RasterView& v, const Offsets& off, int ix, int iy, int h, bool include_exclusive = true)
 {
-    if ((v.risk.empty() and v.obj_nats.empty() and v.unc_p.empty()) or off.size() != kHeadings) return 0.f;
+    if ((v.risk.empty() and v.obj_nats.empty() and v.unc_p.empty() and (not include_exclusive or v.excl_groups.empty()))
+        or off.size() != kHeadings) return 0.f;
     const auto& cells = off[static_cast<std::size_t>(h)];
     float r = 0.f;
     if (not v.risk.empty())
@@ -500,7 +599,7 @@ inline float body_nats(const RasterView& v, const Offsets& off, int ix, int iy, 
     {
         for (const auto& o : cells)
             if (const int nx = ix + o.x(), ny = iy + o.y(); v.in_bounds(nx, ny)) fn(static_cast<std::size_t>(v.idx(nx, ny)));
-    });
+    }, include_exclusive);
     return r;
 }
 
@@ -525,7 +624,7 @@ inline float fit_nats_turning(const RasterView& v, const Offsets& off, const Eig
     if (not v.world_to_cell(p, ix, iy)) return kInf;
     for (int h = 0; h < kHeadings; ++h)
         if (not body_free(v, off, ix, iy, h, persistent_only)) return kInf;
-    if (v.risk.empty() and v.obj_nats.empty() and v.unc_p.empty()) return 0.f;
+    if (v.risk.empty() and v.obj_nats.empty() and v.unc_p.empty() and v.excl_groups.empty()) return 0.f;
     std::unordered_set<int> covered;
     float r = 0.f;
     if (not v.risk.empty())
@@ -587,7 +686,7 @@ public:
         mix(static_cast<std::uint32_t>(cells.risk_nats.size())); for (const float r : cells.risk_nats) mixf(r);
         mix(static_cast<std::uint32_t>(cells.live_hard.size())); for (const auto x : cells.live_hard) mix(x);
         mix(static_cast<std::uint32_t>(objects.size()));
-        for (const auto& o : objects) { mixpoly(o.polygon); mixf(o.risk_nats); mixpoly(o.live_hits); for (int i = 0; i < 4; ++i) mixf(o.pos_cov.data()[i]); }
+        for (const auto& o : objects) { mixpoly(o.polygon); mixf(o.risk_nats); mixpoly(o.live_hits); for (int i = 0; i < 4; ++i) mixf(o.pos_cov.data()[i]); mix(o.exclusive_group); }
         if (k == key_) return;
         key_ = k;
         raster_ = rasterise(room, passages, obstacles, cells, cell_, body_.circumscribed_radius() + margin_ + cell_, objects);

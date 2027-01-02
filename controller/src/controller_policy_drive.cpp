@@ -330,10 +330,12 @@ ControllerSession::PolicyTick ControllerSession::policy_tick(const rc::policy::G
         const float w = std::max(0.f, grid_planner_.params.residual_risk_weight);
         // ★ motion preferences: a clearance preference is nats per metre; x progress_scale_m is the policy's own nats -> metres-equivalent
         //   (the field's `extra` is metres of path per metre travelled, route_surprisal converts back with the same weight)
-        return (ext.contains(p) ? w * grid_planner_.body_risk_at(p) : unseen_density)   // Task 3f (b): unseen = the prior
+        //   When policy_leaf_evidence_ is active (cross or held doorway), door_leaf_density already prices the leaf mixture
+        //   with sigma_phi and residual coupling, so skip the planner's exclusive passed-leaf group to avoid double-counting.
+        return (ext.contains(p) ? (w > 0.f ? w * grid_planner_.body_risk_at(p, /*include_exclusive=*/leaf == nullptr) : 0.f) : unseen_density)   // Task 3f (b): unseen = the prior
                + (cl.empty() ? 0.f : ps * rc::policy::clearance_density_at(cl, p, br))
-               + w * ((jambs ? rc::policy::doorway_risk_density(*jambs, p, [&](const Eigen::Vector2f &q) { return rc::policy::field_free_from_distance(dist_fn(q), grid_planner_.cell_size(), jambs->anchor.inscribed_radius_m); }) : 0.f)
-                      + (leaf ? rc::policy::door_leaf_density(*leaf, p) : 0.f));
+               + (w > 0.f ? w * ((jambs ? rc::policy::doorway_risk_density(*jambs, p, [&](const Eigen::Vector2f &q) { return rc::policy::field_free_from_distance(dist_fn(q), grid_planner_.cell_size(), jambs->anchor.inscribed_radius_m); }) : 0.f)
+                                 + (leaf ? rc::policy::door_leaf_density(*leaf, p) : 0.f)) : 0.f);
     };
     const bool new_goal = not policy_goal_.has_value() or policy_goal_who_ != who or not rc::policy::same_goal(*policy_goal_, spec);
     if (new_goal)
@@ -391,7 +393,7 @@ ControllerSession::PolicyTick ControllerSession::policy_tick(const rc::policy::G
                     if (not free_fn(q)) continue;
                     ++n_free;
                     const float e = extra_fn(q);
-                    if (e > 0.f) { ++n_risk; sum_risk += e; max_risk = std::max(max_risk, e); }
+                    if (std::isfinite(e) and e > 0.f) { ++n_risk; sum_risk += e; max_risk = std::max(max_risk, e); }
                 }
             f << "who " << who << "\nroom " << current_room_name_ << "\nrobot " << pose.p.x() << ' ' << pose.p.y() << ' ' << pose.yaw
               << "\nfield_at_robot " << f_robot << "\nstraight_m " << straight
@@ -488,6 +490,15 @@ ControllerSession::PolicyTick ControllerSession::policy_tick(const rc::policy::G
                     Eigen::Vector2f lo = poly.empty() ? Eigen::Vector2f::Zero() : poly.front(), hi = lo;
                     for (const auto &v : poly) { lo = lo.cwiseMin(v); hi = hi.cwiseMax(v); }
                     f << "attrib_polygon " << k << ' ' << rc::attrib::label_or(planner_inputs_.polygon_labels, k, "polygon")
+                      << " bbox " << lo.x() << ' ' << lo.y() << ' ' << hi.x() << ' ' << hi.y() << '\n';
+                }
+                for (std::size_t k = 0; k < planner_inputs_.objects.size(); ++k)
+                {
+                    const auto &o = planner_inputs_.objects[k];
+                    Eigen::Vector2f lo = o.polygon.empty() ? Eigen::Vector2f::Zero() : o.polygon.front(), hi = lo;
+                    for (const auto &v : o.polygon) { lo = lo.cwiseMin(v); hi = hi.cwiseMax(v); }
+                    f << "attrib_object " << k << ' ' << rc::attrib::label_or(planner_inputs_.object_labels, k, "object")
+                      << " risk_nats " << o.risk_nats << " group " << o.exclusive_group << " live_hits " << o.live_hits.size()
                       << " bbox " << lo.x() << ' ' << lo.y() << ' ' << hi.x() << ' ' << hi.y() << '\n';
                 }
             }
@@ -934,8 +945,14 @@ bool ControllerSession::drive_with_policy(const ControllerRobotPose &robot_pose,
                 policy_held_jambs_ = risk;
                 policy_held_leaf_ = policy_leaf_;
                 policy_held_room_ = current_room_name_;
-                policy_passed_leaf_ = policy_leaf_;
-                policy_passed_leaf_room_ = current_room_name_;
+                // clean18 + leaf-guesses: remember the leaf as the room's passed leaf only once the crossing has switched
+                // into the new room (clearing), so an aborted cross attempt of an uncrossed door ahead never overwrites it.
+                if (door_passage_.clearing())
+                {
+                    if (policy_passed_leaf_room_ != current_room_name_) policy_passed_leaf_logged_.clear();
+                    policy_passed_leaf_ = policy_leaf_;
+                    policy_passed_leaf_room_ = current_room_name_;
+                }
                 corridor = [risk](const Eigen::Vector2f &p) { return rc::policy::in_doorway_risk_corridor(risk, p); };
                 // Live fix 2 ruling 2: the measured opening (at least the body's width) is evidence the body fits there — no
                 // trap may block it; the bare body's full width = its lateral support both sides
