@@ -70,29 +70,26 @@ bool DepthIngestor::pump()
         return false;
     }
 
-    const int delivered = sub_->poll([this](const rc::media::ImageFrame& f, std::int64_t)
+    // Decoded straight from the shared memory into a new ingestor-OWNED buffer; it counts only if the frame was whole.
+    cv::Mat next;
+    const int delivered = sub_->take_image([&next](const rc::media::ImageView& v)
     {
-        const int w = static_cast<int>(f.width());
-        const int h = static_cast<int>(f.height());
-        if (w <= 0 or h <= 0)
-            return;
-        const std::size_t npix = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
-        const std::uint32_t fmt = f.format();
-        const bool f32 = (fmt == rc::media::FORMAT_DEPTH_F32);
-        const bool z16 = (fmt == rc::media::FORMAT_Z16);
-        if (not f32 and not z16)
+        next = cv::Mat();
+        const int w = static_cast<int>(v.width);
+        const int h = static_cast<int>(v.height);
+        const bool f32 = v.format == rc::media::FORMAT_DEPTH_F32;
+        const bool z16 = v.format == rc::media::FORMAT_Z16;
+        if (w <= 0 or h <= 0 or not (f32 or z16))
             return;                                  // colour formats are not consumed here
-        if (f.size() < npix * (f32 ? 4u : 2u))
+        if (v.data.size() < static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * (f32 ? 4u : 2u))
             return;
 
-        // Decode into an ingestor-OWNED buffer: the ImageFrame is a loaned SHM view valid only for this
-        // callback, so nothing may survive it by reference.
-        frame_.create(h, w, CV_32F);
-        const auto* p32 = reinterpret_cast<const float*>(f.data().data());
-        const auto* p16 = reinterpret_cast<const std::uint16_t*>(f.data().data());
+        next.create(h, w, CV_32F);
+        const auto* p32 = reinterpret_cast<const float*>(v.data.data());
+        const auto* p16 = reinterpret_cast<const std::uint16_t*>(v.data.data());
         for (int y = 0; y < h; ++y)
         {
-            float* dst = frame_.ptr<float>(y);
+            float* dst = next.ptr<float>(y);
             for (int x = 0; x < w; ++x)
             {
                 const std::size_t idx = static_cast<std::size_t>(y) * w + x;
@@ -110,7 +107,13 @@ bool DepthIngestor::pump()
                 }
             }
         }
-        stamp_ms_ = f.stamp_ms();
+    },
+    [&](const rc::media::ImageHeader& header, std::int64_t)
+    {
+        if (next.empty())
+            return;
+        frame_    = std::move(next);
+        stamp_ms_ = header.stamp_ms;
         fresh_    = true;
     });
     return delivered > 0 and fresh_;

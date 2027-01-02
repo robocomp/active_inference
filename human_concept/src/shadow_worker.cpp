@@ -46,18 +46,20 @@ struct ShadowWorker::Impl {
         if (!(fx>0 && fy>0)) return;
         std::lock_guard lock(depth_mutex);
         if (!subscriber) return;
-        subscriber->poll([&](const media::ImageFrame &f,std::int64_t){
-            const unsigned bytes=f.format()==media::FORMAT_DEPTH_F32 ? 4 :
-                                 f.format()==media::FORMAT_Z16 ? 2 : 0;
-            if (!bytes || !f.stamp_ms() || !f.width() || !f.height() ||
-                f.width()>4096 || f.height()>4096) return;
-            const size_t stride=f.step() ? f.step() : bytes*f.width();
-            if (stride<bytes*f.width() || stride*f.height()>f.size() || f.size()>f.data().size()) return;
+        std::shared_ptr<shadow::Depth> next;
+        subscriber->take_image([&](const media::ImageView &f){
+            next.reset();
+            const unsigned bytes=f.format==media::FORMAT_DEPTH_F32 ? 4 :
+                                 f.format==media::FORMAT_Z16 ? 2 : 0;
+            if (!bytes || !f.stamp_ms || !f.width || !f.height ||
+                f.width>4096 || f.height>4096) return;
+            const size_t stride=f.step ? f.step : bytes*f.width;
+            if (stride<bytes*f.width || stride*f.height>f.data.size()) return;
             auto d=std::make_shared<shadow::Depth>();
-            d->w=f.width(); d->h=f.height(); d->fx=fx; d->fy=fy; d->stamp=f.stamp_ms();
+            d->w=f.width; d->h=f.height; d->fx=fx; d->fy=fy; d->stamp=f.stamp_ms;
             d->z.resize(d->w*d->h);
             for (int y=0;y<d->h;++y) {
-                auto src=f.data().data()+stride*y;
+                auto src=f.data.data()+stride*y;
                 auto dst=d->z.data()+y*d->w;
                 if (bytes==4) std::memcpy(dst,src,4*d->w);
                 else for (int x=0;x<d->w;++x) {
@@ -66,7 +68,10 @@ struct ShadowWorker::Impl {
                     dst[x]=mm*.001f;
                 }
             }
-            images.push_back(d);
+            next=std::move(d);
+        },[&](const media::ImageHeader &,std::int64_t){
+            if (!next) return;
+            images.push_back(std::move(next));
             while (images.size()>64) images.pop_front();
         });
     }

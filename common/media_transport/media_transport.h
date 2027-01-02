@@ -18,6 +18,7 @@
 #include <memory>
 #include <optional>
 #include <print>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -286,6 +287,23 @@ private:
     detail::WriterCore core_;
 };
 
+// Header of an image, copied out of the frame once, and a view of its valid bytes. `data` is clipped to the buffer, whatever the
+// frame says, because the producer may be overwriting it while it is read.
+struct ImageHeader
+{
+    std::uint64_t frame_id = 0, stamp_ms = 0;
+    std::uint32_t stream_id = 0, width = 0, height = 0, step = 0, format = 0;
+};
+struct ImageView : ImageHeader
+{
+    std::span<const std::uint8_t> data;
+};
+// take_image(): like poll(), but `read` gets the shared memory itself, so the consumer's own copy or conversion is the only one.
+// The producer may overwrite the frame during `read`: put the result in a buffer nobody else sees and publish it in `commit`, which
+// runs only if the frame was whole from beginning to end. `read` must be short (the loan is held) and may be called without commit.
+using ImageRead   = std::function<void(const ImageView& view)>;
+using ImageCommit = std::function<void(const ImageHeader& header, std::int64_t recv_ns)>;
+
 // One reader per topic. The callback receives a const ImageFrame& that is valid
 // ONLY for the duration of the call (it is a loaned view into the SHM segment).
 class MediaSubscriber
@@ -308,6 +326,10 @@ public:
     // Block until at least one frame is available or the timeout elapses, then
     // drain. Returns the number of frames delivered.
     int wait_and_poll(const FrameCallback& cb, int timeout_ms);
+
+    // One copy instead of two: see ImageRead / ImageCommit. Same return value as poll().
+    int take_image(const ImageRead& read, const ImageCommit& commit);
+    int wait_and_take_image(const ImageRead& read, const ImageCommit& commit, int timeout_ms);
 
     [[nodiscard]] bool data_sharing_active() const { return data_sharing_active_; }
     // DDS source_timestamp (system_clock epoch ns) of the last DELIVERED sample: when the producer's
@@ -345,6 +367,8 @@ public:
 
     int poll(const FrameCallback& cb);                          // non-blocking drain
     int wait_and_poll(const FrameCallback& cb, int timeout_ms); // block-then-drain
+    int take_image(const ImageRead& read, const ImageCommit& commit);   // one copy instead of two, as in MediaSubscriber
+    int wait_and_take_image(const ImageRead& read, const ImageCommit& commit, int timeout_ms);
 
     [[nodiscard]] bool data_sharing_active() const { return data_sharing_active_; }
     // DDS source_timestamp (system_clock epoch ns) of the last DELIVERED sample: when the producer's

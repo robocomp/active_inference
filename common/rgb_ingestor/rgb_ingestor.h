@@ -17,8 +17,8 @@
  *  - The subscriber is created LAZILY in pump(), from the Operating compute/main thread — never in a
  *    constructor and never on a free-running thread — and only once the camera node + media descriptor
  *    exist AND the feature is enabled. Discovery self-throttles to ~1 Hz.
- *  - The ImageFrame handed to poll()'s callback is a loaned SHM view valid only for that call, so it is
- *    DEEP-COPIED out during the callback. A shallow cv::Mat handle held across cycles is the documented
+ *  - The image handed to take_image()'s reader is a loaned SHM view valid only for that call, so it is
+ *    DEEP-COPIED out during the call, into a new buffer each time. A shallow cv::Mat handle held across cycles is the documented
  *    cross-thread heap smash in CLAUDE.md.
  *  - The owner must reset this ingestor BEFORE tearing the graph/subscriber down.
  *  - Fully dormant (no DDS participant) while disabled.
