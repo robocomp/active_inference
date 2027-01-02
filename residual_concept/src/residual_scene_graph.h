@@ -19,6 +19,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include <Eigen/Dense>
@@ -63,7 +64,7 @@ public:
     void set_sensor_origin(const Eigen::Vector3f& origin_room) { sensor_xy_ = origin_room.head<2>(); }
 
 private:
-    void write_rt_pose(ResidualInstance& inst, std::uint64_t room_node_id, std::uint64_t timestamp_ms);
+    bool write_rt_pose(ResidualInstance& inst, std::uint64_t room_node_id, std::uint64_t timestamp_ms);
 
     std::shared_ptr<DSR::DSRGraph> G_;
     DSR::RT_API*        rt_api_      = nullptr;
@@ -76,6 +77,7 @@ private:
     std::function<void()> relayout_;
 
     int name_high_water_ = 0;   // highest residual_<N> ever issued; never decreases — see create_instance_from_detection
+    std::unordered_set<std::uint64_t> rt_write_too_old_nodes_;   // per-node change-of-state reporting on WriteResult::TooOld
 };
 
 }  // namespace rc

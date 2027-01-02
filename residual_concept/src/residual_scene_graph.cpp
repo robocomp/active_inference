@@ -6,9 +6,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <print>
 #include <utility>
 #include "../../common/graph_provenance/creation_stamp.h"   // rc::provenance::stamp_creation
+#include "../../common/rt_write/rt_write.h"   // rc::rt::discard — the shared, commented discard of a timed RT write's result
 #include "../../common/room_resolve/room_resolve.h"   // rc::room::current_room_frame — the room is room_1/room_2/…, never the literal "room"
 
 namespace rc
@@ -72,9 +74,9 @@ std::uint64_t ResidualSceneGraph::create_instance_from_detection(const Eigen::Ve
         return 0;
 
     const float cz = centroid_room.z() > 1e-3f ? centroid_room.z() : 0.5f * std::max(0.05f, height);
-    rt_api_->insert_or_assign_edge_RT(room_opt.value(), id_opt.value(),
+    rc::rt::discard(rt_api_->insert_or_assign_edge_RT(room_opt.value(), id_opt.value(),   // fresh edge: an empty ring stores any stamp; never rt_static
                                       {centroid_room.x(), centroid_room.y(), cz},
-                                      {0.0f, 0.0f, yaw}, timestamp_ms);
+                                      {0.0f, 0.0f, yaw}, timestamp_ms));
 
     std::print("residual_concept: [tracker] BIRTH '{}' id={} at room ({:.2f},{:.2f},{:.2f}) w={:.2f} d={:.2f}\n",
                name, id_opt.value(), centroid_room.x(), centroid_room.y(), cz, w, d);
@@ -98,9 +100,6 @@ void ResidualSceneGraph::step_write_model(ResidualInstance& inst, DSR::Node& nod
         std::abs(s.yaw - inst.last_pub_yaw) > 0.05f;
     if (not changed)
         return;
-
-    inst.last_pub_cx = s.cx; inst.last_pub_cy = s.cy;
-    inst.last_pub_w  = s.w;  inst.last_pub_d  = s.d;  inst.last_pub_yaw = s.yaw;
 
     // Conservative publish: the fit UNDER-sizes the obstacle (only near faces seen), so grow the published
     // footprint by k·σ of the extent (occlusion inflates σ → grows on the unobserved side) + a clearance
@@ -175,22 +174,38 @@ void ResidualSceneGraph::step_write_model(ResidualInstance& inst, DSR::Node& nod
     }
 
     G_->update_node(node);
-    write_rt_pose(inst, room_node_id, timestamp_ms);
+    if (write_rt_pose(inst, room_node_id, timestamp_ms))
+    {
+        inst.last_pub_cx = s.cx; inst.last_pub_cy = s.cy;
+        inst.last_pub_w  = s.w;  inst.last_pub_d  = s.d;  inst.last_pub_yaw = s.yaw;
+    }
 }
 
-void ResidualSceneGraph::write_rt_pose(ResidualInstance& inst, std::uint64_t room_node_id, std::uint64_t timestamp_ms)
+bool ResidualSceneGraph::write_rt_pose(ResidualInstance& inst, std::uint64_t room_node_id, std::uint64_t timestamp_ms)
 {
     if (not rt_api_)
-        return;
+        return false;
     auto room_opt = G_->get_node(room_node_id);
     if (not room_opt.has_value())
-        return;
+        return false;
 
     const auto& s = inst.model.state();
     // Publish the DIRECTIONALLY-shifted centre (near face pinned to the observed surface), not the raw fit
     // centre — see step_write_model. pub_cx/pub_cy default to s.cx/s.cy until the first conservative publish.
-    rt_api_->insert_or_assign_edge_RT(room_opt.value(), inst.node_id,
-                                      {inst.pub_cx, inst.pub_cy, s.cz}, {0.0f, 0.0f, s.yaw}, timestamp_ms);
+    // Stamped with the LiDAR capture stamp (current_ts_): TooOld is possible on a producer restart/stamp reset
+    // or stale sweep, so do not overwrite covariance or advance the dead-band when the pose was discarded.
+    const auto write_result = rt_api_->insert_or_assign_edge_RT(room_opt.value(), inst.node_id,
+                                                                 {inst.pub_cx, inst.pub_cy, s.cz}, {0.0f, 0.0f, s.yaw}, timestamp_ms);
+    if (write_result == DSR::RT_API::WriteResult::TooOld)
+    {
+        if (rt_write_too_old_nodes_.insert(inst.node_id).second)
+            std::print(stderr, "residual_concept: [RT] '{}' id={} pose at t={} NOT stored (TooOld: ring full of newer blocks)\n",
+                       inst.node_name, inst.node_id, timestamp_ms);
+        return false;
+    }
+    if (rt_write_too_old_nodes_.erase(inst.node_id) > 0)
+        std::print(stderr, "residual_concept: [RT] '{}' id={} poses stored again (TooOld cleared)\n",
+                   inst.node_name, inst.node_id);
 
     // Attach the Laplace covariance on the RT edge (6×6 SE3, row-major [x,y,z,rx,ry,rz]). Belief Σ is 5×5
     // over [cx,cy,yaw,w,d]; map cx,cy → translation xy, yaw → rz. cz anchored (small var); roll/pitch (rx,ry)
@@ -239,6 +254,7 @@ void ResidualSceneGraph::write_rt_pose(ResidualInstance& inst, std::uint64_t roo
         G_->add_or_modify_attrib_local<rt_covariance_att>(edge.value(), cov_flat);
         G_->insert_or_assign_edge(edge.value());
     }
+    return true;
 }
 
 }  // namespace rc

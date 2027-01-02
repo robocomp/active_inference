@@ -1,6 +1,7 @@
 // A left-drag on empty canvas pans the graph viewer when the window is shown again over a graph that no longer changes (a memory graph).
 // Real viewer, offscreen Qt, private DDS domain 63.
 #include "../../common/viewers/graph_pan.h"
+#include "../../common/rt_write/rt_write.h"   // rc::rt::discard — test fixtures write fresh edges: the result cannot matter
 
 #include <QApplication>
 #include <QElapsedTimer>
@@ -43,10 +44,10 @@ int main(int argc, char** argv)
     {
         auto rn = *G->get_node("root");
         auto rt = G->get_rt_api();
-        rt->insert_or_assign_edge_RT(rn, G->get_node("room_1")->id(), {0.f, 0.f, 0.f}, {0.f, 0.f, 0.f});
-        rt->insert_or_assign_edge_RT(rn, G->get_node("room_2")->id(), {0.f, 0.f, 0.f}, {0.f, 0.f, 0.f});
+        rc::rt::discard(rt->insert_or_assign_edge_RT(rn, G->get_node("room_1")->id(), {0.f, 0.f, 0.f}, {0.f, 0.f, 0.f}));
+        rc::rt::discard(rt->insert_or_assign_edge_RT(rn, G->get_node("room_2")->id(), {0.f, 0.f, 0.f}, {0.f, 0.f, 0.f}));
         auto r1 = *G->get_node("room_1");
-        rt->insert_or_assign_edge_RT(r1, G->get_node("chair_1")->id(), {0.f, 0.f, 0.f}, {0.f, 0.f, 0.f});
+        rc::rt::discard(rt->insert_or_assign_edge_RT(r1, G->get_node("chair_1")->id(), {0.f, 0.f, 0.f}, {0.f, 0.f, 0.f}));
     }
     DSR::GraphViewer gv(G);
     rc::viewers::keep_pannable(&gv);

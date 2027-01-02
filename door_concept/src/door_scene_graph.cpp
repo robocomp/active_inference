@@ -6,6 +6,7 @@
 #include "door_rt_publish.h"
 
 #include "../../common/rt_covariance/rt_covariance.h"   // rc::rtcov::publish (SHARED)
+#include "../../common/rt_write/rt_write.h"   // rc::rt::discard — the shared, commented discard of a timed RT write's result
 
 #include <algorithm>
 #include <charconv>
@@ -165,13 +166,13 @@ std::uint64_t DoorSceneGraph::create_instance_from_detection(const Eigen::Vector
         {
             // At birth the heading is unknown → align the door to the wall (lyaw = 0); the fit refines it.
             const auto lp = door_in_wall(centroid_room.x(), centroid_room.y(), wall.yaw, wall.mid, wall.yaw, wall.z0);
-            rt_api_->insert_or_assign_edge_RT(wnode.value(), id_opt.value(),
-                                              {lp.x, lp.y, lp.z}, {0.0f, 0.0f, 0.0f});
+            rc::rt::discard(rt_api_->insert_or_assign_edge_RT(wnode.value(), id_opt.value(),   // fresh edge, no timestamp: TooOld/StoredAsFixed impossible
+                                              {lp.x, lp.y, lp.z}, {0.0f, 0.0f, 0.0f}));
         }
     }
     else
-        rt_api_->insert_or_assign_edge_RT(room_opt.value(), id_opt.value(),
-                                          {centroid_room.x(), centroid_room.y(), 0.0f}, {0.0f, 0.0f, 0.0f});
+        rc::rt::discard(rt_api_->insert_or_assign_edge_RT(room_opt.value(), id_opt.value(),   // fresh edge, no timestamp: TooOld/StoredAsFixed impossible
+                                          {centroid_room.x(), centroid_room.y(), 0.0f}, {0.0f, 0.0f, 0.0f}));
 
     if (relayout_)
         relayout_();
@@ -238,7 +239,7 @@ std::uint64_t DoorSceneGraph::create_door_copy(const DSR::Node& room, float widt
         return 0;
 
     DSR::Node parent = room;   // the RT API takes a mutable node
-    rt_api_->insert_or_assign_edge_RT(parent, id.value(), {t.x(), t.y(), t.z()}, {euler_xyz.x(), euler_xyz.y(), euler_xyz.z()});
+    rc::rt::discard(rt_api_->insert_or_assign_edge_RT(parent, id.value(), {t.x(), t.y(), t.z()}, {euler_xyz.x(), euler_xyz.y(), euler_xyz.z()}));   // fresh edge, no timestamp
     if (relayout_)
         relayout_();
 
@@ -527,7 +528,7 @@ void DoorSceneGraph::write_rt_pose(std::uint64_t room_id, DoorInstance& inst)
     }
     inst.wall_node_id = wall.ok ? wall.id : 0;
 
-    rt_api_->insert_or_assign_edge_RT(parent_node.value(), inst.node_id, {lx, ly, lz}, {0.0f, 0.0f, lyaw});
+    rc::rt::discard(rt_api_->insert_or_assign_edge_RT(parent_node.value(), inst.node_id, {lx, ly, lz}, {0.0f, 0.0f, lyaw}));   // untimestamped, sole writer: TooOld impossible
     inst.last_written_cx = ap_cx;
     inst.last_written_cy = ap_cy;
     inst.last_written_yaw = ap_yaw;

@@ -347,6 +347,10 @@ class ControllerObstacleTracker
         std::optional<std::uint64_t> rt_block_newest_ts_, rt_block_oldest_ts_;   // RT ring bounds
         float rt_twist_adv_ = 0.f, rt_twist_side_ = 0.f, rt_twist_rot_ = 0.f;    // body twist, robot frame
         bool rt_twist_valid_ = false;
+        // Node ids whose RT poses are currently dropped as TooOld — tracked per node so multiple objects
+        // cannot oscillate warnings every cycle (sync_temporary_obstacles_to_dsr / adopt_temporary_obstacle_into_object).
+        std::unordered_set<std::uint64_t> temp_write_too_old_nodes_;
+        std::unordered_set<std::uint64_t> adopt_write_too_old_nodes_;
         std::int64_t rt_twist_fix_dt_ms_ = 0;                            // Δt the last correction walked
         // What the last registration query DID, as RT_API::TimeQueryInfo::Outcome (0 Exact,
         // 1 Interpolated, 2 Extrapolated, 3 Clamped, 4 Stale).

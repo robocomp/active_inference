@@ -126,12 +126,33 @@ bool Anchor::write(DSR::DSRGraph& G, const RelPose& r)
     const std::uint64_t ts = r.stamp_ms > 0 ? static_cast<std::uint64_t>(r.stamp_ms) : rc::provenance::now_ms();
     try
     {
-        rt_->insert_or_assign_edge_RT(robot.value(), id_,
-                                      DSR::RT_API::RTBlock{
-                                          .translation    = {r.x.x(), r.x.y(), 0.f},
-                                          .rotation_euler = {0.f, 0.f, r.x.z()},
-                                          .covariance     = std::move(cov)},
-                                      ts);
+        const auto result = rt_->insert_or_assign_edge_RT(robot.value(), id_,
+                                                          DSR::RT_API::RTBlock{
+                                                              .translation    = {r.x.x(), r.x.y(), 0.f},
+                                                              .rotation_euler = {0.f, 0.f, r.x.z()},
+                                                              .covariance     = std::move(cov)},
+                                                          ts);
+        // ★THE RESULT IS PART OF THE CONTRACT (cortex feat/rt-write-result). TooOld = this pose was NOT
+        // stored: the ring is full of newer blocks, so the edge still carries the previous ones while the
+        // caller would mark this pose as seen/drivable — the controller would then drive on a block the
+        // owner believes it just replaced. Refuse and say so on the change of state, not per cycle; the
+        // reader's own kAnchorStaleMs rule then ages the newest block it can still see. StoredAsFixed
+        // cannot occur here: this edge is created by this writer and never marked rt_static.
+        if (result == DSR::RT_API::WriteResult::TooOld)
+        {
+            if (not dropped_reported_)
+            {
+                std::print(stderr, "[interaction_anchor] anchor {}: RT pose at t={} NOT stored (TooOld: every block in the"
+                                    " ring is newer); the edge keeps the previous blocks\n", id_, ts);
+                dropped_reported_ = true;
+            }
+            return false;
+        }
+        if (dropped_reported_)
+        {
+            std::print(stderr, "[interaction_anchor] anchor {}: RT poses stored again\n", id_);
+            dropped_reported_ = false;
+        }
     }
     catch (const std::exception& e)
     {

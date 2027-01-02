@@ -8,6 +8,7 @@
 //       room_1 ← room_2, exactly the transform the RT walk applies to the published pose (checked against it: the same node's RT
 //       pose, carried by the same chain, is what collect_graph_obstacles returns).
 #include "../../common/exclusion/exclusion.h"
+#include "../../common/rt_write/rt_write.h"   // rc::rt::discard — test fixtures write fresh edges: the result cannot matter
 
 #include <cmath>
 #include <numbers>
@@ -41,9 +42,9 @@ int main()
     // room_1 at the root's origin; room_2 5 m along x, 1 m along y, turned a quarter turn
     {
         auto rn = G.get_node("root").value();
-        rt->insert_or_assign_edge_RT(rn, room, {0.f, 0.f, 0.f}, {0.f, 0.f, 0.f});
+        rc::rt::discard(rt->insert_or_assign_edge_RT(rn, room, {0.f, 0.f, 0.f}, {0.f, 0.f, 0.f}));
         rn = G.get_node("root").value();
-        rt->insert_or_assign_edge_RT(rn, room2, {5.f, 1.f, 0.f}, {0.f, 0.f, float(std::numbers::pi / 2.0)});
+        rc::rt::discard(rt->insert_or_assign_edge_RT(rn, room2, {5.f, 1.f, 0.f}, {0.f, 0.f, float(std::numbers::pi / 2.0)}));
     }
     const auto robots = G.get_nodes_by_type("robot");
     CHECK(not robots.empty());
@@ -61,7 +62,7 @@ int main()
         if (ds) G.add_or_modify_attrib_local<data_solid_att>(n, *ds);
         const auto id = add(n);
         auto pn = G.get_node(parent).value();
-        rt->insert_or_assign_edge_RT(pn, id, {t[0], t[1], t[2]}, {0.f, 0.f, yaw});
+        rc::rt::discard(rt->insert_or_assign_edge_RT(pn, id, {t[0], t[1], t[2]}, {0.f, 0.f, yaw}));
         return id;
     };
     const std::vector<float> ds1{1.03f, 2.04f, 0.0f, 0.12f, 0.48f, 0.47f, 0.88f};

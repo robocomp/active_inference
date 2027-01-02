@@ -10,6 +10,7 @@
 #include "../src/passage_live.h"
 #include "../src/topology_publish.h"
 #include "../../common/ltsm_topology/topology_decode.h"
+#include "../../common/rt_write/rt_write.h"   // rc::rt::discard — test fixtures write fresh edges: the result cannot matter
 #include <QCoreApplication>
 #include <cmath>
 #include <cstdio>
@@ -36,7 +37,7 @@ std::shared_ptr<DSR::DSRGraph> graph(const std::string &name, const std::string 
 void put_rt(DSR::DSRGraph &G, std::uint64_t from, std::uint64_t to, double x, double y, double yaw)
 {
     auto n = G.get_node(from).value();
-    G.get_rt_api()->insert_or_assign_edge_RT(n, to, std::vector<float>{(float)x, (float)y, 0.f}, std::vector<float>{0.f, 0.f, (float)yaw});
+    rc::rt::discard(G.get_rt_api()->insert_or_assign_edge_RT(n, to, std::vector<float>{(float)x, (float)y, 0.f}, std::vector<float>{0.f, 0.f, (float)yaw}));
 }
 
 double yaw_of(const Mat::RTMat &T) { return std::atan2(T.rotation()(1, 0), T.rotation()(0, 0)); }

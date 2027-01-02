@@ -1,6 +1,7 @@
 // Offline test of common/recall_match/recall_candidates.h on a standalone DSR graph (private DDS domain 65). No fleet, no viewer.
 #include "../../common/recall_match/recall_candidates.h"
 #include "../../common/rt_covariance/rt_covariance.h"
+#include "../../common/rt_write/rt_write.h"   // rc::rt::discard — test fixtures write fresh edges: the result cannot matter
 
 #include <cmath>
 #include <memory>
@@ -34,9 +35,9 @@ struct Fixture
         root = G->get_node("root")->id();
         room = add_node(*G, DSR::Node::create<room_node_type>("room_1"), root);
         auto rn = *G->get_node("root");
-        G->get_rt_api()->insert_or_assign_edge_RT(rn, room, {0.f, 0.f, 0.f}, {0.f, 0.f, 0.f});
+        rc::rt::discard(G->get_rt_api()->insert_or_assign_edge_RT(rn, room, {0.f, 0.f, 0.f}, {0.f, 0.f, 0.f}));
         other_room = add_node(*G, DSR::Node::create<room_node_type>("room_2"), root);
-        G->get_rt_api()->insert_or_assign_edge_RT(rn, other_room, {0.f, 0.f, 0.f}, {0.f, 0.f, 0.f});
+        rc::rt::discard(G->get_rt_api()->insert_or_assign_edge_RT(rn, other_room, {0.f, 0.f, 0.f}, {0.f, 0.f, 0.f}));
     }
     // A recall node as ltom_agent writes it.
     void recall(Id parent, std::uint64_t uid, float x, float y, float var, const std::string& cls = "chair", bool with_cov = true)
@@ -48,7 +49,7 @@ struct Fixture
         G->add_or_modify_attrib_local<level_att>(n, 2);
         const auto id = G->insert_node(n);
         auto pn = *G->get_node(parent);
-        G->get_rt_api()->insert_or_assign_edge_RT(pn, *id, {x, y, 0.f}, {0.f, 0.f, 0.f});
+        rc::rt::discard(G->get_rt_api()->insert_or_assign_edge_RT(pn, *id, {x, y, 0.f}, {0.f, 0.f, 0.f}));
         if (with_cov)
         {
             float last = 0.f;

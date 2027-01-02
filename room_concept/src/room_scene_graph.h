@@ -33,6 +33,7 @@
 #include <array>
 #include <print>
 #include <memory>
+#include <unordered_set>
 #include <vector>
 
 #include <string>
@@ -717,6 +718,10 @@ private:
     std::uint64_t last_correction_ts_ = 0;
     PoseWrite     last_pose_write_;   ///< see last_pose_write()
     RoomFramePose last_room_pose_;    ///< see last_room_pose()
+    // Child node ids whose timed RT writes are currently being dropped as TooOld (cortex feat/rt-write-result):
+    // tracked per child_id so primary room and crossing proto-room cannot oscillate warnings every cycle.
+    // Reported on the change of state, not per cycle (write_robot_room_rt). Both pose writers hold PosePublisher::publish_mutex_.
+    std::unordered_set<std::uint64_t> rt_write_too_old_children_;
 
     // Table-landmark tracking CSV (tmp/sdf_localizer/table_landmark_<ts>.csv): one row per detected table
     // per refresh, logging its ROOM-frame coord (stable if localization is consistent) + ROBOT-frame

@@ -41,6 +41,7 @@
 #include <QDateTime>
 #include <QtCore/qdebug.h>
 #include "../../common/graph_provenance/creation_stamp.h"   // rc::provenance::stamp_creation
+#include "../../common/rt_write/rt_write.h"   // rc::rt::discard — the shared, commented discard of a timed RT write's result
 #include "../../common/affordance_protocol/affordance_protocol.h"   // write_contract, Contract::orient
 
 namespace rc
@@ -908,9 +909,12 @@ bool RoomSceneGraph::write_robot_room_rt(const Eigen::Affine2f& robot_pose_int,
     // An out-of-order correction, RtRewriteTail = false, or a predicted tick (RoomConcept.PredictedTicks) is the plain insert.
     try
     {
+        // TooOld: every pose in the history is newer, so this one was NOT stored. Say so once per change and report
+        // "not written". The newest correction rewrites the history and cannot be too old; only a late insert can.
+        DSR::RT_API::WriteResult result = DSR::RT_API::WriteResult::Stored;
         if (tail == nullptr)
-            rt_api_->insert_or_assign_edge_RT(parent_opt.value(), child_id,
-                                              rt_block_of(robot_pose, covariance, last_adv_, last_side_, last_rot_), timestamp_ms);
+            result = rt_api_->insert_or_assign_edge_RT(parent_opt.value(), child_id,
+                                                       rt_block_of(robot_pose, covariance, last_adv_, last_side_, last_rot_), timestamp_ms);
         else
         {
             std::vector<std::pair<std::uint64_t, DSR::RT_API::RTBlock>> blocks;
@@ -918,8 +922,22 @@ bool RoomSceneGraph::write_robot_room_rt(const Eigen::Affine2f& robot_pose_int,
             blocks.emplace_back(timestamp_ms, rt_block_of(robot_pose, covariance, last_adv_, last_side_, last_rot_));
             for (const auto& b : *tail)
                 blocks.emplace_back(b.timestamp_ms, rt_block_of(b.pose, b.covariance, b.adv, b.side, b.rot));
-            rt_api_->rewrite_edge_RT_since(parent_opt.value(), child_id, std::move(blocks));
+            result = rt_api_->rewrite_edge_RT_since(parent_opt.value(), child_id, std::move(blocks));
         }
+        if (result == DSR::RT_API::WriteResult::TooOld)
+        {
+            if (rt_write_too_old_children_.insert(child_id).second)
+            {
+                qWarning() << "dsr_update_pose: RT write discarded as TooOld — the ring is full of newer poses, so the"
+                           << "edge still holds the previous blocks and NOT this estimate"
+                           << "child_id=" << child_id << " ts=" << timestamp_ms;
+            }
+            if (written_pose != nullptr)
+                *written_pose = {};   // nothing was written: the last-pose record must not claim this estimate
+            return false;
+        }
+        if (rt_write_too_old_children_.erase(child_id) > 0)
+            qWarning() << "dsr_update_pose: RT writes stored again — TooOld cleared" << " child_id=" << child_id;
     }
     catch (const std::exception &error)
     {
@@ -4613,7 +4631,9 @@ void RoomSceneGraph::dsr_create_wall_nodes()
     const auto floor_id = G_->insert_node(floor_node);
     if (floor_id.has_value())
     {
-        try { rt_api_->insert_or_assign_edge_RT_identity(room_node_opt.value(), floor_id.value()); }
+        // Fresh edge, no timestamp: the ring is empty (all stamps 0), so a now-stamped identity block can
+        // never be TooOld, and a just-created edge is not rt_static — the result cannot matter (rc::rt::discard).
+        try { rc::rt::discard(rt_api_->insert_or_assign_edge_RT_identity(room_node_opt.value(), floor_id.value())); }
         catch (const std::exception &e)
         {
             qWarning() << "dsr_create_wall_nodes: room->floor RT failed:" << e.what() << "— floor removed, retry next cycle";

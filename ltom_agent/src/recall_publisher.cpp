@@ -1,5 +1,7 @@
 #include "recall_publisher.h"
 
+#include "../../common/rt_write/rt_write.h"   // rc::rt::discard — the shared, commented discard of a timed RT write's result
+
 #include <cmath>
 #include <map>
 #include <print>
@@ -56,9 +58,9 @@ void RecallPublisher::write_pose(std::uint64_t room_id, std::uint64_t node_id, c
     const auto& p = r.kf.pose;
     auto room = G_->get_node(room_id);
     if (not room) { warn_once(name, "room node vanished"); return; }
-    rt_api_->insert_or_assign_edge_RT(*room, node_id,
+    rc::rt::discard(rt_api_->insert_or_assign_edge_RT(*room, node_id,
                                       {static_cast<float>(p.x), static_cast<float>(p.y), 0.0f},
-                                      {0.0f, 0.0f, static_cast<float>(p.yaw)});
+                                      {0.0f, 0.0f, static_cast<float>(p.yaw)}));   // untimestamped, sole writer: TooOld impossible
     float last_trace = 0.0f;
     // Record the pose as written only when the edge exists AND its covariance landed: otherwise the next sync retries.
     if (not G_->get_edge(room_id, node_id, "RT")) { warn_once(name, "RT edge write failed"); return; }
@@ -156,7 +158,7 @@ void RecallPublisher::sync_statement(std::optional<std::uint64_t> room_id, bool 
     G_->add_or_modify_attrib_local<level_att>(n, G_->get_attrib_by_name<level_att>(*room).value_or(1) + 1);
     const auto id = G_->insert_node(n);
     if (not id) { warn_once(name, "insert_node failed"); return; }
-    rt_api_->insert_or_assign_edge_RT(*room, *id, {0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f});
+    rc::rt::discard(rt_api_->insert_or_assign_edge_RT(*room, *id, {0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}));   // fresh edge, no timestamp: TooOld impossible
     if (not G_->get_edge(*room_id, *id, "RT")) { warn_once(name, "RT edge write failed"); return; }
     std::println("[ltom] offers resolved for room {}", room->name());
 }

@@ -10,6 +10,7 @@
 //   carry pending (door_29 deleted, door_16's chain place unresolved) with memory's passage: door_3 skipped BY FACT, door_2 restored.
 #include "door_restore_facts.h"
 #include "door_passage_proof.h"
+#include "../../common/rt_write/rt_write.h"   // rc::rt::discard — test fixtures write fresh edges: the result cannot matter
 
 #include <cmath>
 #include <map>
@@ -42,7 +43,7 @@ int main()
         G->add_or_modify_attrib_local<parent_att>(n, parent);
         const auto id = add(n);
         if (auto p = G->get_node(parent); p.has_value())
-            rt->insert_or_assign_edge_RT(p.value(), id, {x, y, 0.f}, {0.f, 0.f, 0.f});
+            rc::rt::discard(rt->insert_or_assign_edge_RT(p.value(), id, {x, y, 0.f}, {0.f, 0.f, 0.f}));
         return id;
     };
     const auto door = [&](const char* name, std::uint64_t wall, float x)

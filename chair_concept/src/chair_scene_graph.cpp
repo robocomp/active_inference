@@ -5,6 +5,7 @@
 #include "chair_scene_graph.h"
 
 #include "../../common/rt_covariance/rt_covariance.h"   // rc::rtcov::publish (SHARED)
+#include "../../common/rt_write/rt_write.h"   // rc::rt::discard — the shared, commented discard of a timed RT write's result
 #include "../../common/appearance_belief/colour_name.h"   // rc::appearance::name_colour
 
 #include <algorithm>
@@ -104,8 +105,8 @@ std::uint64_t ChairSceneGraph::create_instance_from_detection(const Eigen::Vecto
     if (not id_opt.has_value())
         return 0;
 
-    rt_api_->insert_or_assign_edge_RT(room_opt.value(), id_opt.value(),
-                                      {centroid_room.x(), centroid_room.y(), 0.0f}, {0.0f, 0.0f, 0.0f});
+    rc::rt::discard(rt_api_->insert_or_assign_edge_RT(room_opt.value(), id_opt.value(),   // fresh edge, no timestamp: TooOld/StoredAsFixed impossible
+                                      {centroid_room.x(), centroid_room.y(), 0.0f}, {0.0f, 0.0f, 0.0f}));
 
     if (relayout_)
         relayout_();
@@ -315,9 +316,9 @@ void ChairSceneGraph::write_rt_pose(std::uint64_t room_id, ChairInstance& inst)
     // origin at mid-height → chair_top came out as 1.5·height → bottles failed the support test,
     // parented to the room and floated. Keep the base on the floor so top = 0 + height = height.
     const float z = 0.0f;
-    rt_api_->insert_or_assign_edge_RT(room_opt.value(), inst.node_id,
+    rc::rt::discard(rt_api_->insert_or_assign_edge_RT(room_opt.value(), inst.node_id,   // untimestamped, sole writer: TooOld/StoredAsFixed impossible
                                       {s.cx, s.cy, z},
-                                      {0.0f, 0.0f, s.yaw});
+                                      {0.0f, 0.0f, s.yaw}));
     inst.last_written_cx = s.cx;
     inst.last_written_cy = s.cy;
 }

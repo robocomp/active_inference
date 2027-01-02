@@ -12,6 +12,7 @@
 #include "cabinet_scene_graph.h"
 
 #include "../../common/rt_covariance/rt_covariance.h"   // rc::rtcov::publish (SHARED)
+#include "../../common/rt_write/rt_write.h"   // rc::rt::discard — the shared, commented discard of a timed RT write's result
 
 #include <algorithm>
 #include <cmath>
@@ -112,8 +113,8 @@ std::uint64_t CabinetSceneGraph::create_instance_from_detection(const Eigen::Vec
     // to the wall tier, and the collinear-merge z-guard (base_z1 vs newborn_z0) fuses it into the base run
     // right below it. Seeding z0 from the detection breaks that deadlock: the upper track is born high.
     const float z0_birth = std::max(0.0f, centroid_room.z() - 0.5f * cfg_.tracker_birth_height_m);
-    rt_api_->insert_or_assign_edge_RT(room_opt.value(), id_opt.value(),
-                                      {centroid_room.x(), centroid_room.y(), z0_birth}, {0.0f, 0.0f, 0.0f});
+    rc::rt::discard(rt_api_->insert_or_assign_edge_RT(room_opt.value(), id_opt.value(),   // fresh edge, no timestamp: TooOld/StoredAsFixed impossible
+                                      {centroid_room.x(), centroid_room.y(), z0_birth}, {0.0f, 0.0f, 0.0f}));
 
     if (relayout_)
         relayout_();
@@ -364,9 +365,9 @@ void CabinetSceneGraph::write_rt_pose(std::uint64_t room_id, CabinetInstance& in
     // the same). For a BASE run z0 = 0 so this is the familiar floor origin; for a WALL run z0 ≈ 1.45,
     // and hardcoding 0 here — as the table does, correctly, since its legs reach the floor — would put
     // a 0.65 m phantom box on the floor under every wall unit and leave the real one unmodelled.
-    rt_api_->insert_or_assign_edge_RT(room_opt.value(), inst.node_id,
+    rc::rt::discard(rt_api_->insert_or_assign_edge_RT(room_opt.value(), inst.node_id,   // untimestamped, sole writer: TooOld/StoredAsFixed impossible
                                       {s.cx, s.cy, s.z0},
-                                      {0.0f, 0.0f, s.yaw});
+                                      {0.0f, 0.0f, s.yaw}));
     inst.last_written_cx = s.cx;
     inst.last_written_cy = s.cy;
     inst.last_written_yaw = s.yaw;

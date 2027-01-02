@@ -9,6 +9,8 @@
 #include <dsr/api/dsr_rt_api.h>
 #include <dsr/core/types/type_checking/dsr_attr_name.h>
 
+#include "../../common/rt_write/rt_write.h"   // rc::rt::discard — the shared, commented discard of a timed RT write's result
+
 #include <algorithm>
 #include <cmath>
 #include <exception>
@@ -202,8 +204,10 @@ bool answer_accepted(DSR::DSRGraph& G, const Proposal& p, const Eigen::Affine2f&
     const std::vector<float> rot{0.f, 0.f, angle_of(T_P_K_accepted)};
     // The EDGE follows too (viewers, history), but it is NOT the verdict's carrier: cortex sends edge and node-attribute
     // updates on different DDS topics, unordered and droppable, so a reader could see "accepted" with the prior still on it.
+    // The edge write is best-effort by design: whether it lands (even as a TooOld drop) changes nothing about the verdict,
+    // so the result is discarded deliberately (rc::rt::discard).
     if (prior.has_value())
-        try { rt->insert_or_assign_edge_RT(Pn.value(), p.node_id, tr, rot); } catch (const std::exception&) {}
+        try { rc::rt::discard(rt->insert_or_assign_edge_RT(Pn.value(), p.node_id, tr, rot)); } catch (const std::exception&) {}
     // THE VERDICT: T(P<-K), the covariance it inherits and state = "accepted" in ONE update_node — one DDS sample, atomic.
     static constexpr int se3_of_se2[3] = {0, 1, 5};
     std::vector<float> cov(36, 0.f);

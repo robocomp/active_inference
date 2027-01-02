@@ -8,6 +8,7 @@
 #include "../src/room_proposal.h"
 #include "../src/room_recall.h"
 #include "../../common/room_resolve/room_resolve.h"
+#include "../../common/rt_write/rt_write.h"   // rc::rt::discard — test fixtures write fresh edges: the result cannot matter
 #include <QCoreApplication>
 #include <clocale>
 #include <algorithm>
@@ -26,7 +27,7 @@ static std::uint64_t robot_id = 0, live_L = 0, live_D = 0, live_P = 0, live_M = 
 static void put_edge(DSR::DSRGraph &G, std::uint64_t from, std::uint64_t to, double x, double y, double th)
 {
     auto n = G.get_node(from).value();
-    G.get_rt_api()->insert_or_assign_edge_RT(n, to, std::vector<float>{(float)x, (float)y, 0.f}, std::vector<float>{0.f, 0.f, (float)th});
+    rc::rt::discard(G.get_rt_api()->insert_or_assign_edge_RT(n, to, std::vector<float>{(float)x, (float)y, 0.f}, std::vector<float>{0.f, 0.f, (float)th}));
 }
 
 static void reset()

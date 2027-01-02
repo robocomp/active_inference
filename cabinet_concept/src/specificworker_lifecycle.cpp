@@ -11,6 +11,7 @@
 #include "cabinet_kitchen_room.h"   // rc::kitchen_room::publish_room
 
 #include "../../common/peripheral_channel/peripheral_channel.h"   // THE shared ricoh path
+#include "../../common/rt_write/rt_write.h"   // rc::rt::discard — the shared, commented discard of a timed RT write's result
 #include "../../common/exclusion/exclusion.h"   // rc::exclusion — the SHARED no-two-objects rule
 
 #include "../../common/existence_belief/existence_belief.h"   // rc::exist — peripheral CONFIRM-ONLY
@@ -704,7 +705,7 @@ void SpecificWorker::publish_kitchen_boxes()
             const auto id_opt = G->insert_node(node);
             if (not id_opt.has_value()) { ++slot; continue; }
             kitchen_nodes_[b.id] = id_opt.value();
-            rt_api_->insert_or_assign_edge_RT(room_opt.value(), id_opt.value(), {b.cx, b.cy, b.z0}, {0.f, 0.f, b.yaw});
+            rc::rt::discard(rt_api_->insert_or_assign_edge_RT(room_opt.value(), id_opt.value(), {b.cx, b.cy, b.z0}, {0.f, 0.f, b.yaw}));   // fresh edge, no timestamp: TooOld impossible
             write_kitchen_rt_covariance(run_room, id_opt.value(), b, mask_stamp_ms);
             any_birth = true;
             std::print("cabinet_concept: [kitchen] BIRTH '{}' id={} run=({:.2f},{:.2f}) L={:.2f} d={:.2f} z=[{:.2f},{:.2f}]\n",
@@ -726,7 +727,7 @@ void SpecificWorker::publish_kitchen_boxes()
                 G->add_or_modify_attrib_local<size_std_m_att>(n.value(),
                     rc::support::size_std_from_var({b.var_width, b.var_depth, b.var_height}));
                 G->update_node(n.value());
-                rt_api_->insert_or_assign_edge_RT(room_opt.value(), it->second, {b.cx, b.cy, b.z0}, {0.f, 0.f, b.yaw});
+                rc::rt::discard(rt_api_->insert_or_assign_edge_RT(room_opt.value(), it->second, {b.cx, b.cy, b.z0}, {0.f, 0.f, b.yaw}));   // untimestamped, sole writer: TooOld impossible
                 // After the pose write, so a re-created edge cannot clobber the covariance (same ordering
                 // rationale as CabinetSceneGraph::persist_cabinet_belief).
                 write_kitchen_rt_covariance(run_room, it->second, b, mask_stamp_ms);

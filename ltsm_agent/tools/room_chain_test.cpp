@@ -8,6 +8,7 @@
 // The robot stands at (3,4) in W, i.e. inside r3, having come r1 -> r2 -> DOOR_2.
 #include "../src/room_chain.h"
 #include "../src/seam_fusion.h"
+#include "../../common/rt_write/rt_write.h"   // rc::rt::discard — test fixtures write fresh edges: the result cannot matter
 #include <QCoreApplication>
 #include <clocale>
 #include <cmath>
@@ -26,8 +27,8 @@ static Vec3 mul(const Vec3 &a, const Vec3 &b) { return compose_cov({a, Mat3::Zer
 static void put_edge(DSR::DSRGraph &G, std::uint64_t from, std::uint64_t to, const Vec3 &p, std::optional<Mat3> cov = std::nullopt)
 {
     auto n = G.get_node(from).value();
-    G.get_rt_api()->insert_or_assign_edge_RT(n, to, std::vector<float>{(float)p.x(), (float)p.y(), 0.f},
-                                             std::vector<float>{0.f, 0.f, (float)p.z()});
+    rc::rt::discard(G.get_rt_api()->insert_or_assign_edge_RT(n, to, std::vector<float>{(float)p.x(), (float)p.y(), 0.f},
+                                             std::vector<float>{0.f, 0.f, (float)p.z()}));
     if (cov)
     {
         Eigen::Matrix<double, 6, 6> C = Eigen::Matrix<double, 6, 6>::Zero();
