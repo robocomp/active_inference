@@ -97,8 +97,7 @@ void MediaPlaneSource::drain_media_plane() const
     if (media_rgb_sub_)
     {
         // BLOCK here (bounded) instead of polling: this is the wake-up. RGB is the primary stream, and
-        // depth is swept non-blocking straight after because the two are published per grab and land
-        // together — so one wait serves both and neither can starve the other.
+        // depth is taken straight after it.
         ZedRgbFrame rgb;
         rx_rgb += media_rgb_sub_->wait_and_take_image([&rgb](const rc::media::ImageView& v)
         {
@@ -155,8 +154,11 @@ void MediaPlaneSource::drain_media_plane() const
 
     if (media_depth_sub_)
     {
+        // The depth of a grab can land some milliseconds after its RGB. A pair is used only when both are here, so when the
+        // newest RGB still lacks its depth, wait for it (bounded, like the RGB wait) instead of losing the frame.
+        const bool depth_due = latest_depth_stamp_.load(std::memory_order_relaxed) < latest_rgb_stamp_.load(std::memory_order_relaxed);
         ZedDepthFrame depth;
-        rx_depth += media_depth_sub_->take_image([&depth](const rc::media::ImageView& v)
+        rx_depth += media_depth_sub_->wait_and_take_image([&depth](const rc::media::ImageView& v)
         {
             depth = {};
             const int w = static_cast<int>(v.width);
@@ -203,7 +205,7 @@ void MediaPlaneSource::drain_media_plane() const
                 return;
             zed_buf_.put_depth(std::move(depth), header.stamp_ms);   // keyed by the same grab stamp
             latest_depth_stamp_.store(header.stamp_ms, std::memory_order_relaxed);
-        });
+        }, /*timeout_ms=*/depth_due ? 50 : 0);
     }
 
     const auto now_rx = std::chrono::steady_clock::now();
