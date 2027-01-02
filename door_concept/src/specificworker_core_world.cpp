@@ -344,7 +344,7 @@ void SpecificWorker::CoreWorld::remove_door(std::uint64_t id, float L)
         w_.publish_door_questions(true);
         if (w_.hold_for_claim(id, /*delete_door=*/true, "existence remove")) return;   // claim_hold.h: not under a claim
         it->second.affordance.remove();
-        it->second.aff_approach.remove();   // and the three pragmatic siblings — see retire_instance
+        it->second.aff_approach.remove();   // and the four pragmatic siblings — see retire_instance
         it->second.aff_open.remove();
         it->second.aff_cross.remove();
         it->second.aff_close.remove();

@@ -1074,3 +1074,46 @@ Comments moved verbatim from `room_concept/src/room_scene_graph.cpp` (base `b563
 > the refiner's EXACT inputs, so a refinement can be replayed offline without re-deriving the evidence
 > (a replay rebuilt from the LiDAR recording did not reproduce the live edits on synthetic room 2)
 
+
+## `RoomSceneGraph::dsr_update_affordance` (comment corrected 2027-01-02: it no longer described the code)
+
+```cpp
+        // ★ IT DOES NOT STEER THE ROBOT. Which cell comes next is the visit grid's job
+        // (mark_target_finished → IoR), which de-prioritises the just-attempted cell on BOTH outcomes
+        // by design — otherwise the planner re-proposes the cell the robot is standing on — and lets
+```
+
+## `RoomSceneGraph::dsr_update_affordance` (comment corrected 2027-01-02: it no longer described the code)
+
+```cpp
+        // merely clear the target, the same cell wins the next selection and the pair loops: offer,
+        // instant refusal, offer. mark_target_finished() is the operator that exists for this: it
+        // stamps the cell into the visit grid so its neglect drops to ~0 and recovers over
+        // ior_decay_time, so the cell is de-prioritised for a while and then genuinely retried.
+        // ★No blacklist and no threshold: a cell refused only because the robot happened to be parked
+```
+
+## `RoomSceneGraph::break_execution_stall` (comment corrected 2027-01-02: it no longer described the code)
+
+```cpp
+    // Give up on this target: release the controller's claim and fold the failure into the visit
+    // grid, so the neglect drive that chose this cell reads ~0 there and the next selection goes
+    // somewhere else. The cell is NOT blacklisted — its neglect recovers over IorDecayTime, so a
+    // target that was only transiently blocked is retried later on its own.
+```
+
+## `RoomSceneGraph::sync_walls_to_polygon` (comment corrected 2027-01-02: it no longer described the code)
+
+```cpp
+        rt_api_->insert_or_assign_edge_RT_static(floor.value(), w.id(),   // a parameter, not a time series (see make_wall)
+```
+
+## `RoomSceneGraph::check_init_graph_is_valid` (comment corrected 2027-01-02: it no longer described the code)
+
+```cpp
+    // The RT edge is written parent=<robot node>→child=room, so the SDF must fit the lidar in THAT
+    // node's frame; otherwise the published pose is off by the fixed <robot>→base offset (e.g. Shadow→
+    // body ≈ 4.5 cm z here) — a z-only error today, but wrong to publish. Deriving the frame from the
+    // robot node (instead of a hardcoded "body") locks the optimisation frame to the write target so
+    // they can never drift. Empty LIDAR_ROBOT_FRAME = auto-derive; a non-empty config value overrides.
+```

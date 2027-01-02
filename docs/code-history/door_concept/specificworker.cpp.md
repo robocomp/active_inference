@@ -971,3 +971,101 @@ Comments moved verbatim from `door_concept/src/specificworker.cpp` (base `b56383
 > garbage (live try35: t = (3.7e13, 5.2e12) m). A door recreated there would be wrong for ever — refuse it; the
 > next room change, or the tracker, will bring the door back from evidence.
 
+
+## `SpecificWorker::nearest_door_for_actuation` (comment corrected 2027-01-02: it no longer described the code)
+
+```cpp
+        // ★THE LEAF ANGLE, and whether it is a MEASUREMENT. In M0 phi is PINNED at 0 — it is not fitted
+        // from anything, so a UI reading "0.0°" would be an assertion the robot has never checked. That
+        // pin is also why a door that really opens reads as absent: the silhouette keeps predicting a
+        // flush leaf. Showing the state and its provenance together is the difference between "the door
+        // is shut" and "we have assumed the door is shut".
+        t.phi = st.phi;                 // DoorState::phi — the belief's leaf angle (LeafPose has no phi)
+        t.phi_fitted = true;    // M1: estimated per cycle from silhouette support (DoorFitter::estimate_phi)
+```
+
+## `SpecificWorker::refresh_evidence_monitor` (comment corrected 2027-01-02: it no longer described the code)
+
+```cpp
+// Build the per-instance BELIEF snapshot (pose state, Σ, the 4-mode yaw posterior, scalar gauges) and push
+// it to the bottom panel, throttled to ~5 Hz (a full card rebuild every compute cycle would waste the GUI
+// thread). The door has no EvidenceMonitor to share a tick with, so the gate lives here. Main-thread.
+// Section 1: push this cycle's evidence-pipeline counters, then (same tick, same data) the belief
+// inspector — so the two sections can never show different cycles. Throttled to ~5 Hz.
+```
+
+## Four pragmatic affordances (comment corrected 2027-01-02: it no longer described the code)
+
+```cpp
+        it->second.aff_approach.remove();   // and the three pragmatic siblings — see retire_instance
+```
+
+## Four pragmatic affordances (comment corrected 2027-01-02: it no longer described the code)
+
+```cpp
+        // The three pragmatic siblings, same reason: a node deleted by anybody else (the startup sweep,
+```
+
+## `SpecificWorker::compute_interaction_state` (comment corrected 2027-01-02: it no longer described the code)
+
+```cpp
+        // predicate, and return Satisfied for a leaf that may not have moved. p_open_known then stays
+        // false, write_interaction_state publishes the neutral 0, and `open` can only complete on a real
+        // observation — or time out, which is the honest outcome when nobody ever saw the door open.
+        // ★NO CURVE THIS CYCLE IS THE NORMAL CASE AT THE MOMENT IT MATTERS, which is why this branch is
+        // not a fallback but part of the design. estimate_phi() clears phi_curve and refills it only from
+        // a fresh mask — and this agent's own config records that the ADE20K posterior over a plainly
+        // visible closed door collapses 0.995 → 0.048 as the robot CLOSES on it. So the door stops being
+        // segmented exactly when the robot is in the actuation zone: read off the curve alone, `open`
+        // would vanish at the only range
+```
+
+## `SpecificWorker::compute_interaction_state` (comment corrected 2027-01-02: it no longer described the code)
+
+```cpp
+    // Outside one it stays 0 and unknown, and write_interaction_state publishes the neutral 0.
+```
+
+## `SpecificWorker::compute_interaction_state` (comment corrected 2027-01-02: it no longer described the code)
+
+```cpp
+    // ★THE ACTUATION ZONE IS A BAND. Near edge = the leaf's own swept arc: a door hinged on the aperture
+    // edge reaches a full aperture-width out from the wall plane at 90 degrees, and since `LeafState::swing`
+    // is NEVER FITTED (door_fitter sets it from config and it stays there) we cannot claim it opens away
+    // from us. A robot inside that arc is struck by the door it just asked to be opened. Far edge = beyond
+    // it a request is not unambiguously about THIS door. Both edges are physical; the old disc modelled
+    // only the far one, so `open` stayed on offer right up against the leaf — failing toward the danger.
+    const float d_arc = rc::door::safe_standoff(ap.w, pg);   // the FULL swept arc: the leaf surely swings toward the robot
+```
+
+## `SpecificWorker::step_pragmatic_affordances` — `approach` (comment corrected 2027-01-02: it no longer described the code)
+
+```cpp
+    // ── approach ─────────────────────────────────────────────────────────────────────────────────
+    // ★UNCONDITIONAL (p = 1) for a located door: a door can always be walked up to. What falls away as
+    // the robot arrives is its VALUE, not its availability — approaching a door you are already at is
+    // worth nothing, and saying so as a value rather than as a withdrawal is what stops the
+    // complete→re-offer→complete ping-pong a preconditioned version would produce at the doorway. Its
+    // completion predicate is door_reach_prob. For a door believed SHUT that is the band, i.e. `open`'s own
+    // precondition, so "approach succeeded" and "open became possible" are one measurement; for a door
+    // believed OPEN the leaf's arc no longer matters and anywhere within reach counts (InteractionState::p_reach).
+```
+
+## `SpecificWorker::step_pragmatic_affordances` — `open` (comment corrected 2027-01-02: it no longer described the code)
+
+```cpp
+    // ── open ─────────────────────────────────────────────────────────────────────────────────────
+    // Possible when the robot is believed to be IN the actuation zone AND the aperture is believed NOT
+    // passable. Both halves are needed: offering "open" from across the room is a request the consumer
+    // would have to chain by itself, and offering it for a door already standing open is asking for a
+    // no-op. The product is the joint probability under the two independent beliefs — no gate on either.
+```
+
+## `SpecificWorker::refresh_remembered_rooms` (comment corrected 2027-01-02: it no longer described the code)
+
+```cpp
+// ONE-MODEL: the per-wall rates and the room's door-count prior are learned from the rooms LTSM remembers (in the shared graph),
+// the current room's own memory twin left out. On a room entry and then at most once a second (a slow read: it walks the graph's
+// room/wall/object nodes). The current room is excluded by its room_id (the memory twin carries the live room's room_id); a fresh
+// room LTSM has not recognised has no twin yet, so nothing is excluded.
+```

@@ -750,7 +750,7 @@ void RoomSceneGraph::check_init_graph_is_valid()
     // Optimise in the SAME frame we publish the robot↔room RT onto — the type-"robot" node itself.
     // The RT edge is written parent=<robot node>→child=room, so the SDF must fit the lidar in THAT
     // node's frame; otherwise the published pose is off by the fixed <robot>→base offset (e.g. Shadow→
-    // body ≈ 4.5 cm z here) — a z-only error today, but wrong to publish. Deriving the frame from the
+    // body = +3.25 cm z) — a z-only error today, but wrong to publish. Deriving the frame from the
     // robot node (instead of a hardcoded "body") locks the optimisation frame to the write target so
     // they can never drift. Empty LIDAR_ROBOT_FRAME = auto-derive; a non-empty config value overrides.
     if (params_ != nullptr)

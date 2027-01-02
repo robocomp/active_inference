@@ -371,7 +371,7 @@ void RoomSceneGraph::sync_walls_to_polygon(const std::vector<Eigen::Vector2f>& p
             G_->add_or_modify_attrib_local<width_m_att>(wn.value(), e.length);
             G_->update_node(wn.value());
         }
-        rt_api_->insert_or_assign_edge_RT_static(floor.value(), w.id(),   // a parameter, not a time series (see make_wall)
+        rt_api_->insert_or_assign_edge_RT_static(floor.value(), w.id(),   // a parameter, not a time series (see insert_wall_node)
                                                  {e.mid.x(), e.mid.y(), params_->room_height * 0.5f}, {0.f, 0.f, e.yaw});
         if (par != floor->id())
             G_->delete_edge(par, w.id(), "RT");

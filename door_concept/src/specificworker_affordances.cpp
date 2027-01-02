@@ -110,13 +110,9 @@ std::optional<SpecificWorker::ActuationTarget> SpecificWorker::nearest_door_for_
         t.yaw     = st.ap_yaw;
         t.width_m = st.w;
         t.range_m = (t.xy - robot).norm();
-        // ★THE LEAF ANGLE, and whether it is a MEASUREMENT. In M0 phi is PINNED at 0 — it is not fitted
-        // from anything, so a UI reading "0.0°" would be an assertion the robot has never checked. That
-        // pin is also why a door that really opens reads as absent: the silhouette keeps predicting a
-        // flush leaf. Showing the state and its provenance together is the difference between "the door
-        // is shut" and "we have assumed the door is shut".
-        t.phi = st.phi;                 // DoorState::phi — the belief's leaf angle (LeafPose has no phi)
-        t.phi_fitted = true;    // M1: estimated per cycle from silhouette support (DoorFitter::estimate_phi)
+        // Report leaf angle and provenance together in the UI.
+        t.phi = st.phi;                 // DoorState::phi — belief leaf angle (LeafPose has no phi)
+        t.phi_fitted = true;            // estimated per cycle from LiDAR doorway rays (DoorFit::estimate_phi)
         if (not best.has_value() or t.range_m < best->range_m)
             best = std::move(t);
     }
@@ -224,14 +220,10 @@ rc::door::InteractionState SpecificWorker::compute_interaction_state(const rc::D
         // curve AND an armed anticipation, marginalising over N(phi_est, sigma) would report the door
         // wide open because we ASKED for it to be, satisfy the `open` contract's own completion
         // predicate, and return Satisfied for a leaf that may not have moved. p_open_known then stays
-        // false, write_interaction_state publishes the neutral 0, and `open` can only complete on a real
-        // observation — or time out, which is the honest outcome when nobody ever saw the door open.
-        // ★NO CURVE THIS CYCLE IS THE NORMAL CASE AT THE MOMENT IT MATTERS, which is why this branch is
-        // not a fallback but part of the design. estimate_phi() clears phi_curve and refills it only from
-        // a fresh mask — and this agent's own config records that the ADE20K posterior over a plainly
-        // visible closed door collapses 0.995 → 0.048 as the robot CLOSES on it. So the door stops being
-        // segmented exactly when the robot is in the actuation zone: read off the curve alone, `open`
-        // would vanish at the only range from which it can be taken.
+        // false, write_interaction_state publishes kUnmeasured (-1.0f), and `open` can only complete on
+        // a real observation — or time out.
+        // When estimate_phi() has no LiDAR phi_curve this cycle and no command is in flight, fall back
+        // to marginalising P(passable) over N(phi_est, phi_sigma_rad).
         // What stands in is the BELIEF about the angle, which is maintained across cycles: phi_est is a
         // rate-limited posterior mean carrying estimate_phi's own persistence prior. Its width is not
         // tracked, so it is supplied (phi_sigma_rad) and the SAME passability question is asked under a
@@ -284,13 +276,10 @@ rc::door::InteractionState SpecificWorker::compute_interaction_state(const rc::D
                          + radial.y() * radial.y() * inst.chain_cov_yy;
     const float sigma    = std::sqrt(var_door
                                      + std::max(var_pose, pg.pose_sigma_floor_m * pg.pose_sigma_floor_m));
-    // ★THE ACTUATION ZONE IS A BAND. Near edge = the leaf's own swept arc: a door hinged on the aperture
-    // edge reaches a full aperture-width out from the wall plane at 90 degrees, and since `LeafState::swing`
-    // is NEVER FITTED (door_fitter sets it from config and it stays there) we cannot claim it opens away
-    // from us. A robot inside that arc is struck by the door it just asked to be opened. Far edge = beyond
-    // it a request is not unambiguously about THIS door. Both edges are physical; the old disc modelled
-    // only the far one, so `open` stayed on offer right up against the leaf — failing toward the danger.
-    const float d_arc = rc::door::safe_standoff(ap.w, pg);   // the FULL swept arc: the leaf surely swings toward the robot
+    // Actuation zone is a band: near edge starts from the full swept arc d_arc and is then weighted
+    // below using fitted swing_llr (leaf_into_room_prob / swing_weighted_arc); far edge is
+    // actuation_reach_m.
+    const float d_arc = rc::door::safe_standoff(ap.w, pg);   // full swept arc (upper bound when leaf swings toward robot)
     // The leaf's side as the node publishes it (door_leaf_memory.h): the same probabilities the memory stores.
     {
         const bool swing_same_ = not inst.swing_llr_ref.has_value() or (*inst.swing_llr_ref > 0.f) == (inst.leaf.swing > 0.f);
@@ -377,7 +366,7 @@ rc::door::InteractionState SpecificWorker::compute_interaction_state(const rc::D
 
     // ── crossing progress, signed against the side latched when the claim was made ───────────────
     // "Crossed" is a CHANGE of side, not a position, so it is only defined while a claim is outstanding.
-    // Outside one it stays 0 and unknown, and write_interaction_state publishes the neutral 0.
+    // Outside a claim it stays 0 and unknown, and write_interaction_state publishes kUnmeasuredSigned (-2.0f).
     if (std::isfinite(inst.cross_side0))
     {
         const float sgn = inst.cross_side0 < 0.0f ? -1.0f : +1.0f;
@@ -538,13 +527,10 @@ void SpecificWorker::step_pragmatic_affordances(rc::DoorInstance& inst)
                       or inst.aff_cross.is_offered() or inst.aff_close.is_offered();
 
     // ── approach ─────────────────────────────────────────────────────────────────────────────────
-    // ★UNCONDITIONAL (p = 1) for a located door: a door can always be walked up to. What falls away as
-    // the robot arrives is its VALUE, not its availability — approaching a door you are already at is
-    // worth nothing, and saying so as a value rather than as a withdrawal is what stops the
-    // complete→re-offer→complete ping-pong a preconditioned version would produce at the doorway. Its
-    // completion predicate is door_reach_prob. For a door believed SHUT that is the band, i.e. `open`'s own
-    // precondition, so "approach succeeded" and "open became possible" are one measurement; for a door
-    // believed OPEN the leaf's arc no longer matters and anywhere within reach counts (InteractionState::p_reach).
+    // Availability o.p is approach_offer_prob(choice, free_choice) * P(exists) (or unrefused share
+    // alone when restored_unseen, where P(exists) enters o.value instead). Value is
+    // value_approach * choice.p_complete_live (no 1 - P(reach) decay). Completion predicate is
+    // door_reach_prob (band when shut; within reach when open).
     {
         rc::pragmatic::Offer o;
         o.known = located;
@@ -632,10 +618,8 @@ void SpecificWorker::step_pragmatic_affordances(rc::DoorInstance& inst)
     }
 
     // ── open ─────────────────────────────────────────────────────────────────────────────────────
-    // Possible when the robot is believed to be IN the actuation zone AND the aperture is believed NOT
-    // passable. Both halves are needed: offering "open" from across the room is a request the consumer
-    // would have to chain by itself, and offering it for a door already standing open is asking for a
-    // no-op. The product is the joint probability under the two independent beliefs — no gate on either.
+    // Offer probability is availability P(shut) * P(exists) = clamp(1 - p_open_reported, 0, 1) * P(exists);
+    // robot actuation-band position is enforced separately by the contract's `pre:` clause.
     {
         rc::pragmatic::Offer o;
         o.known = located and st.p_open_known and not cfg_.door_control_endpoint.empty();

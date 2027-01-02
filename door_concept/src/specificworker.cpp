@@ -1057,7 +1057,7 @@ void SpecificWorker::del_node_slot(std::uint64_t id)
     {
         if (inst.affordance.node_id() == id)
             inst.affordance.on_node_deleted(id);
-        // The three pragmatic siblings, same reason: a node deleted by anybody else (the startup sweep,
+        // The four pragmatic siblings, same reason: a node deleted by anybody else (the startup sweep,
         // an operator, the LTSM let-go rule) must leave this agent believing it is absent, or update()
         // keeps refreshing an id that is gone and the affordance is never re-offered.
         inst.aff_approach.on_node_deleted(id);

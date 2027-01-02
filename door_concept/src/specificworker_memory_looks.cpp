@@ -732,10 +732,8 @@ void SpecificWorker::step_remembered_looks()
     }
 }
 
-// ONE-MODEL: the per-wall rates and the room's door-count prior are learned from the rooms LTSM remembers (in the shared graph),
-// the current room's own memory twin left out. On a room entry and then at most once a second (a slow read: it walks the graph's
-// room/wall/object nodes). The current room is excluded by its room_id (the memory twin carries the live room's room_id); a fresh
-// room LTSM has not recognised has no twin yet, so nothing is excluded.
+// One-model: learn per-wall rates and room door-count prior from LTSM's remembered rooms in the
+// shared graph (excluding the current room's memory twin by room_id). Runs on room entry only.
 void SpecificWorker::refresh_remembered_rooms()
 {
     // Run on room entry only (walking room/wall/object nodes on the compute thread).

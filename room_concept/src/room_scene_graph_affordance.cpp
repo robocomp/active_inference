@@ -154,9 +154,10 @@ void RoomSceneGraph::dsr_update_affordance(const rc::RoomConcept::UpdateResult& 
         // the look SUCCEEDED. A contract that ran to timeout arrives at the standpoint and completes
         // identically, and refreshing on it lets an attempt that observed NOTHING switch the
         // exploration drive back off.
-        // ★ IT DOES NOT STEER THE ROBOT. Which cell comes next is the visit grid's job
-        // (mark_target_finished → IoR), which de-prioritises the just-attempted cell on BOTH outcomes
-        // by design — otherwise the planner re-proposes the cell the robot is standing on — and lets
+        // ★ IT DOES NOT STEER THE ROBOT. Which cell comes next is the attempt suppressor's job
+        // (mark_target_finished → note_attempt), which de-prioritises the just-attempted cell on BOTH
+        // outcomes without touching visit-grid neglect — otherwise the planner re-proposes the cell
+        // the robot is standing on — and lets
         // it back in after ior_decay_time either way. Do not read this gate as "go back and retry
         // there"; it only keeps the drive alive instead of having it reset by a failure.
         // clear_target() runs either way — the affordance is over regardless of how it ended, and
@@ -179,9 +180,9 @@ void RoomSceneGraph::dsr_update_affordance(const rc::RoomConcept::UpdateResult& 
         // ★ A REFUSAL MUST CHANGE THE NEXT CHOICE, or it is only a label. The consumer refuses when it
         // was ALREADY standing on the proposed standpoint — no approach, nothing observed — and if we
         // merely clear the target, the same cell wins the next selection and the pair loops: offer,
-        // instant refusal, offer. mark_target_finished() is the operator that exists for this: it
-        // stamps the cell into the visit grid so its neglect drops to ~0 and recovers over
-        // ior_decay_time, so the cell is de-prioritised for a while and then genuinely retried.
+        // instant refusal, offer. mark_target_finished() records the attempt via note_attempt(pos)
+        // (leaving visit-grid neglect untouched), suppressing immediate re-selection while the
+        // attempt penalty decays so the cell can be retried later.
         // ★No blacklist and no threshold: a cell refused only because the robot happened to be parked
         // on it comes back into play on its own once the robot has moved on.
         // Guard de-prioritisation on knowing armed_tx_/armed_ty_ (never on pub_ok_, which is false whenever
@@ -556,10 +557,9 @@ bool RoomSceneGraph::break_execution_stall(const Eigen::Vector2f& robot_pos)
     if (idle_s < params_->EXEC_STALL_TIMEOUT_S)
         return false;
 
-    // Give up on this target: release the controller's claim and fold the failure into the visit
-    // grid, so the neglect drive that chose this cell reads ~0 there and the next selection goes
-    // somewhere else. The cell is NOT blacklisted — its neglect recovers over IorDecayTime, so a
-    // target that was only transiently blocked is retried later on its own.
+    // Give up on this target: release the controller's claim and record the attempt via
+    // mark_target_finished() -> note_attempt(pos) (without modifying visit-grid neglect), so the
+    // cell is temporarily suppressed and retried later once the attempt penalty decays.
     const bool released = affordance_manager_.release_execution_claim(G_);
     qWarning() << "[planner] afford_room target (" << target_opt->position.x() << ","
                << target_opt->position.y() << ") abandoned: no approach progress for"

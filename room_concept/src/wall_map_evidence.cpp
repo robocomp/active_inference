@@ -514,13 +514,9 @@ namespace rc::wallmap
     // the explorer goes where the map is uncertain. That is the entire mechanism: the proposal was
     // judged on a grid that could not settle it, and the verdict is passed on one that can.
     //
-    // The comparison is not perfectly fair and it is worth being explicit about how. The challenger
-    // has had the window to evolve — splices, births, deaths — while the snapshot is frozen at the
-    // moment of the proposal, so a challenger is judged in its improved form against an incumbent
-    // in its original one. Running both maps forward would fix that and cost twice the compute for
-    // a difference that is second order over tens of frames: wall refinement in that window is
-    // sub-centimetre against an 8 cm cell, and structural moves the challenger earned are mostly
-    // ones the incumbent would have earned too.
+    // Both incumbent and challenger are scored as their frozen proposal-time outlines
+    // (trial_.inc_verts vs trial_.cha_verts) on the current grid, with proposal-time non-grid
+    // energy terms held fixed.
     void WallMap::resolve_trial()
     {
         if (not trial_.open) return;

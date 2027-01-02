@@ -88,8 +88,8 @@ namespace rc::wallmap
         }
         // Snap each contour edge to the best evidence line (walls first, then candidates; the
         // Manhattan prior enters through classify()). Unmatched long runs create new walls from the
-        // contour itself, with weak info — the contour sits half a cell inside the true wall, which
-        // the point factors then pull out.
+        // contour itself with weak info, offset outward by 1.5 cells (dilated free space runs inside
+        // the wall), which the point factors then refine.
         std::vector<std::uint64_t> new_order;
         std::vector<Eigen::Vector2f> starts;   // edge-start per new_order entry (junction anchors)
         std::vector<WallLandmark> created;

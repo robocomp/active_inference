@@ -773,3 +773,24 @@ Original line 3958:
         // new origin: old point of a new cell centre p' is R(rot) p' + c.
 ```
 
+
+## `WallMap::resolve_trial` (comment corrected 2027-01-02: it no longer described the code)
+
+```cpp
+    // The comparison is not perfectly fair and it is worth being explicit about how. The challenger
+    // has had the window to evolve — splices, births, deaths — while the snapshot is frozen at the
+    // moment of the proposal, so a challenger is judged in its improved form against an incumbent
+    // in its original one. Running both maps forward would fix that and cost twice the compute for
+    // a difference that is second order over tens of frames: wall refinement in that window is
+    // sub-centimetre against an 8 cm cell, and structural moves the challenger earned are mostly
+    // ones the incumbent would have earned too.
+```
+
+## `WallMap::re_derive` (comment corrected 2027-01-02: it no longer described the code)
+
+```cpp
+        // Snap each contour edge to the best evidence line (walls first, then candidates; the
+        // Manhattan prior enters through classify()). Unmatched long runs create new walls from the
+        // contour itself, with weak info — the contour sits half a cell inside the true wall, which
+        // the point factors then pull out.
+```

@@ -136,11 +136,8 @@ void SpecificWorker::refresh_door_actuation_ui()
         door_act_state_->setText(QString::fromStdString(c.available ? "ready" : c.note));
 }
 
-// Build the per-instance BELIEF snapshot (pose state, Σ, the 4-mode yaw posterior, scalar gauges) and push
-// it to the bottom panel, throttled to ~5 Hz (a full card rebuild every compute cycle would waste the GUI
-// thread). The door has no EvidenceMonitor to share a tick with, so the gate lives here. Main-thread.
-// Section 1: push this cycle's evidence-pipeline counters, then (same tick, same data) the belief
-// inspector — so the two sections can never show different cycles. Throttled to ~5 Hz.
+// Push this cycle's evidence-pipeline counters to evidence_monitor_ and (same ~5 Hz tick, same data)
+// the per-instance belief snapshot (state, Σ, scalar gauges) to belief_inspector_. Main-thread.
 void SpecificWorker::refresh_evidence_monitor()
 {
     if (not evidence_monitor_)
