@@ -21,8 +21,6 @@
 namespace rc
 {
 
-// (point_in_polygon moved to common/standpoint/standpoint_oracle.h with the rasterisation, K3)
-
 void GridPlanner::rebuild_offsets()
 {
     // Only recompute when the geometry that determines coverage actually changed — this is per-heading
@@ -36,23 +34,12 @@ void GridPlanner::rebuild_offsets()
     offsets_legacy_.assign(kHeadings, {});
     for (int h = 0; h < kHeadings; ++h)
     {
-        // ── HEADING INDEX h IS A YAW, AND THE FOOTPRINT'S OWN THETA IS NOT ───────────────────────
-        // h means "travelling in direction (DX[h], DY[h])", i.e. a room YAW: forward = +x at h = 0.
-        // Every caller agrees — pose_free is handed target.yaw_rad and robot theta + pi/2, and plan()'s
-        // move table is (cos, sin) of this same angle. RobotFootprint's theta is a DIFFERENT quantity:
-        // its forward axis is +y, so a yaw becomes a footprint theta only after a quarter turn. That is
-        // the entire reason support_radius_yaw() exists, and this line is where it was missing.
-        // ★WHAT IT COST. The body is 0.2716 m half-width laterally and 0.2300 m half-length. Rotated
-        // 90 deg from its direction of travel, the planner modelled it 4.2 cm too NARROW across the
-        // track — where a corridor closes — and 4.2 cm too LONG along it, where a standoff or a pocket
-        // does. At the configured 0.05 m margin that left 8.4 mm of genuine standoff sideways instead
-        // of 50, which is the difference between a comfortable pass and a scrape. Silent, because the
-        // hull is nearly symmetric and nothing ever throws.
+        // Heading index h is a room yaw (forward = +x at h = 0), whereas RobotFootprint's theta
+        // uses +y forward (quarter turn difference). Use cell_offsets_yaw() so the footprint faces
+        // along the direction of travel rather than 90 deg across it.
         const float yaw = 2.0f * static_cast<float>(M_PI) * h / kHeadings;
-        offsets_[h] = footprint.cell_offsets_yaw(cell_, yaw);   // = rc::standpoint::body_offsets (the oracle's) at this margin
-        // MIGRATION MONITOR — see orientation_census() / pose_free_legacy(). The pre-correction
-        // rasterisation, kept ONLY so the change can be measured against the world the robot is
-        // actually in rather than argued about. Delete both, and the census, once it is trusted.
+        offsets_[h] = footprint.cell_offsets_yaw(cell_, yaw);   // matches rc::standpoint::body_offsets at this margin
+        // Migration monitor (orientation_census / pose_free_legacy): transposed rasterisation kept for comparison.
         offsets_legacy_[h] = footprint.cell_offsets(cell_, yaw);
     }
     offsets_cell_ = cell_;
@@ -73,7 +60,7 @@ bool GridPlanner::cell_free_legacy(int ix, int iy, int h) const
 { return cell_free_in(offsets_legacy_, ix, iy, h); }
 
 int GridPlanner::heading_bucket(float yaw) const
-{ return rc::standpoint::heading_bucket(yaw); }   // K3: one quantisation, shared with the oracle
+{ return rc::standpoint::heading_bucket(yaw); }   // shared quantisation with standpoint_oracle
 
 bool GridPlanner::pose_free_legacy(const Eigen::Vector2f& pos_room, float yaw) const
 {
@@ -106,7 +93,7 @@ GridPlanner::OrientationCensus GridPlanner::orientation_census() const
 
 bool GridPlanner::inside_room_or_passage(const std::vector<Eigen::Vector2f>& room_polygon, const Eigen::Vector2f& p) const
 {
-    return rc::standpoint::inside_room_or_passage(room_polygon, passages_, p);   // K3: the oracle's, the one set_world rasterises with
+    return rc::standpoint::inside_room_or_passage(room_polygon, passages_, p);   // matches set_world rasterisation
 }
 
 void GridPlanner::set_world(const std::vector<Eigen::Vector2f>& room_polygon,
@@ -154,22 +141,15 @@ void GridPlanner::set_world(const std::vector<Eigen::Vector2f>& room_polygon,
     live_only_.clear();
     if (room_polygon.size() < 3) { w_ = h_ = 0; occ_.clear(); occ_nocells_.clear(); src_squares_.clear(); dist_.clear(); return; }
 
-    // ── K3 (2026-11-26): THE RASTERISATION IS THE SHARED ORACLE'S (common/standpoint/standpoint_oracle.h rasterise) ─────────
-    // Moved there unchanged, so an agent offering a standpoint builds the SAME occupancy from the same inputs; the rules it applies
-    // are the ones documented here before the move:
-    //  · OUTSIDE the room (and every passage) is occupied — walls need no separate representation and cannot be accidentally
-    //    omitted. A margin of one circumscribed radius (+ margin + one cell) pads the lattice so a body near the boundary is
-    //    representable.
-    //  · ...UNLESS the polygon is unusable (it marks >= 95 % of the lattice outside: live, 27018 of 27018 cells once), in which
-    //    case the mask is DISCARDED and planning continues on the obstacle set alone — loud, a degraded mode (below).
-    //  · Obstacles at TRUE extent — no inflation; a cell counts if its centre is inside. Sub-cell slivers are missed by design at
-    //    this resolution, which is why the safety margin exists and why it is ONE number rather than a per-stage guess.
-    //  · RESIDUAL'S OCCUPANCY, MARKED DIRECTLY: a HARD residual cell marks every planner cell its square touches (rounding
-    //    OUTWARD); a SOFT one (finite OccupiedCells::risk_nats, 2026-10-19 try96 leg 3) adds its nats to the one planner cell
-    //    holding its centre and never touches occ_ — so it can raise what a route costs but never disconnect the map (a thin
-    //    weakly-evidenced curtain of latched cells once sealed the robot off from a door approach). Live-hard cells (Task 3c fix
-    //    round 1) are marked after the persistent ones, so a planner cell is "live only" exactly when nothing persistent is there.
-    //  · occ_nocells_ = everything but the residual stamp, and src_squares_ the hard cells' true squares, for the sweep.
+    // Rasterise using the shared standpoint oracle (common/standpoint/standpoint_oracle.h) so the
+    // planner and standpoint producers build identical occupancy from the same inputs:
+    //  - Outside the room (and passages) is occupied, padded by circumscribed_radius + safety_margin + cell.
+    //  - If the room polygon marks >= 95% of the lattice outside, discard the room mask and plan on
+    //    obstacles only (degraded mode, logged below).
+    //  - Obstacles are rasterised at true extent (no inflation; safety_margin_m is the single margin).
+    //  - Hard residual cells mark every planner cell they touch; soft residual cells (finite risk_nats)
+    //    add cost to risk_ without marking occ_. Live-hard cells are marked after persistent cells.
+    //  - occ_nocells_ holds everything except residual cells; src_squares_ holds hard residual cell squares.
     const float pad = footprint.circumscribed_radius() + params.safety_margin_m + cell_;
     {
         rc::standpoint::Raster r = rc::standpoint::rasterise(room_polygon, passages_, obstacles, cells, cell_, pad, objects);
@@ -269,8 +249,7 @@ float GridPlanner::body_risk_at(const Eigen::Vector2f& pos_room, bool include_ex
 bool GridPlanner::cell_free_persistent(int ix, int iy, int h) const
 { return rc::standpoint::body_free(raster_view(), offsets_, ix, iy, h, /*persistent_only=*/true); }
 
-// K3 (2026-11-26): -log P(the body fits) is the SHARED oracle's kernel (common/standpoint/standpoint_oracle.h), run on this
-// planner's own raster — the object agents' p_stand calls the same function on the same rasterisation of their inputs.
+// -log P(body fits) via the shared standpoint oracle kernel (common/standpoint/standpoint_oracle.h).
 float GridPlanner::fit_nats_some_heading(const Eigen::Vector2f& pos_room, bool persistent_only) const
 {
     const_cast<GridPlanner*>(this)->rebuild_offsets();
@@ -495,8 +474,8 @@ bool GridPlanner::cell_free(int ix, int iy, int h) const
         // exact shortcut (see rebuild_offsets): the nearest occupied cell is beyond the footprint's reach, and the footprint
         // is wholly inside the grid -> no covered cell is occupied or off the map, at any heading. Equal to the walk below.
         const int r = offsets_reach_cells_;
-        // compared in squared CELLS (integers, exact in float) — not metres, where a sqrt/hypot ulp at exact equality could
-        // call free a cell whose nearest occupied cell sits exactly at the reach (Fable round 2)
+        // Compare in squared cells (exact integer-valued floats) rather than metres so sqrt/hypot
+        // rounding at exact equality cannot mark a cell free when an occupied cell sits at the reach.
         const bool far = dist_valid_ and dist2_cells_.size() == static_cast<std::size_t>(w_) * static_cast<std::size_t>(h_)
                          and dist2_cells_[static_cast<std::size_t>(idx(ix, iy))] > static_cast<float>(offsets_reach2_cells_)
                          and ix - r >= 0 and iy - r >= 0 and ix + r < w_ and iy + r < h_;
@@ -658,11 +637,9 @@ float GridPlanner::body_cell_overlap_m2(const Eigen::Vector2f& pos_room, float y
 
 GridPlanner::TurnBlock GridPlanner::why_cannot_sweep(const Eigen::Vector2f& pos_room, float yaw_from, float yaw_to) const
 {
-    // ★ EXACT GEOMETRY (fix round 2, owner ruling): the swept body — the footprint polygon itself, bare hull, no margin —
-    //   must not INTERSECT an occupied cell's square at any yaw of the arc. The 8-bucket rasterisation (+ safety margin) answers
-    //   "does the planner's inflated, quantised body collide", which refused turns the real body makes freely.
-    //   A cell the body ALREADY overlaps at the start yaw is forgiven only while the overlap AREA does not grow (the body is
-    //   evidently there; pressing deeper is a collision).
+    // Exact sweep geometry: the bare footprint polygon (no safety margin) must not intersect any
+    // occupied cell square along the yaw arc. Cells already overlapped at yaw_from are allowed only
+    // while the overlap area does not grow.
     TurnBlock b;
     int ix, iy;
     if (not world_to_cell(pos_room, ix, iy)) { b.blocked = true; b.off_map = true; return b; }
@@ -895,13 +872,9 @@ std::optional<std::vector<Eigen::Vector2f>> GridPlanner::plan(const Eigen::Vecto
         if (not params.allow_start_in_collision)
         { last_failure_ = "start is not footprint-feasible"; return std::nullopt; }
         int ex = -1, ey = -1;
-        // ★ PREFER A WAY OUT FROM WHICH THE GOAL IS REACHABLE (objects_eps1 leg 2, 2026-11-20). The nearest feasible cell
-        //   can lie in a pocket the belief has sealed — the body overlaps residual cells on both sides of it — and then
-        //   every plan from here fails "not connected" although the robot drove in through that very matter. So first look,
-        //   within the body's reach, for a feasible cell that REACHES the goal, stepping only through free cells and
-        //   residual-only cells (the evidence the robot's own presence contradicts) — never through the room mask or an
-        //   obstacle polygon. The reach is the circumscribed radius: the matter the body overlaps lies within it, and a pose
-        //   just past that matter is within one more body radius of it. Nothing found → the nearest feasible cell, as before.
+        // Prefer an escape cell within 2 * circumscribed_radius from which the goal is reachable,
+        // stepping only through free or residual-only cells (never through the room mask or hard
+        // obstacle polygons). Fall back to the nearest footprint-feasible cell if none is found.
         {
             constexpr int DXr[kHeadings] = {1, 1, 0, -1, -1, -1, 0, 1};
             constexpr int DYr[kHeadings] = {0, 1, 1, 1, 0, -1, -1, -1};
@@ -993,12 +966,8 @@ std::optional<std::vector<Eigen::Vector2f>> GridPlanner::plan(const Eigen::Vecto
     const float clearance_w = std::max(0.f, params.clearance_weight);
     const float clearance_d = std::max(0.01f, params.clearance_pref_m);
     if (clearance_w > 0.f) build_distance_field();
-    // ── REACHABILITY FIRST (exact, cheap) ─────────────────────────────────────────────────────────────
-    // A move from ANY heading at a cell to (n, d) needs only cell_free(n, d), d = the move's direction. So the cells
-    // the lattice reaches are exactly those a flood fill reaches with that rule — one pass over cells instead of over
-    // (cell, heading) states with a priority queue. When the goal is not among them, A* would exhaust the whole
-    // lattice to say so (measured, controller/tests mock: 130-270 ms per "no route" plan while a person blocked the
-    // only doorway). Same verdict, same failure class; A* runs unchanged when the goal is reachable.
+    // Reachability pre-check: entering (n, d) depends only on cell_free(n, d), so a cell-level flood
+    // fill decides exact connectivity cheaply before running A* over (cell, heading) states.
     {
         std::vector<std::uint8_t> reach(static_cast<std::size_t>(n_cells), 0);
         std::vector<int> stack{idx(sx, sy)};
@@ -1029,8 +998,7 @@ std::optional<std::vector<Eigen::Vector2f>> GridPlanner::plan(const Eigen::Vecto
     // world carries none, so the common case pays nothing for the footprint sum.
     const float risk_w = std::max(0.f, params.residual_risk_weight);
     const bool  priced = risk_w > 0.f and not risk_.empty();
-    // CS1: state_risk is a pure function of (cell, heading) in this world, and A* relaxes each state from up to 8 neighbours — so it is
-    // evaluated once per state and remembered for this plan() (nats are >= 0: -1 marks "not yet"). Same values, ~1/8 of the kernel calls.
+    // Memoize state_risk per (cell, heading) for this plan() call (risk >= 0; -1 = uncomputed).
     std::vector<float> risk_memo(priced ? static_cast<std::size_t>(n_states) : 0, -1.f);
     const auto state_risk_memo = [&](int cx, int cy, int hh) -> float
     {
@@ -1290,33 +1258,14 @@ bool GridPlanner::self_test()
               "a reachable goal must come back bit-identical, not snapped to a cell centre");
     }
 
-    // (7) FEASIBLE AT BOTH ENDS, IMPOSSIBLE IN THE MIDDLE — the failure the arrival path cannot see.
-    // A standpoint is verified at ONE heading; the terminal rotation sweeps the whole arc. The Shadow
-    // hull measures 0.568 m across (the two drive wheels, x = ±0.284) and 0.460 m along, so lying in a corridor it needs
-    // 0.568 m. (The OLD four-mecanum hull swept a span that PEAKED between planner buckets, 0.615 m near 30 deg against 0.543
-    // m at the ends, so a slot between the two admitted the robot pointing along it and trapped it part-way round.)
-    // ★2026-10-20: the body is now mesh ∪ the TWO drive wheels. Its exact swept span still peaks (0.602 m near 70 deg
-    // measured off the hull), but pose_free() quantises to the planner's 45-degree buckets, where the width is 0.568 at 0
-    // and 0.5684 at 45 deg: the grid cannot tell the peak from the ends, so NO slot admits the ends and refuses the middle at
-    // yaw 0. COVERAGE LOST: this test no longer checks 'both ends fit, a mid-arc PEAK between buckets refuses'. It checks the
-    // plain guarantee instead (ends at yaw ±90 fit the 0.460 m length; the turn is refused because the arc passes the
-    // 0.568 m width), slot 0.51 m, and test (8)'s 0.52 m. The between-bucket peak is NOT covered by any test now.
-    // ★THE NUMBERS HERE WERE RESTATED WITH THE YAW CORRECTION, and the old ones are worth recording
-    // because they were wrong twice over: they read "0.46 x 0.65 body, diagonal 0.796 m", which is the
-    // INSCRIBED and CIRCUMSCRIBED diameters treated as though they were the body's sides. The slot they
-    // produced (0.75 m) only trapped the robot because the 0.10 m raster was inflating everything by two
-    // cells — so the test was passing on rasterisation error, against a body that was itself rotated 90
-    // degrees. Both are fixed: the true hull, and a cell fine enough that the assertion is about the
-    // body rather than about the grid.
+    // (7) Feasible at both ends, blocked in the middle of a terminal rotation: ends at yaw ±90 fit
+    // the 0.460 m length, while turning presents the 0.568 m width across the 0.51 m slot. Note: with
+    // the two-wheel hull and 45-deg heading buckets, a between-bucket width peak is not covered here.
     {
         GridPlanner p; p.params.safety_margin_m = 0.f;
-        p.params.cell_size_m = 0.01f;   // the trapping window is 7 cm wide; the raster must not fill it
+        p.params.cell_size_m = 0.01f;   // fine cell so the raster does not mask the 7 cm trapping window
         const std::vector<Eigen::Vector2f> room{{0.f, 0.f}, {3.f, 0.f}, {3.f, 3.f}, {0.f, 3.f}};
-        // A 0.51 m slot running along x at y = 1.5: wider than the body's LENGTH (0.460, the robot pointing along the slot),
-        // narrower than its width (0.568) which turning round must present on the way. ★2026-10-20: the old trap
-        // (ends at yaw 0, a mid-arc PEAK between planner buckets) cannot be built with the two-wheel hull: at the
-        // planner's 45-degree buckets it is 0.568 at 0 and 0.568 at 45, so no slot separates them. A body that cannot
-        // turn in a slot narrower than its width is the same guarantee, stated at the ends the robot really drives.
+        // A 0.51 m slot along x at y = 1.5: wider than the 0.460 m length, narrower than the 0.568 m width.
         p.set_world(room, {{{0.f, 0.f}, {3.f, 0.f}, {3.f, 1.245f}, {0.f, 1.245f}},
                            {{0.f, 1.755f}, {3.f, 1.755f}, {3.f, 3.f}, {0.f, 3.f}}});
         const Eigen::Vector2f spot{1.5f, 1.5f};
@@ -1339,11 +1288,9 @@ bool GridPlanner::self_test()
     // whole point: with GoalFacingYawEnabled the robot turns in place at the standpoint.
     {
         GridPlanner p; p.params.safety_margin_m = 0.f;
-        // ★2026-10-20: 0.01 m cells (as in (7)). At the default 0.10 m the raster shrinks a wall by up to a cell, and the window
-        // between 'stands' (0.460 + raster) and 'turns' (0.568, wheels) is narrower than a cell for the two-wheel hull.
+        // Use 0.01 m cells so raster quantisation does not collapse the stand-vs-turn gap for the
+        // two-wheel hull (note: coarse-raster inflation is not exercised by this test).
         p.params.cell_size_m = 0.01f;
-        // COVERAGE LOST: the 0.75 m slot at the default raster also exercised coarse-raster inflation; this now runs only at
-        // 0.01 m with a 0.52 m slot (plain 'narrower than the body is wide'), so the raster-inflated path is no longer covered here.
         const std::vector<Eigen::Vector2f> room{{0.f, 0.f}, {6.f, 0.f}, {6.f, 6.f}, {0.f, 6.f}};
         p.set_world(room, {{{0.f, 0.f}, {4.f, 0.f}, {4.f, 2.74f}, {0.f, 2.74f}},
                            {{0.f, 3.26f}, {4.f, 3.26f}, {4.f, 6.f}, {0.f, 6.f}}});
@@ -1467,17 +1414,10 @@ bool GridPlanner::self_test()
               "grow it. Unequal totals mean something is being inflated, not turned");
     }
 
-    // (12) DOOR PASSAGE. The live run of 2026-10-11 (crossing/try4_here, controller_2.log), at its own numbers:
-    // room_1's wall line at y=4.61, door_19's aperture 1.0 m wide, door_concept's cross standpoint (-0.52,5.81)
-    // at yaw 1.56 — 1.2 m past the wall, OUTSIDE the room polygon. Residual carries the open leaf (swung 90°
-    // into room_1 off the hinge jamb) and the far jamb 8 cm inside the corridor: the aperture centre door_concept
-    // remembers (-0.62) and the one its through-pose implies (-0.53) differ by that much.
-    // Three worlds, the live config's cell (0.06 m) and margin (0.05 m):
-    //   (a) the room alone — the standpoint is not in the world at all;
-    //   (b) the corridor of the live run, anchored on the door NODE (the leaf, at (-1.05,5.12)) — the standpoint is
-    //       free and unreachable, which is the "no route: 72335 expansions" the robot held on;
-    //   (c) the corridor door_passage_corridor builds now, along the standpoint's heading — a route exists, and
-    //       every point of it is inside the room or the corridor.
+    // (12) Door passage: wall at y = 4.61, 1.0 m doorway, cross standpoint (-0.52, 5.81) at yaw 1.56
+    // outside the room polygon, with open leaf and far jamb as hard residual cells (cell 0.06 m, margin 0.05 m).
+    // Verifies: (a) room alone is unplannable; (b) leaf-anchored corridor fails; (c) heading-anchored
+    // corridor from door_passage_corridor finds a route staying inside room union corridor.
     {
         const std::vector<Eigen::Vector2f> room1{{-3.f, 0.f}, {2.f, 0.f}, {2.f, 4.61f}, {-3.f, 4.61f}};
         const Eigen::Vector2f robot{-0.5f, 2.0f}, goal{-0.52f, 5.81f}, leaf{-1.05f, 5.12f};

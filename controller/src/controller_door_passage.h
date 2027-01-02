@@ -1,54 +1,31 @@
 #pragma once
 /*
- * controller_door_passage.h — DOOR PASSAGE: take the robot through one door by sequencing door_concept's three
- * pragmatic affordances (2026-10-11, plan room_concept/docs/superpowers/plans/2026-10-11-cross-door-into-adjacent-room.md).
+ * controller_door_passage.h — Sequence door_concept's pragmatic affordances to take the robot through one door:
  *
  *   aff_<door>_approach  →  aff_<door>_open  →  aff_<door>_cross  [→  aff_<door>_close]
  *
- * CLOSE BEHIND (2026-10-18, user): a passage asked for by a single command (chat, the panel, remote_cmd.txt) goes on,
- * once in the new room, to door_concept's `close` — offered while the door is open and the robot clear of its swing —
- * and then hands the base back to the affordances (take_finished() + then_affordances: the caller sets
- * AffordancesOnly). A mission's `cross` stops after Cross as before: its next step owns the base. Where no `close` is
- * ever offered (no door actuator in this world) nothing in the graph tells "not yet" from "never", so the step has a
- * deadline (set_close_wait_ms), stated in the log, like every contract's own timeout_s; a failed close ends it too —
- * leaving a door open is not worth holding the robot for.
+ * Close behind: a single-command passage continues to `close` once in the new room and then hands the base back to
+ * affordances (take_finished() + then_affordances). A mission's `cross` stops after Cross. When `close` is not offered
+ * within set_close_wait_ms (e.g. no door actuator) or fails, the passage still finishes rather than holding the robot.
  *
- * The controller already knows how to execute ONE affordance: claim it, plan to its standpoint, hold it until the
- * producer completes it. What it lacked is a reason to pick these three, in this order, over the explorer's
- * afford_room. This class supplies only that: the name of the affordance the selector may take now
- * (AffordanceManager::set_required_name), advanced when the producer completes the current one with Satisfied.
- * door_concept stays the authority on each step's precondition — "open" is offered when the door is believed shut
- * and within reach, "cross" when it is believed passable — so nothing here judges the door.
+ * This class supplies the required affordance name (AffordanceManager::set_required_name) and advances when the
+ * producer completes the current step with Satisfied. door_concept remains the authority on preconditions; a later
+ * offered step supersedes an earlier one.
  *
- * A LATER step that is offered first wins: a door already open is never offered "open", and the robot may already
- * stand where "approach" would take it. The sequence therefore jumps to the latest offered step whenever the current
- * one is not being executed.
+ * Cross corridor: the cross standpoint lies outside the room polygon and the door node sits across the opening. While
+ * Cross is required, passage() returns a free corridor through the doorway and exempt() names the door node so the
+ * planner ignores it (open-leaf returns still enter as residual cells).
  *
- * THE CROSS STEP NEEDS SPACE THE ROOM DOES NOT HAVE. Its standpoint lies past the doorway, outside the room polygon
- * the planner treats as the world, and the door's own node is a box across the opening. While "cross" is required,
- * passage() returns a corridor through the doorway (door centre → cross standpoint, door-wide) that the grid, the
- * MPPI boundary and the outside-room check accept as free, and exempt() names the door node so it is not an obstacle.
- * Both end when the step ends. The open leaf still reaches the planner as residual LiDAR cells.
+ * Route mode ([DoorPassage] UseRoute): asks the session for one planned route (Out::route, door_route.h):
+ *   Approach — route to P_pre (continuing through P_ap to P_post immediately if the door reads open).
+ *   Open     — at P_pre with the door shut, door_concept's `open` runs via the selector.
+ *   Cross    — route through P_ap to P_post. Reaching P_post writes the crossing fact (`exit`, exit_fact.h) once,
+ *              then holds until room_concept switches the robot's room and ltsm archives the departed room.
+ * The session reports route completion via note_route: Arrived advances, Failed rebuilds once from the current pose,
+ * and a second failure ends the passage with `cross_unreachable`. UseRoute = false runs the affordance chain.
  *
- * ★ ROUTE MODE ([DoorPassage] UseRoute, 2026-10-24, user: "we need a path that goes to a point in front of the door and then
- *   into the other room, so the robot can follow it instead of wandering" / "we have a planner for that"). The chain above
- *   lets the local policy re-decide every step's goal — live, the approach standpoint was handed back by a bed, re-sited
- *   sideways, and the robot drifted into the wrong arm of an L-shaped room. In route mode the passage asks the session for
- *   ONE planned route (Out::route, built by RouteFollower over the grid planner, door_route.h): door_concept's approach
- *   target (a vantage on the door axis) and, once the door reads open, the aperture and the cross target just past it.
- *     Approach  the route to P_pre (through P_ap to P_post at once if the door already reads open)
- *     Open      at P_pre with the door shut: door_concept's `open` runs as in the chain (the selector takes it)
- *     Cross     the route on through P_ap to P_post. P_post reached = the body is THROUGH (the controller's own
- *               measurement, on the perceived opening): it writes the crossing fact (`exit`, common/room_transition/
- *               exit_fact.h, spec Revision 3) ONCE, then holds until room_concept has switched the robot's room and ltsm
- *               has archived the room left (`current` = that room) — DONE. Nothing else ends a cross: no room-switch
- *               guess, no "rooms this door leads to" filter, no re-reading of the door's state mid-cross (a door that
- *               really is shut blocks the route, and a route that fails twice ends the passage, as for any route).
- *   The session reports the route's end (note_route): Arrived advances, Failed rebuilds ONCE from the current pose (a new
- *   leg key), and a second failure ends the passage failed with `cross_unreachable`. UseRoute = false is the chain, unchanged.
- *
- * Header-only; no Qt. Driven from the control thread (update() before the selector runs); start/stop may come from
- * the GUI thread, hence the mutex.
+ * Header-only; no Qt. Driven from the control thread (update() before selector); start/stop may be called from the
+ * GUI thread, guarded by m_.
  */
 
 #include "../../common/room_transition/exit_fact.h"
@@ -73,8 +50,8 @@
 #include "../../common/affordance_protocol/affordance_protocol.h"
 #include "../../common/world_query/door_query.h"
 #include "door_passage_corridor.h"
-#include "controller_anchor_servo.h"   // rc::anchor_cross_end (Task 12 Fix E)
-#include "chained_action.h"            // rc::chain::NextGoal (spec 2026-11-02 chained actions)
+#include "controller_anchor_servo.h"   // rc::anchor_cross_end
+#include "chained_action.h"            // rc::chain::NextGoal
 
 namespace rc
 {
@@ -82,8 +59,7 @@ namespace rc
 class DoorPassage
 {
 public:
-    // Look (Live fix 3): the epistemic look at a REMEMBERED door that is not in the graph (door_concept's
-    // `aff_door_look_<door>`, door_look.h) — the passage's first step until the door is re-born.
+    // Look: epistemic look at a remembered door absent from the graph (`aff_door_look_<door>`) until it reappears.
     enum class Step { Idle, Look, Approach, Open, Cross, Close, Done };
 
     /// Begin a passage through `door` (the door node's name, e.g. "door_1"). `stop_after` = the last step to run:
@@ -149,8 +125,7 @@ public:
         std::scoped_lock lk(m_);
         return step_ == Step::Look or step_ == Step::Approach or step_ == Step::Open or step_ == Step::Cross or step_ == Step::Close;
     }
-    /// Live fix 3: is the epistemic look at a remembered-but-absent `door` on offer (or being executed)? Then a passage can
-    /// start with it (start(..., look_first = true)) instead of failing "not in the graph".
+    /// True if the epistemic look at an absent remembered `door` is offered or executing (allows start(..., look_first = true)).
     [[nodiscard]] static bool look_available(DSR::DSRGraph& G, const std::string& door)
     {
         const State st = state_of(G, look_name(door));
@@ -171,15 +146,10 @@ public:
         std::scoped_lock lk(m_);
         return std::exchange(finished_, false);
     }
-    /// A mission's `close <door>` (2026-11-01, user: the PLAN triggers the close affordance, not the passage): the Close step
-    /// alone — no approach, no cross. Done when door_concept completes `close`; FAILED (last_outcome "door_left_open" or the
-    /// close's own outcome) when it ends otherwise or is not offered within close_wait_ms_ — the plan decides what follows.
-    ///
-    /// CLOSE ON THE WAY (spec 2026-11-02 chained actions, user decision 1): with `next` (the next step's first standpoint) the
-    /// close is CHAINED — the passage claims nothing for the selector to drive to (`required` empty) and asks the session, through
-    /// Out::chain_close, to publish the claim on the affordance WHILE the robot follows its route to `next`. door_concept serves
-    /// the claim the moment its own precondition P(clear of the swing) holds; the step is judged by the door's state as always.
-    /// Without `next`: the old close (drive to door_concept's standpoint, which faces the door just crossed).
+    /// Mission `close <door>`: runs the Close step alone (no approach or cross). Done when door_concept completes `close`;
+    /// FAILED (last_outcome "door_left_open" or the close's own outcome) if it ends otherwise or is unoffered past close_wait_ms_.
+    /// With `next`, the close is chained: `required` stays empty and Out::chain_close asks the session to claim `close`
+    /// while driving toward `next`. Without `next`, drives to door_concept's close standpoint.
     void start_close(std::string door, std::optional<chain::NextGoal> next = std::nullopt)
     {
         std::scoped_lock lk(m_);
@@ -201,9 +171,8 @@ public:
         step_state_.clear();
         last_event_ = std::format("[door-passage] {}: close — claiming {}", door_, name_of(Step::Close));
     }
-    /// The mission's look-ahead of ONE step (spec 2026-11-02): the next step's first standpoint in the current room's frame, or
-    /// nullopt (unknown / unresolvable -> every step behaves as before). May be (re)set while the step runs; a built route is a
-    /// commitment and is not rebuilt for it.
+    /// One-step mission look-ahead: the next step's first standpoint in the current room frame, or nullopt.
+    /// May be updated while running; an already-built route is not rebuilt for it.
     void set_next_goal(std::optional<chain::NextGoal> g)
     {
         std::scoped_lock lk(m_);
@@ -234,13 +203,8 @@ public:
         std::scoped_lock lk(m_);
         look_enabled_ = on;
     }
-    /// ★Task E — THE PASSAGE'S CHOICE BETWEEN ITS GOAL-DIRECTED STEP AND AN EPISTEMIC LOOK, on ONE scale (nats, the selector's
-    /// score  −G = value − λ·distance). Each side's `value` is what its producer publishes on the node's epistemic_gain: the
-    /// look's is the expected information gain on the door state (D-optimal on [s, w, h], detection-weighted), the step's is
-    /// its preference in nats times the probability it can be completed under the door belief's CURRENT σ — so a poor door
-    /// estimate lowers the step's value and raises the look's, and the choice falls out of the comparison: no "if degraded
-    /// go to…" rule. Doing nothing is a policy with score 0, which both must beat; the incumbent (whichever was chosen last
-    /// cycle) carries the selector's switch margin so the choice does not flap. nullopt value = not on offer.
+    /// Choose between the goal-directed step and the epistemic look on one nats scale (-G = value - lambda * distance).
+    /// Doing nothing scores 0, which both must beat; the incumbent gets `margin` to prevent flapping. nullopt = not offered.
     struct Choice { bool look = false; float step_score = 0.f, look_score = 0.f; };
     [[nodiscard]] static Choice choose_look_or_step(std::optional<float> step_value, float step_dist,
                                                     std::optional<float> look_value, float look_dist,
@@ -260,19 +224,16 @@ public:
         std::scoped_lock lk(m_);
         clock_ = std::move(clock);
     }
-    /// Task 12 Fix E — the session's word on the cross, each cycle before update(): is it being driven on an interaction
-    /// anchor (engaged, not lost), and has the servo reached `through` (s ≥ AnchorCrossStandoffM)?
-    /// Live fix 1 (review): the robot's position (room frame of the affordances; nullopt = unknown) and the arrival tolerance
-    /// the approach completes with — the EVIDENCE for falling back to `approach` once at the door (see update()).
+    /// Robot position (affordance room frame; nullopt = unknown) and approach arrival tolerance, used as evidence
+    /// when deciding whether to fall back to `approach` at the door.
     void note_robot(std::optional<Eigen::Vector2f> pos, float arrival_tol_m)
     {
         std::scoped_lock lk(m_);
         robot_ = pos;
         arrival_tol_ = arrival_tol_m;
     }
-    /// Live fix 4 ruling 4: the session handed the cross back because the anchor stays unpublished from where the robot
-    /// stands — go back to `approach` (door_concept's standpoint) to change the viewpoint. The cross's late Unreachable
-    /// completion lands on a step the passage has left, so it costs no attempt.
+    /// Return to `approach` to change viewpoint when the cross anchor stays unpublished from the current pose.
+    /// Any late Unreachable on the abandoned cross lands on an inactive step and costs no attempt.
     void reposition(const std::string& why)
     {
         std::scoped_lock lk(m_);
@@ -283,14 +244,15 @@ public:
         reached_door_ = false;
         seen_executing_ = false;
     }
+    /// Session cross state before update(): whether driving on an engaged anchor and whether `through` was reached.
     void note_anchor(bool engaged, bool through)
     {
         std::scoped_lock lk(m_);
         anchored_ = engaged;
         through_ = through;
     }
-    /// Task 3f r1 (M-1): the session's posterior P(through) while clearing ([Policy]; never set by the old chain). A clearing
-    /// that ends without `through` and with this ≤ ½ may leave the body straddling the doorway: the passage does not close.
+    /// Session posterior P(through) while clearing (policy mode). If clearing ends without `through` and P <= 0.5,
+    /// the body may straddle the doorway so the passage does not close the door.
     void note_through_p(double p)
     {
         std::scoped_lock lk(m_);
@@ -336,15 +298,10 @@ public:
     void note_room_id(std::uint64_t id) { std::scoped_lock lk(m_); room_id_ = id; }
     /// The room ltsm has archived up to (its `current` edge; 0 = unknown): a crossing is closed when it equals the room id.
     void note_archived_room_id(std::uint64_t id) { std::scoped_lock lk(m_); archived_id_ = id; }
-    /// The doorway is driven on the anchor by the servo (CrossServo). Spec 2026-10-31 room-crossing v4: THROUGH — the
-    /// crossing fact — is the body wholly past the opening (drive_door_route) whoever drives; the deep-entry variant that
-    /// held THROUGH back until the body was at the cross target (e4c6067c) made room_concept map the next room as the old
-    /// one's floor and is gone. Its reason (pingpong11 leg 4: 0.4 m in, a 179 deg relocaliser flip looking back through
-    /// the door) is now met by the new room carrying the crossed door (room_concept note_passage_handover, every crossing).
+    /// Doorway is driven on the anchor by the servo; THROUGH is still the body wholly past the opening (drive_door_route).
     void note_servo() { std::scoped_lock lk(m_); servo_ = true; }
-    /// DRIVE-IN (spec 2026-10-31 room-crossing v4, step 3): past THROUGH the servo keeps driving along the door axis into
-    /// the new room, as far as its cross target or the live returns allow; the session says here when that is over (at
-    /// the target, no room ahead, or no anchor to drive on). The passage ends only after it AND the room switch.
+    /// Past THROUGH, the servo continues driving into the new room up to the cross target or live returns; call when
+    /// done. Passage finishes only after both drive-in and the room switch complete.
     void note_drive_in_done() { std::scoped_lock lk(m_); drive_in_done_ = true; }
     [[nodiscard]] bool exited() const { std::scoped_lock lk(m_); return exited_; }
     [[nodiscard]] bool driving_in() const { std::scoped_lock lk(m_); return exited_ and servo_ and not drive_in_done_; }
@@ -363,7 +320,7 @@ public:
         float approach_yaw = 0.f;
         std::optional<Eigen::Vector2f> cross;
         float cross_yaw = 0.f;
-        std::optional<chain::NextGoal> next;               ///< the next step's first standpoint (spec 2026-11-02): the cross's end is chosen toward it
+        std::optional<chain::NextGoal> next;               ///< next step's first standpoint (cross end is chosen toward it)
     };
     enum class RouteReport { Arrived, Failed };
     /// The session's word on the route of the CURRENT leg (`key` = the leg it was built for; a stale report is ignored).
@@ -386,9 +343,8 @@ public:
         last_event_ = std::format("[door-route] {}: the route failed again ({}) — passage FAILED (cross_unreachable)", door_, why);
         std::println("{}", last_event_);
     }
-    /// Is the NEXT affordance of this leg's door eligible by door_concept's own measure (the approach leg's end, 2026-11-02)?
-    /// Computed by update() for the leg it last published; a report for another leg's key is false -- a verdict is per installed
-    /// route, never carried to the next door (warm32 leg 3).
+    /// True if the next affordance for this leg's door is eligible by door_concept's measure.
+    /// Scoped to `key` so a verdict for one installed route never carries over to another leg or door.
     [[nodiscard]] bool next_eligible(const std::string& key) const
     {
         std::scoped_lock lk(m_);
@@ -428,10 +384,8 @@ public:
         Out out;
         if (step_ == Step::Idle or step_ == Step::Done) return out;
 
-        // ★ Live fix 3 — THE LOOK PRE-STEP (tourP7 leg 1: `cross door_2` with door_2 not in the graph, door_concept offering
-        //   aff_door_look_door_2). While the door node is absent the passage requires the look (driven like any affordance,
-        //   through the policy); the door RE-BORN (its node appears) moves it on to `approach` and the rest as today; the look
-        //   gone without the door (door_concept RULED OUT this visit) fails the passage — the "not in the graph" failure.
+        // Look pre-step: while the remembered door node is absent, require its epistemic look; reappearing advances
+        // to Approach, while look withdrawal without the door fails the passage.
         if (step_ == Step::Look)
         {
             const std::string look = look_name(door_);
@@ -464,30 +418,15 @@ public:
 
         if (use_route_ and step_ != Step::Close) return update_route(G, room_frame, std::move(out));
 
-        // Jump to the latest step its producer is offering — EVEN WHILE THE CURRENT ONE IS BEING EXECUTED
-        // (2026-10-12). A later step on offer is door_concept saying the current step's purpose is already met:
-        // `open` is offered once P(in reach)·P(shut) clears its offer band, `cross` once P(passable) does. Waiting
-        // for the current step's own, stricter completion added nothing but standing still — live try16: the
-        // approach servo held the robot ~20 s while P(reach) crept 0.70→0.94, with `open` already on offer.
-        // The caller releases the dropped claim (take_preempted()), so the producer sees it Offered again.
+        // Jump to the latest offered step, even while executing an earlier one: a later offer means door_concept
+        // considers the earlier step's goal already met. Caller releases the preempted claim via take_preempted().
         const auto st_cur = state_of(G, name_of(step_));
         for (Step later : {Step::Cross, Step::Open})
         {
             if (static_cast<int>(later) <= static_cast<int>(step_)) break;
-            // A later step skips an earlier one only while the earlier one is NOT on offer: `cross` over a door
-            // door_concept also offers to `open` is two contradictory beliefs, and the shut door wins (live try20:
-            // a transient P(passable) on a SHUT door sent the robot to cross it, `open` was offered a moment later).
+            // Shut-door `open` takes priority over a contradictory `cross` offer.
             const bool open_wanted = later == Step::Cross and not opened_ and state_of(G, name_of(Step::Open)) == State::Offered;
-            // FROM APPROACH STRAIGHT TO CROSS when door_concept offers it. This used to be forbidden (2026-10-12) because
-            // door_concept then rated a SHUT door passable from across the room (try20/21/26: P(passable)=1.00 at phi=0.44
-            // rad, clear span 0.10 m). That belief was the defect, and it is fixed at its source (10-19: the leaf model
-            // scores every return and explains the room's walls, so a shut door reads shut from either side). Keeping
-            // the rule made an OPEN, passable door wait for the approach servo's own completion — try99 leg 2: cross on
-            // offer at P(passable)=1.00, phi 1.57 rad, while the approach servo micro-searched until approach_timeout.
-            // `open_wanted` still makes a shut door win over a contradictory `cross`.
-            // ★ R2: `cross` is skipped to ONLY when its own pre: clause holds (P(cross executable from here) — at the door x the run
-            //   clear of the leaf x passable), and NEVER while the approach's hand-back is being waited out (attempts_ > 0 on the
-            //   approach: door_concept is re-siting the standpoint). Otherwise the passage stays on / re-enters the approach.
+            // Skip to `cross` only when its `pre:` clause holds and we are not waiting out an approach hand-back.
             const bool approach_handed_back = step_ == Step::Approach and attempts_ > 0;
             const bool pre_blocks = later == Step::Cross and (approach_handed_back or cross_pre(G) == Pre::Fails);
             if (state_of(G, name_of(later)) == State::Offered and not open_wanted and not pre_blocks)
@@ -498,43 +437,28 @@ public:
                                                       : std::string("skipping"));
                 if (was_executing) preempted_ = true;
                 if (step_ == Step::Approach) reached_door_ = true;   // `open`/`cross` offered ⇒ the door is within reach
-                // ★ Live fix 4 ruling 3: an EXECUTING `open` pre-empted by `cross` whose door is MEASURED open (door_concept's
-                //   door_open_prob known — not its -1 sentinel — and more likely open than not) counts as opened: the released
-                //   open re-offered for a cycle is not news that the door shut (tourP8: cross -> open -> cross within 1 s).
+                // An executing `open` preempted by `cross` while door_open_prob > 0.5 (not -1 sentinel) counts as opened
+                // so a one-cycle re-offer of the released `open` is not misread as the door shutting.
                 if (step_ == Step::Open and later == Step::Cross and was_executing)
                     if (const auto dn = G.get_node(door_); dn.has_value())
                         if (const auto po = G.get_attrib_by_name<door_open_prob_att>(*dn); po.has_value() and *po >= 0.f and *po > 0.5f)
                         { opened_ = true; reached_door_ = true; }
                 step_ = later;
                 seen_executing_ = false;
-                attempts_ = 0;   // ★ R3: a step change starts the new step clean — no attempt carried over to fail it
+                attempts_ = 0;   // step change resets attempts so prior failures do not fail the new step
                 break;
             }
         }
 
-        // ★ Task 3e (5), rtD1h leg 5 — AN `open` WITHDRAWN BECAUSE ITS GOAL HOLDS IS SATISFIED. door_concept offers `open` while
-        //   P(in band)·P(shut) is up, and withdraws it when the door is OPEN — "withdrawn because satisfied". The passage had
-        //   entered `open` from a satisfied approach and waited for that offer 7 min (until the mission timeout), with the door
-        //   measured open (P(shut) 0.00, phi 1.57). Not on offer (neither Offered nor being executed by us) while the door is
-        //   MEASURED more likely open than shut (door_open_prob known — not its -1 sentinel — and > 1/2: the MAP of the door's
-        //   own open/shut belief, the same evidence ruling 3 uses above) ⇒ the step's goal holds: on to `cross`. An
-        //   `open` that IS on offer is door_concept believing the door shut, and it is taken (unchanged). A protocol fix:
-        //   both drivers take it.
-        // ★ Fix round 1 (I-3): the skip does NOT set opened_ — nothing was opened. opened_ makes a re-offered `open` "the
-        //   flicker of a door we just opened" and ignores it; here a re-offer is door_concept's own MAP that the door is SHUT
-        //   (pushed to), so the "back to open when the door turns out shut" rule below must stay armed.
-        // ★ M-4: the door node carries no stamp, so a door_open_prob could be a dead owner's last word. Its owner is LIVE while it
-        //   holds a standing offer for this door (approach or cross offered / being executed) — the same agent writes both.
+        // An unoffered `open` when the door is measured open (door_open_prob > 0.5 with a live owner) or already
+        // completed Satisfied advances to `cross`. Does not set opened_ so a later `open` re-offer still triggers
+        // if the door shuts; owner_live guards against a stale door_open_prob from a dead owner.
         const auto owner_live = [&]
         {
             for (Step s : {Step::Approach, Step::Cross})
                 if (const State st = state_of(G, name_of(s)); st == State::Offered or st == State::Executing) return true;
             return false;
         };
-        // ★ F2 (D3 fix round 2, gold14): an `open` that is COMPLETED (Satisfied) and WITHDRAWN is a door already open — the passage
-        //   sat on it for ~10 min waiting for it to come back. It advances to `cross` whatever cross's pre says: the pre then decides
-        //   cross vs re-approach (an offered cross whose run meets the leaf falls back to the approach below). The same for an
-        //   `open` that is not offered while the door is MEASURED open (the rule above), cross's pre deciding what comes next.
         const auto open_done = [&]
         {
             const auto on = G.get_node(name_of(Step::Open));
@@ -561,28 +485,10 @@ public:
                 }
             }
 
-        // ★ A STEP THAT IS NO LONGER ON OFFER FALLS BACK to the latest earlier one that is. door_concept withdraws
-        //   `cross` when the door is believed shut and `open` when out of reach; `approach` is always offered for a
-        //   located door. Without this the passage waited for a withdrawn step for ever (live try21: `cross` taken on
-        //   a transient P(passable) of the SHUT door from across the room, then withdrawn — robot parked, door shut).
-        // …but NOT once the robot has reached the door (2026-10-13, try36/37/40): a `cross` withdrawn for a few cycles by
-        // a flickering P(passable) sent the robot back to `approach` while it stood AT the door, inside the band the
-        // approach servo needs, and the servo gave up for ever. At the door the passage waits for `cross` instead.
-        // ★ Live fix 1 (controller ruling, tourP1 leg 1, 2026-10-20): …EXCEPT back to `approach` itself. After `open` the
-        //   local policy's release moved the robot 0.26 m back, out of the 2.0 m reach band: door_concept withheld `cross`
-        //   (P(reach) 0.09) and kept offering `approach`, and the passage waited 9 min for a `cross` that could not appear.
-        //   A robot OUTSIDE the band must get back into it: when the current step is not on offer and `approach` IS, the
-        //   passage returns to `approach` even after reaching the door (its completion re-arms reached_door_; `opened_` is
-        //   kept, so a re-offer of `open` after it is still the flicker of the door just opened, not news that it shut).
-        //   Falling back to `open` stays forbidden once at the door (try36-40). With the policy driving, an approach
-        //   standpoint the robot already stands on completes at once (instant completion), so a flicker costs one cycle.
-        // ★ REVIEW (Live fix 1): at the door the fall back needs EVIDENCE the robot is out of position — its measured distance
-        //   from the reference standpoint (door_concept's approach standpoint as offered now, else the `open` standpoint the
-        //   passage last saw) beyond the arrival tolerance the approach completes with. Inside it the passage waits for
-        //   door_concept as before (a one-cycle `cross` flicker at the door is not a reason to walk away; and with the robot
-        //   at the approach standpoint, `open`/`cross` absent cannot cycle Approach <-> Open). And only while the last
-        //   outcome is unset or satisfied: after a FAILED step the retry path ("waiting for it to be offered again",
-        //   kMaxCrossUnreachable) stands unchanged.
+        // If the current step is withdrawn (or an offered `cross` fails its `pre:` clause), fall back to the latest
+        // earlier offered step. Once at the door (reached_door_), wait instead of falling back to `open`, and fall
+        // back to `approach` only when robot distance from the reference standpoint exceeds arrival_tol_ and the
+        // last outcome was unset or satisfied (so failed-step retries stay intact).
         if (const auto sp = standpoint_of(G, Step::Open); sp.has_value()) last_open_sp_ = sp;
         const auto ref_sp = [&]() -> std::optional<Eigen::Vector2f> {
             if (const auto a = standpoint_of(G, Step::Approach); a.has_value()) return a;
@@ -593,8 +499,7 @@ public:
         if (step_ == Step::Cross or step_ == Step::Open)
         {
             const State st_now = state_of(G, name_of(step_));
-            // ★ R2: a `cross` that is OFFERED but whose pre: clause fails from here (the run to the far side meets the leaf) is not
-            //   executable: re-enter the approach, which re-sites the robot, exactly as for a withdrawn step. Never one being executed.
+            // An offered (not executing) `cross` whose `pre:` clause fails re-enters `approach` to re-site the robot.
             const bool cross_not_executable = step_ == Step::Cross and st_now == State::Offered and not seen_executing_
                                               and cross_pre(G) == Pre::Fails;
             if ((st_now != State::Offered and st_now != State::Executing and not seen_executing_) or cross_not_executable)
@@ -609,17 +514,14 @@ public:
                                                 reached_door_ ? " (the robot left the door's reach band)" : "");
                         if (earlier == Step::Approach) reached_door_ = false;   // re-armed by approach's completion
                         step_ = earlier;
-                        attempts_ = 0;   // ★ R3
+                        attempts_ = 0;
                         break;
                     }
                 }
         }
 
-        // ★ BACK TO `open` WHEN THE DOOR TURNS OUT SHUT. `cross` may have been taken on a transient P(passable) while
-        //   the robot was still out of reach (so `open` could not be offered yet). Once door_concept offers `open` —
-        //   P(in reach)·P(shut) above its band — the door is shut in front of us: open it, whatever `cross` is doing.
-        // Not once `open` has succeeded in this passage: a re-offer of `open` after that is the flicker of a door we just
-        // opened (try38: 223 open/cross alternations), not news that it shut.
+        // If `open` is offered while crossing in the same room and `open` has not already succeeded this passage,
+        // the door is shut: preempt `cross` and open it. Ignored once opened_ is true to avoid post-open flicker.
         if (step_ == Step::Cross and not opened_ and cross_room_ == room_frame
             and state_of(G, name_of(Step::Open)) == State::Offered)
         {
@@ -629,19 +531,12 @@ public:
             if (was_executing) preempted_ = true;
             step_ = Step::Open;
             seen_executing_ = false;
-            attempts_ = 0;   // ★ R3
+            attempts_ = 0;
         }
 
-        // ★ THE CROSSING ENDS WHEN THE ROBOT IS THROUGH (Task 12 Fix E, user 10-18: "keep going inside so it can localise in
-        //   the room"). room_concept's crossing evidence moves the robot's RT to the new room with the body only ~0.3 m past
-        //   the plane (try71: close-behind then "ended infeasible", and exploration wedged the robot beside the 97° leaf).
-        //   While the cross is driven on the interaction anchor — robot-relative, so the switch does not move it — the switch
-        //   alone no longer ends it: the session keeps servoing the same anchor (clearing()) until the servo's `through`
-        //   (s ≥ AnchorCrossStandoffM along its normal). Without an anchor (the room route), or if the anchor is lost while
-        //   clearing, the old rule: from the switch on the cross standpoint is a pose in the room just left — the passage
-        //   moves on. rc::anchor_cross_end is the decision, pure (tests/test_anchor_servo.cpp).
-        // Task 3f r1 (M-8): a switch counts only INTO a room this door leads to (target_rooms; unknown ⇒ any other room). A
-        // relocaliser jump into a third room (rtD1e: 4.4 m / 179° at a hand-over) is not the robot through this door.
+        // Crossing ends when the robot is through: on an interaction anchor, a room switch enters clearing() until
+        // the servo reaches `through` (rc::anchor_cross_end); without an anchor, the room switch itself ends Cross.
+        // Only switches into a room listed by target_rooms(G) count (empty = unknown, so any other room counts).
         bool switched = step_ == Step::Cross and not cross_room_.empty() and room_frame != cross_room_;
         if (switched)
         {
@@ -673,8 +568,7 @@ public:
         if (step_ == Step::Cross and (switched or clearing_))
         {
             const bool was_through = clearing_ and through_;
-            // Task 3f r1 (M-1): a clearing GIVEN UP (no route / Unreachable / anchor gone) with the session's own posterior
-            // saying the body may still straddle the doorway: not through — never close the door on it; the passage ends here
+            // If clearing was given up while P(through) <= 0.5, the body may still straddle the doorway: do not close.
             const bool may_straddle = clearing_ and not through_ and p_through_ >= 0.0 and not (p_through_ > 0.5);
             clearing_ = false;
             if (may_straddle)
@@ -721,10 +615,8 @@ public:
                 const auto node = G.get_node(name_of(Step::Close));
                 const auto outcome = node.has_value() ? rc::affordance::read_outcome(node.value())
                                                       : rc::affordance::Outcome::None;
-                // ★ THE GOAL IS THE WORLD'S STATE, NOT THE CLAIM'S LABEL (warm30 leg 1: door_concept's actuator CLOSE was
-                //   accepted and the door read shut, but the controller had ended the claim `unreachable` (cost-to-go infinite
-                //   behind the closing leaf) and the step reported door_left_open). A close that was executed and whose door now
-                //   reads shut succeeded, whatever outcome the claim was ended with.
+                // Judge close by the door's state, not only the claim outcome: if executed and the door now reads shut,
+                // close succeeded even if the claim ended unreachable.
                 why_done = (outcome == rc::affordance::Outcome::Satisfied)
                                ? std::format("{} SATISFIED — door closed behind, passage DONE", name_of(Step::Close))
                            : door_reads_shut(G)
@@ -792,9 +684,7 @@ public:
                 last_outcome_ = rc::affordance::to_string(outcome);
                 out.event = std::format("[door-passage] {}: {} ended {} (attempt {}) — waiting for it to be offered again",
                                         door_, req, rc::affordance::to_string(outcome), attempts_);
-                // ⚑ Task 9 fix round 1 — a FLAGGED decision level (controller ruling): kMaxCrossUnreachable Unreachable crosses
-                //   per passage, then the passage reports failure. Every attempt now waits on the anchor up to the cross
-                //   contract's timeout, so without a cap a door the robot cannot get through held it for ever.
+                // ⚑ FLAGGED decision level: fail the passage after kMaxCrossUnreachable Unreachable cross completions.
                 if (step_ == Step::Cross and outcome == rc::affordance::Outcome::Unreachable
                     and ++cross_unreachable_ >= kMaxCrossUnreachable)
                 {
@@ -819,10 +709,8 @@ public:
         if (out.event.has_value()) last_event_ = *out.event;
         if (step_ == Step::Done) { note_ = "done"; return out; }
 
-        // ★Task E — a step that is not clearly the better policy yields to the door's epistemic look (aff_<door>, door_concept's
-        //   NBV on its [s, w, h] belief). Only BEFORE the robot is in the doorway: an approach, or an open/cross that is not on
-        //   offer (withdrawn). An executing open/cross is never interrupted — standing in a swing or a doorway is not a place
-        //   to go and look from.
+        // Before the robot is in the doorway (approach, or an unoffered open/cross), yield to the door's epistemic
+        // look (`aff_<door>`) when its EFE beats the step. Never interrupt an executing open/cross.
         const std::string rq = name_of(step_);   // the step as it stands NOW (the completion above may have advanced it)
         const State sq = state_of(G, rq);
         if (look_enabled_ and robot_.has_value()   // no robot pose ⇒ no distances ⇒ no comparison (never a bias toward the look)
@@ -885,9 +773,8 @@ public:
 private:
     static constexpr const char* kRouteSuffix = "#route";   // the required name while a route drives: matched by none
 
-    /// Route mode's door reading: open = door_concept offers / executes `cross` (P(passable) above its offer band) or measures
-    /// the door more likely open than not (door_open_prob, the -1 sentinel excluded) while it holds a standing offer for this
-    /// door (a live owner, M-4) — and it does NOT offer `open` (its own MAP that the door is shut wins, try20).
+    /// Route mode's door reading: open when `cross` is offered/executing or door_open_prob > 0.5 (excluding -1 sentinel)
+    /// while the owner holds a standing offer for this door; false whenever `open` is offered.
     [[nodiscard]] bool door_reads_open(DSR::DSRGraph& G) const
     {
         if (state_of(G, name_of(Step::Open)) == State::Offered) return false;
@@ -943,21 +830,9 @@ private:
         bound_offer_wait(G, out);
         return out;
     }
-    /// ★ A WAIT ON AN OFFER NOBODY MAKES IS BOUNDED — for EVERY step of the route, not only `open` (clean51: 28m36s on an `open`
-    ///   nobody offered, bounded by c0e6d000; clean58, 2026-11-12: 26+ min at the vantage of the phantom door_3, "aff_door_3_cross
-    ///   is not in the graph", the cross step waiting for a target door_concept never published, the approach withdrawn, nothing
-    ///   eligible; owner: "the robot should do something if it is not allowed to cross").
-    ///   WAITING = the step has nothing to drive because door_concept does not offer it: `open` not on offer and the door not read
-    ///   open; `cross`, before the body is in the opening or through, not on offer or with no published target; `approach` with no
-    ///   target ever published. A RE-APPROACH from the door (reapproach_: the withdrawn-cross rule or a hand-back) is part of the same
-    ///   wait — the withdrawn-cross rule can flip cross -> approach -> "already at the vantage" -> cross every cycle while neither step
-    ///   moves the robot, and that is a wait too. The wait ends when the step waited on is offered (or the door reads open, for
-    ///   `open`), and starts afresh when the robot stands at a NEW VIEW: farther than the approach's own arrival tolerance (note_robot)
-    ///   from where it began — a pose the approach would call another place.
-    ///   SPAN: the one `close` already uses for its unoffered step (close_wait_ms_, Mission.DoorCloseOfferWaitS): past it, door_concept
-    ///   has had its chance to offer the step from this view. The first time the passage HANDS BACK to the approach (a new route leg)
-    ///   to change the viewpoint; the second time (kMaxRouteFailures, the passage's existing two strikes, one count for every step)
-    ///   it ends FAILED with outcome "<step>_not_offered" and the exploration drive chooses what the robot does next. No new constant.
+    /// Bound waiting on an unoffered route step (open, pre-entry cross, approach without target, or cycling re-approach)
+    /// to close_wait_ms_ from a given viewpoint (resets if the robot moves beyond arrival_tol_). First expiry returns to
+    /// Approach for a new view; the second (kMaxRouteFailures) fails the passage with "<step>_not_offered".
     void bound_offer_wait(DSR::DSRGraph& G, Out& out)   // under m_
     {
         const auto on = [&](Step s) { const State st = state_of(G, name_of(s)); return st == State::Offered or st == State::Executing; };
@@ -1020,9 +895,8 @@ private:
         if (appr.has_value()) route_approach_ = *appr;   // the last published vantage (the open-wait keeps using it)
         if (cross.has_value()) route_cross_ = *cross;
 
-        // ── THE CROSSING WAS WITHDRAWN (clean16): the room this cycle wears the name of the room the cross began in under ANOTHER
-        //    node id: the provisional room adopted in place as the room left (recognition's "the crossing did not happen"). The body
-        //    went through a plane, no room switch stood: the passage ends FAILED, nothing more to wait for.
+        // Crossing withdrawn: current room has the same name as cross_room_ under a new node id (provisional room
+        // reverted to the departed room). No room switch stood, so fail the passage.
         if (step_ == Step::Cross and exited_ and room_id_ != 0 and room_id_ != cross_id_ and room_frame == cross_room_)
         {
             finish();
@@ -1031,9 +905,9 @@ private:
             route_event(out, std::format("[door-route] {}: through, but the room switch was withdrawn (still in {}) — passage FAILED", door_, cross_room_));
             return out;
         }
-        // ── DONE: the crossing fact was written, room_concept switched the room and ltsm archived the room left
+        // Done: crossing fact written, room switched, departed room archived, and servo drive-in finished.
         if (step_ == Step::Cross and exited_ and room_id_ != 0 and room_id_ != cross_id_ and archived_id_ == room_id_
-            and (not servo_ or drive_in_done_))   // v4 step 3: and the servo has driven in as far as it will
+            and (not servo_ or drive_in_done_))
             return route_through(out, std::format("{} -> {}", cross_room_, room_frame));
         // ── the route's end, as the session reported it
         if (std::exchange(route_arrived_, false))
@@ -1065,10 +939,7 @@ private:
                 }
             }
         }
-        // ── A WITHDRAWN CROSS SENDS THE ROBOT BACK TO THE APPROACH (user 2026-10-31, pingpong15 leg 2): door_concept withdrew
-        //    `cross` because the robot is not oriented to the door (P(reach) 0.15) and offers `approach`; holding the cross
-        //    waited for ever. Before the body is in the opening (and before the crossing fact), go to the vantage again —
-        //    the approach leg ends there and the open door takes the passage on through it.
+        // Withdrawn cross before body enters opening: return to Approach if `approach` is offered.
         if (step_ == Step::Cross and not exited_ and not in_opening_)
         {
             const State sc = state_of(G, name_of(Step::Cross));
@@ -1085,15 +956,8 @@ private:
                 ++route_epoch_;
             }
         }
-        // ── THE PASSAGE FOLLOWS THE DOOR'S CURRENT STATE, NOT THE STEP HISTORY (warm37 leg 2, 2026-11-02): `open` was satisfied from a
-        //    MEMORY of the door open, the door was in fact shut, and the cross held for 600 s at the vantage ("no mouth", P(open) 0.00)
-        //    while nobody ever asked the door to open. Contract §6 "door shut mid-cross -> back out, then open": while the body is not
-        //    yet in the opening nor through, a door whose own belief reads SHUT (door_open_prob known and at most 1/2 -- the SAME MAP
-        //    level door_reads_open uses for the opposite transition, no new constant) sends the passage back to `open`, which claims
-        //    aff_<door>_open so door_concept sends the actuator request. Once the door reads open again (cross offered / MAP > 1/2, or
-        //    the open completes satisfied) the `open` step below resumes the cross. No oscillation: Cross->Open needs MAP <= 1/2 and
-        //    Open->Cross needs MAP > 1/2 or `open` completed satisfied, disjoint conditions on one belief. A mission step already
-        //    reported "satisfied" stays so: this passage re-opens internally, the mission host sees only its own step.
+        // If the door reads shut (door_open_prob <= 0.5) before body enters opening or exits, return to Open so
+        // door_concept actuates it. Disjoint from Open->Cross (MAP > 0.5 or satisfied open) so it cannot oscillate.
         if (step_ == Step::Cross and not exited_ and not in_opening_ and door_reads_shut(G))
         {
             route_event(out, std::format("[door-route] {}: the door reads SHUT while crossing (not yet in the opening) — back to {}",
@@ -1112,9 +976,8 @@ private:
             route_event(out, std::format("[door-route] {}: the door reads open — the route goes on through it", door_));
             enter_cross(G, room_frame);
         }
-        // ── PUSHED AWAY AFTER THE APPROACH ENDED (2026-11-02): waiting at the vantage for `open`, the precondition that ended the
-        //    approach fell (door_concept withdrew `open`: the robot left the band / stopped facing the door) and the approach is
-        //    on offer again -- resume it. Not after a FAILED open (attempts_ > 0: that one retries where it stands).
+        // If `open` was offered then withdrawn while waiting (robot moved out of band) and `approach` is offered,
+        // resume Approach (unless an `open` attempt already failed, which retries in place).
         if ((step_ == Step::Approach or step_ == Step::Open) and not open_now)
             if (const State so1 = state_of(G, name_of(Step::Open)); so1 == State::Offered or so1 == State::Executing) open_was_on_ = true;
         if (step_ == Step::Open and open_was_on_ and not open_now and not seen_executing_ and attempts_ == 0)
@@ -1147,9 +1010,7 @@ private:
                 route_event(out, std::format("[door-route] {}: {} ended {} (attempt {}) — waiting for it to be offered again", door_,
                                              name_of(Step::Open), last_outcome_, attempts_));
             }
-            // ★ `open door` (stop after Open) ENDS when the door is open — with or without a cross target in the route (warm22
-            //   leg 2: the route was built while the door was shut, so it had none; the open completed SATISFIED and the
-            //   passage waited for ever on a withdrawn step, the selector idle).
+            // Stop-after-Open finishes once the door is open, even without a cross target.
             if ((open_now or open_satisfied) and stop_after_ == Step::Open)
             {
                 if (so == State::Executing) preempted_ = true;
@@ -1158,9 +1019,7 @@ private:
                 route_event(out, std::format("[door-route] {}: open reached — passage DONE (it was asked to stop after open)", door_));
                 return out;
             }
-            // ★ ON THE CROSS once the door is open — WITH OR WITHOUT a cross target yet (warm22 leg 2: the route was built while
-            //   DOOR_2 was shut, so it had none; the passage stayed on `open`, whose offer never comes for an open door, and
-            //   waited 600 s). On the cross step the route builder waits for door_concept's cross target and says so.
+            // Advance to Cross once open even if door_concept has not published the cross target yet.
             if (open_now or open_satisfied)
             {
                 if (so == State::Executing) preempted_ = true;   // the caller releases the claim on `open`
@@ -1190,7 +1049,7 @@ private:
             return out;
         }
         const bool through = step_ == Step::Cross;
-        if (through and exited_ and servo_ and not drive_in_done_)   // v4 step 3: past THROUGH, the servo drives in
+        if (through and exited_ and servo_ and not drive_in_done_)   // past THROUGH, servo drives into the new room
         {
             RouteLeg leg;
             leg.door = door_;
@@ -1220,7 +1079,7 @@ private:
         }
         if (not route_approach_.has_value() or (through and not route_cross_.has_value()))
         {
-            // ★ clean58: 26+ min here at the phantom door_3 — this wait is bounded after the cycle (bound_offer_wait)
+            // Wait is bounded after the cycle by bound_offer_wait.
             const std::string what = route_approach_.has_value() ? name_of(Step::Cross) : name_of(Step::Approach);
             if (route_wait_logged_ != what)
             {
@@ -1367,9 +1226,7 @@ public:
         }
         return "?";
     }
-    /// The doors a passage can be started through, and the one "cross door" means. Both live in the shared
-    /// common/world_query/door_query.h (2026-10-12) so language_agent validates a request with the same predicate the
-    /// controller executes it with; these wrappers keep every existing call site unchanged.
+    /// Wrappers around common/world_query/door_query.h so controller and language_agent share the same door predicate.
     [[nodiscard]] static std::vector<std::string> list_doors(DSR::DSRGraph& G) { return rc::world::list_doors(G); }
     [[nodiscard]] static std::optional<std::string> nearest_door(DSR::DSRGraph& G, DSR::InnerEigenAPI& inner,
                                                                  const std::string& room, const std::string& robot)
@@ -1384,10 +1241,8 @@ private:
         const char* kind = s == Step::Approach ? "approach" : s == Step::Open ? "open" : s == Step::Close ? "close" : "cross";
         return "aff_" + door_ + "_" + kind;
     }
-    /// ★ R2 (D3 fix round 1) — the cross's OWN `pre:` clauses, read from ITS contract as the Place/Orient completion reads its
-    ///   own (contract.pre against the door node's attribute of that name). Unstated = the producer declares none (an older
-    ///   door_concept): the legacy behaviour, offered means executable. Fails when the probability is below the clause's level OR
-    ///   not measured (the -1 sentinel is no evidence, never a pass).
+    /// Evaluate the cross contract's `pre:` clauses against the door node. Unstated = offered means executable.
+    /// Fails if the attribute is missing, non-finite, negative (-1 sentinel), or violates the clause.
     enum class Pre { Unstated, Holds, Fails };
     [[nodiscard]] Pre cross_pre(DSR::DSRGraph& G) const
     {
@@ -1427,11 +1282,8 @@ private:
         return State::Missing;
     }
 
-    /// The doorway as a rectangle in the room frame: along the cross standpoint's heading (door_concept's through-pose,
-    /// door_pragmatics.h: c - side·standoff·n, heading = the travel direction, +x at 0), door-wide, from well inside the
-    /// room to one body length past the standpoint. ★ NOT FROM THE DOOR NODE: its pose is the LEAF's, and an open leaf
-    /// has swung beside the doorway — a corridor aimed from it ran diagonally into the wall (live 2026-10-11: no route,
-    /// 72k expansions). nullopt while the standpoint is unknown (no corridor = the room alone, the safe failure).
+    /// Doorway corridor rectangle in the room frame, aligned with the cross standpoint's heading (not the door node,
+    /// whose pose follows the swung leaf). Returns nullopt if the standpoint is unknown.
     std::optional<std::vector<Eigen::Vector2f>> corridor(DSR::DSRGraph& G, DSR::InnerEigenAPI*, const std::string&) const
     {
         const auto cross = G.get_node(name_of(Step::Cross));
@@ -1490,7 +1342,7 @@ private:
     std::string step_state_;   // view()
     std::string last_event_;   // view()
     std::string last_outcome_; // view()
-    std::optional<Eigen::Vector2f> robot_;          // note_robot (Live fix 1 review)
+    std::optional<Eigen::Vector2f> robot_;          // latest robot position from note_robot
     float arrival_tol_ = 0.25f;
     std::optional<Eigen::Vector2f> last_open_sp_;   // the `open` standpoint as last seen
     // An affordance's standpoint (epistemic_target_x/y_m) as its producer writes it; nullopt = node or attribute absent.
@@ -1508,15 +1360,13 @@ private:
     std::optional<chain::NextGoal> next_goal_;   // set_next_goal(): the next step's first standpoint
     bool close_chained_ = false;   // start_close(door, next): claimed while driving on, not driven to
     bool close_only_ = false;      // start_close(): a mission's `close <door>`, the Close step alone
-    bool clearing_ = false;        // Task 12 Fix E: crossing on past the room switch, on the anchor
+    bool clearing_ = false;        // crossing on past the room switch, on the anchor
     bool anchored_ = false;        // the session: the cross is being driven on an anchor
     bool through_ = false;         // the session: the servo reached `through`
-    double p_through_ = -1.0;      // Task 3f r1 (M-1): the session's P(through) while clearing; < 0 = not computed (old chain)
-    std::string target_ignored_logged_;   // Task 3f r1 (M-8): the non-target room a switch was last ignored for (log once)
-    // ★ Task 3f r1 (M-8): THE ROOMS THIS DOOR LEADS TO. ltsm's passage node (`metaconcept`, passage_live.h) holds a `match` edge
-    //   to each of the doorway's two faces, one door node per room; the faces other than this door hang (RT chain) from the
-    //   rooms on the far side. Empty = no passage node names this door yet (the far face not born): every other room counts,
-    //   as before — the controller holds no other map of which rooms a door joins.
+    double p_through_ = -1.0;      // session P(through) while clearing; < 0 = unset
+    std::string target_ignored_logged_;   // non-target room a switch was last ignored for (log once)
+    // Rooms this door leads to, via ltsm's passage metaconcept `match` edges to opposite door faces.
+    // Empty if no passage node names this door yet (any other room counts as a valid switch).
     std::vector<std::string> target_rooms(DSR::DSRGraph& G) const
     {
         std::vector<std::string> rooms;
@@ -1539,7 +1389,7 @@ private:
         return rooms;
     }
 public:
-    static constexpr int kMaxCrossUnreachable = 3;   // ⚑ flagged decision level (Task 9 fix round 1)
+    static constexpr int kMaxCrossUnreachable = 3;   // ⚑ FLAGGED decision level
 };
 
 }   // namespace rc

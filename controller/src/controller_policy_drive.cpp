@@ -1,19 +1,12 @@
-// controller_policy_drive.cpp — Task 8 of the local-motion policy: ONE authority drives the base.
+// controller_policy_drive.cpp — Local-motion policy integration via rc::policy::Navigator.
 //
-// With [Policy] Enabled, execute_plan hands every cycle to drive_with_policy BEFORE the old chain (escape, returns backoff,
-// anchor servo + jamb guards + make-room, lock-on and orient motion, the band, the tracker's command path with its caps,
-// the uncertainty limiter and the clearance ceiling); none of those run, so none of them can write the base. What stays is
-// the PROTOCOL: which goal the task layer asks for, when an arrival / a crossing is complete (consume_goal_reached,
-// cross_protocol — the same code the old chain uses), and Unreachable through the affordance protocol.
-//
-// The policy itself is rc::policy::Navigator (local_policy/navigator.h): the SAME API the Task-6 closed-loop harness
-// (tests/test_policy_scenarios.cpp) drives — set_goal on a new goal, step() every cycle with the returns, the base limits,
-// the pose uncertainty and the clock; it commits to plans, judges them, lays traps only on failed predictions and reports
-// Unreachable. This file builds its input from the controller's world (conversions: local_policy/goal_adapter.h) and sends
-// its (v, w).
+// execute_plan hands every cycle to drive_with_policy first; it returns false when the policy owns
+// the cycle (cross, door route, lock-on, orient, mission tour, episode, or wait) and true when hybrid
+// mode delegates a plain Place to the spline chain. Protocol decisions (consume_goal_reached,
+// cross_protocol, Unreachable hand-backs) stay shared.
 #include "controller_session.h"
-#include "standpoint_fit.h"   // D4: rc::standpoint::place_unreachable
-#include "local_policy/control_period.h"   // C9: rollout_latency_s — the measured control period priced as latency
+#include "standpoint_fit.h"
+#include "local_policy/control_period.h"   // rollout_latency_s: measured control period priced as latency
 
 #include <chrono>
 #include <cmath>
@@ -91,7 +84,7 @@ void ControllerSession::read_base_odometry(const ControllerWorldModel &world_mod
     }
 }
 
-// ★ Task O fix round 1: the active contract's precondition probability (policy-drive helpers)
+// Active contract's precondition probability against its feedback node.
 std::optional<rc::policy::OrientPrecondition> ControllerSession::contract_precondition(const rc::affordance::Contract &c) const
 {
     const std::uint64_t fb = c.feedback_node_id != 0 ? c.feedback_node_id
@@ -134,13 +127,13 @@ void ControllerSession::policy_reset()
     policy_no_field_since_ms_ = 0;
     policy_unreach_latch_.on_new_goal();
     policy_gate_.reset();
-    // Task 3d fix round 2 (CRITICAL-2): the turn-sign belief and its EMERGENCY are about the BASE, not the activity — a reset (run by
-    // a hand-back, a new goal, a room-frame change) keeps them; only the operator clears them (operator_clear_turn_sign_fault)
+    // The turn-sign belief and its EMERGENCY latch belong to the base, not the current activity: keep
+    // them across resets; only operator_clear_turn_sign_fault() clears them.
     policy_prev_yaw_.reset();
     policy_prev_pose_t_.reset();
     policy_prev_pose_p_.reset();
     policy_odo_hist_.clear();
-    policy_clock_prev_ms_ = 0;      // Task 3d fix round 1 (M-1): a reset clock has no previous tick
+    policy_clock_prev_ms_ = 0;      // reset clock has no previous tick
     policy_probe_t0_ = -1.0;
     policy_leaf_ = {};
     policy_leaf_room_.clear();
@@ -166,7 +159,7 @@ ControllerSession::PolicyTick ControllerSession::policy_tick(const rc::policy::G
 {
     using rc::policy::Decision;
     PolicyTick out;
-    if (not jambs.has_value() and policy_held_active_) jambs = policy_held_jambs_;   // Task 3f r1 (I-1): the held doorway's jambs
+    if (not jambs.has_value() and policy_held_active_) jambs = policy_held_jambs_;   // keep held doorway jambs while inside door zone
     const double now_s = steady_now_s();
     const auto &prm = params_ != nullptr ? *params_ : ControllerParams{};
     auto hold = [&](const std::string &why)
@@ -176,31 +169,24 @@ ControllerSession::PolicyTick ControllerSession::policy_tick(const rc::policy::G
         note_why(rc::why::Cause::PolicyHold, std::format("{}: {}", who, why));
         note_no_command(); motion_commander.stop_robot();
         policy_sent_.push_back({now_s, 0.f, 0.f});
-        // Task 3d: a hold that returns before the tick's own 2-s trim (the latched turn-sign EMERGENCY holds every tick) must not
-        // grow the send history without bound
+        // Trim send history here too so early-returning holds (such as the latched turn-sign EMERGENCY)
+        // cannot grow policy_sent_ without bound.
         while (not policy_sent_.empty() and policy_sent_.front().t < now_s - 2.0) policy_sent_.pop_front();
-        policy_gate_.on_hold();   // review fix 2.1: a hold — however short — is an INTERRUPTION of the committed plan
+        policy_gate_.on_hold();   // any hold interrupts the committed plan
     };
-    // ★ Task 3d fix round 2 (CRITICAL-2): the latched turn-sign EMERGENCY holds the base idle whatever the goal — no hand-back here
-    //   (it was handed back ONCE on entry), no field evaluated, so the no-route clock does not advance
+    // Latched turn-sign EMERGENCY holds the base idle regardless of goal without evaluating the field
+    // or advancing the no-route clock (goal was handed back once on entry).
     if (policy_sign_safety_.active())
     {
         hold(std::format("EMERGENCY — odometry turn sign flipped (P={:.4f}); held until the operator clears it (Stop)", policy_sign_.p_flipped()));
         return out;
     }
     if (not grid_planner_.has_world()) { hold("no planner map yet — no cost-to-go"); return out; }
-    // ★ C9 (spec 2026-11-02): the CONTROL PERIOD (measured per control cycle in sync_world_state — see below). It enters the rollouts below as part of the latency (the command
-    //   decided now stays in force one period beyond the data it was decided on), so a slower loop is more cautious THROUGH the
-    //   contact probability itself. That is the ONLY place the rate enters: the Policy.MinControlHz hold was RETIRED by the
-    //   owner 2026-12-17 (tourEDw_p2: 200-290 ms ticks in a kitchen corner fell below 10 Hz, the gate held the base on 650 ticks
-    //   over 1m55s, and the held robot could never leave the spot that made the loop slow — the gate fed itself).
-    // ★ MEASURED ON THE CONTROL LOOP, not between the policy's own ticks (2026-11-11, warm67 leg 3): during a door passage
-    //   the cycles alternate between the policy and the passage's waits / refused steps, those ~180 ms gaps between POLICY
-    //   ticks entered the period as if the loop were slow, read "5.6 Hz below the minimum 10 Hz", and the policy held the
-    //   robot pinned at the door frame while the loop ran at 19 Hz. The period is now measured once per control cycle in
-    //   sync_world_state (policy_period_s_), which is what the latency term also wants.
-    // ★ Live fix 2 — A ROOM-FRAME CHANGE (policy_tick_gate.h RoomFrameGuard): everything held is in the old frame — reset
-    //   it (goal, field, plan, evidence), and hold until a scan accepted after the change (registered in the new frame).
+    // Control period (measured per control cycle in sync_world_state into policy_period_s_, not
+    // between policy ticks) enters rollout latency below so slower loops increase contact caution
+    // continuously without a hard rate gate.
+    // On a room-frame change, reset all frame-local policy state and hold until a scan accepted in
+    // the new frame arrives (RoomFrameGuard).
     if (policy_frame_.on_room(current_room_name_, steady_now_ms()))
     {
         std::println("[policy] {}: the room frame changed to '{}' — goal, field, plan and evidence reset; waiting for a scan "
@@ -212,9 +198,7 @@ ControllerSession::PolicyTick ControllerSession::policy_tick(const rc::policy::G
         hold(std::format("Blind — the room frame changed to '{}'; the contact returns are still the old frame's", current_room_name_));
         return out;
     }
-    // ★ review M6: ODOMETRY FRESHNESS — v_now / w_now and the unseen-contact evidence come from robot_current_*; older than
-    //   Controller.CommandFreshnessTauMs (the age past which the base itself treats a command as stale) they describe a
-    //   motion that is over: Blind, hold.
+    // Odometry freshness: hold Blind if robot_current_* is absent or older than CommandFreshnessTauMs.
     {
         const auto wall_now = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::system_clock::now().time_since_epoch()).count());
@@ -230,13 +214,9 @@ ControllerSession::PolicyTick ControllerSession::policy_tick(const rc::policy::G
             return out;
         }
     }
-    // ★ review I5 → Task 3d (rtD1e leg 5): the odometry TURN SIGN is a BELIEF (goal_adapter.h TurnSignBelief), folded here — BEFORE
-    //   the Blind check, so a Blind policy keeps observing and Blind ENDS when the belief drops (folded after it, as it was, a
-    //   Blind tick never observed again: a second latch). TIME-ALIGNED (review fix 2.2): the odometry sample describes the base at
-    //   now - its age (wall now minus robot_current_speed_timestamp); the pose describes it at now - the pose age; the pose's
-    //   heading change AND displacement between its last two times are compared with the odometry INTEGRATED over that same
-    //   interval. The history restarts only on a real gap in ticks (PolicyTickGate::kMaxTickGapS) — never on a hold: a Blind hold
-    //   is itself a hold, and clearing on it would never collect the two samples that end it.
+    // Fold odometry turn-sign belief (TurnSignBelief) BEFORE the Blind check so a Blind policy keeps
+    // observing and can recover. Time-align odometry (now - odo_age) with pose (now - pose_age) and
+    // reset history only on real tick gaps (> kMaxTickGapS), never on holds.
     {
         const rc::policy::Pose2 sp = rc::policy::to_policy_pose(robot_pose);
         const float v_s = odo_valid_ ? odo_v_ : 0.f, w_s = odo_valid_ ? odo_w_ : 0.f;
@@ -260,9 +240,8 @@ ControllerSession::PolicyTick ControllerSession::policy_tick(const rc::policy::G
             const float s_yaw = prm.policy_sigma_rel_yaw_rad * std::sqrt(dt_pose);
             const float s_p = std::hypot(prm.policy_unseen_odo_sigma_m, prm.policy_sigma_rel_xy_m * std::sqrt(dt_pose));
             const float s_corr = policy_pose_xy_std_ > 0.f ? policy_pose_xy_std_ : prm.policy_pose_drift_sigma_m;
-            // fix round 1 (review C-1/b): the POSE's own heading noise — room_concept's published heading std, the larger of the
-            // interval's two ends (it rises to 0.16-0.18 rad at a relocalisation, rtD1e). 0 = not published: only the odometry's
-            // relative sigma remains, and a yaw-only correction is then explained only through the translation residual (flagged)
+            // Pose heading noise: larger of the interval's two published heading stds; 0 means unpublished,
+            // leaving yaw-only corrections explained only via translation residual (flagged).
             const float s_pose_yaw = std::max(policy_pose_theta_std_, policy_prev_theta_std_);
             policy_sign_.update_interval(hist, *policy_prev_pose_t_, t_pose,
                                          std::remainder(sp.yaw - policy_prev_yaw_.value_or(sp.yaw), 2.f * std::numbers::pi_v<float>),
@@ -271,17 +250,15 @@ ControllerSession::PolicyTick ControllerSession::policy_tick(const rc::policy::G
         if (not policy_prev_pose_t_.has_value() or t_pose > *policy_prev_pose_t_)
         { policy_prev_pose_t_ = t_pose; policy_prev_yaw_ = sp.yaw; policy_prev_pose_p_ = sp.p; policy_prev_theta_std_ = policy_pose_theta_std_; }
     }
-    // Blind is decided below, once the contact returns are assembled: the policy may PROBE (fix round 1, review C-1/c)
+    // Blind action is decided after contact returns are assembled so the policy can run a safe in-place probe.
     const bool sign_blind = policy_sign_.flipped();
 
-    // ── the BODY: contact is judged against the BARE hull (contact.cpp); the planner's safety margin is a route preference
+    // Contact is judged against the bare hull (contact.cpp); the planner's safety margin is a route preference.
     policy_body_ = approach_body_;
     policy_body_->set_safety_margin(0.f);
     const rc::RobotFootprint &body = *policy_body_;
 
-    // ── the pose (the freshest one, as the tracker's control law used) — the ONLY quarter turn is to_policy_pose
-    // ★ review C1: the pose is the CALLER's — the freshest it has (drive_with_policy: tracker_pose_ else the scan-aligned one;
-    //   a move order: read_robot_pose_latest this cycle). Never a member that only some paths refresh.
+    // Use the caller's freshest pose; to_policy_pose applies the single quarter-turn conversion.
     const rc::policy::Pose2 pose = rc::policy::to_policy_pose(robot_pose);
 
     // ── base limits: the policy's speeds never above the capability; accelerations from it; the deadband measured
@@ -293,14 +270,9 @@ ControllerSession::PolicyTick ControllerSession::policy_tick(const rc::policy::G
     pp.release_risk_max = prm.policy_release_risk_max;
     pp.progress_scale_m = prm.policy_progress_scale_m;
 
-    // ── the cost-to-go: free = the planner's distance field > the body's inscribed radius (the centre can be there at
-    //    some heading); extra = the residual belief as a per-METRE density: residual_risk_weight x the nats the BODY covers
-    //    (GridPlanner::body_risk_at — the A*'s own per-metre charge; see grid_planner.h for the conversion)
-    // ★ Task 3f (b) (tour3A leg 1: the doorway goal line 2.4 m past the door lay beyond the newborn room's planner raster ⇒ the
-    //   field was +inf everywhere for 9 min). The field's grid covers the planner's extent ∪ the goal points ∪ the robot
-    //   (local_policy/field_extent.h); a cell OUTSIDE the planner's raster is UNSEEN — its distance to a known obstacle is the
-    //   raster's border value plus the way out (extended_distance: an UPPER bound on the clearance), its price the honest prior for unseen space: ln 2 nats per
-    //   planner cell the body covers (residual_risk.h's surprisal at a symmetric no-evidence prior, Jeffreys Beta(½,½)), not free and not a wall.
+    // Cost-to-go field over (planner extent ∪ goal points ∪ robot) via field_extent.h. Cells outside
+    // the planner raster are unseen: clearance uses extended_distance (upper bound) and density uses
+    // the Jeffreys Beta(1/2, 1/2) prior (ln 2 nats per covered planner cell).
     const float planner_cell = grid_planner_.cell_size();
     const Eigen::Vector2f ext_lo = grid_planner_.grid_origin() - 0.5f * Eigen::Vector2f::Constant(planner_cell);
     const rc::policy::PlannerExtent ext{ext_lo, ext_lo + planner_cell * Eigen::Vector2f(float(grid_planner_.width()), float(grid_planner_.height()))};
@@ -316,23 +288,15 @@ ControllerSession::PolicyTick ControllerSession::policy_tick(const rc::policy::G
                                                                     std::max(0.f, grid_planner_.params.residual_risk_weight));
     auto dist_fn = [this, ext](const Eigen::Vector2f &p)
     { return rc::policy::extended_distance(ext, p, [this](const Eigen::Vector2f &q) { return grid_planner_.distance_at(q); }); };
-    // (the base test is policy_free_fn — ONE definition, shared with the door route's shut-door vantage, C1 review M2)
+    // Shared base free test (policy_free_fn) so shut-door vantages and policy fields agree.
     auto free_fn = [base_free = policy_free_fn(), also_free](const Eigen::Vector2f &p) { return base_free(p) or (also_free and also_free(p)); };
-    // ★ F4: with a measured opening, its jambs' contact risk joins the density over the doorway's corridor — the SAME weight
-    //   turns its nats into metres, so F1's route surprisal reads it as nats too (a crossing at offset e adds R(e) nats:
-    //   ~0 on the centre line of a passable opening, so a passable door does not lean Unreachable; see doorway_corridor.h)
-    // ★ Task 3b: the door's LEAF (door_concept's hypotheses, room frame) is a known obstacle: with the hypothesis-dependent
-    //   excess of the soft residual cells it explains this cycle (sync_world_state), one mixture over its hypotheses prices the
-    //   body's centre at p (door_leaf.h door_leaf_density, on the bare inscribed radius free_fn uses). Every goal adds it: the
-    //   planner's prices this cycle are the share all hypotheses agree on.
+    // Add residual risk, motion clearance preferences (scaled by progress_scale_m), doorway jamb
+    // contact risk (doorway_corridor.h), and door leaf hypothesis mixture (door_leaf.h). When
+    // policy_leaf_evidence_ is active, skip the planner's exclusive passed-leaf group to avoid double-counting.
     auto extra_fn = [this, jambs, leaf = policy_leaf_evidence_, ext, unseen_density, dist_fn, ps = prm.policy_progress_scale_m, cl = motion_clear_, br = body.circumscribed_radius()](const Eigen::Vector2f &p)
     {
         const float w = std::max(0.f, grid_planner_.params.residual_risk_weight);
-        // ★ motion preferences: a clearance preference is nats per metre; x progress_scale_m is the policy's own nats -> metres-equivalent
-        //   (the field's `extra` is metres of path per metre travelled, route_surprisal converts back with the same weight)
-        //   When policy_leaf_evidence_ is active (cross or held doorway), door_leaf_density already prices the leaf mixture
-        //   with sigma_phi and residual coupling, so skip the planner's exclusive passed-leaf group to avoid double-counting.
-        return (ext.contains(p) ? (w > 0.f ? w * grid_planner_.body_risk_at(p, /*include_exclusive=*/leaf == nullptr) : 0.f) : unseen_density)   // Task 3f (b): unseen = the prior
+        return (ext.contains(p) ? (w > 0.f ? w * grid_planner_.body_risk_at(p, /*include_exclusive=*/leaf == nullptr) : 0.f) : unseen_density)
                + (cl.empty() ? 0.f : ps * rc::policy::clearance_density_at(cl, p, br))
                + (w > 0.f ? w * ((jambs ? rc::policy::doorway_risk_density(*jambs, p, [&](const Eigen::Vector2f &q) { return rc::policy::field_free_from_distance(dist_fn(q), grid_planner_.cell_size(), jambs->anchor.inscribed_radius_m); }) : 0.f)
                                  + (leaf ? rc::policy::door_leaf_density(*leaf, p) : 0.f)) : 0.f);
@@ -340,37 +304,32 @@ ControllerSession::PolicyTick ControllerSession::policy_tick(const rc::policy::G
     const bool new_goal = not policy_goal_.has_value() or policy_goal_who_ != who or not rc::policy::same_goal(*policy_goal_, spec);
     if (new_goal)
     {
-        // The field's grid: the planner's extent ∪ the goal points ∪ the robot (Task 3f (b): a goal is never off the grid it
-        // seeds), at the harness's validated 0.05 m resolution (the field's own resolution bounds what the progress monitor
-        // can call progress — CostToGo::resolution_m).
+        // Build the 0.05 m cost-to-go field over (planner extent ∪ goal points ∪ robot) using the same
+        // residual_risk_weight so Navigator converts field cost back to nats consistently.
         constexpr float kFieldCell = 0.05f;
         const rc::policy::CostToGo::Grid g = rc::policy::field_grid(ext, spec.points, pose.p, body.circumscribed_radius() + kFieldCell,
                                                                     kFieldCell);
-        // ★ F1: the navigator turns the field's priced-minus-length back into nats with the SAME weight extra_fn used.
         policy_nav_.set_route_risk_weight(std::max(0.f, grid_planner_.params.residual_risk_weight));
         policy_nav_.set_goal(spec.goal, g, free_fn, extra_fn, spec.points, body.circumscribed_radius());
         policy_goal_ = spec;
         policy_goal_who_ = who;
-        policy_unreach_latch_.on_new_goal();   // F1 (I4): a new goal is a new question
+        policy_unreach_latch_.on_new_goal();
         policy_world_hash_ = grid_planner_.world_hash();
-        // (the unseen-contact evidence is KEPT across goals: it is about what the body touched, in the odometry frame)
+        // Keep unseen-contact evidence across goals (it lives in the odometry frame).
         policy_last_mode_ = -1;
         std::println("[policy] goal for {}: {} at ({:.2f},{:.2f}){} — field built in {:.1f} ms, {:.2f} m from the robot", who,
                      goal_kind_name(spec.goal.kind), spec.goal.p.x(), spec.goal.p.y(),
                      spec.goal.yaw ? std::format(" facing {:.0f} deg", *spec.goal.yaw * 57.29578f) : std::string(),
                      policy_nav_.last_build_ms(), policy_nav_.field().at(pose.p));
     }
-    // ★ D4: an object / look / Reach place the field cannot reach from the robot (inside furniture the producer does not know of)
-    //   is HANDED BACK to the producer exactly like the approach standpoint (Task 3c) — it re-sites — never driven at.
-    //   (a goal that only turns has no place to hand back: the field is asked where the robot already stands)
+    // Hand back a non-turn-only place goal immediately if the newly built field is infinite at the robot.
     if (new_goal and not turn_only_rate_.has_value() and rc::standpoint::place_unreachable(policy_nav_.field().at(pose.p))
         and flag_standpoint_unreachable(std::format("the local policy's field has no route from ({:.2f},{:.2f}) to the place ({:.2f},{:.2f}) "
                                                     "— the body cannot stand there (furniture on it?) — handed back, not driven at",
                                                     pose.p.x(), pose.p.y(), spec.goal.p.x(), spec.goal.p.y())))
         std::println("[policy] {}: the field is infinite from the robot to ({:.2f},{:.2f}) — handing the place back to the producer "
                      "(D4: a place the body cannot stand is never driven at)", who, spec.goal.p.x(), spec.goal.p.y());
-    // ★ Live fix 2 ruling 4 — DIAGNOSTIC: a new goal whose field at the robot exceeds 10x the straight-line distance is
-    //   dumped (free mask summary, traps, residual density stats, goal points) to a file named in the log.
+    // Diagnostic dump when a new goal's cost-to-go at the robot exceeds 10x straight-line distance.
     if (new_goal)
     {
         float straight = std::numeric_limits<float>::infinity();
@@ -406,8 +365,7 @@ ControllerSession::PolicyTick ControllerSession::policy_tick(const rc::policy::G
             for (const auto &q : spec.points)
                 f << "goal_point " << q.x() << ' ' << q.y() << " free " << (free_fn(q) ? 1 : 0) << " field " << policy_nav_.field().at(q) << '\n';
             for (const auto &t : policy_nav_.traps()) f << "trap " << t.c.x() << ' ' << t.c.y() << " r " << t.r << '\n';
-            // Live fix 3: the density where it matters, and the straight line robot -> nearest goal point every 0.10 m
-            // (free flag, residual density, field) — enough to tell a disconnected free mask from a priced region
+            // Dump leaf, density, and straight-line samples (every 0.10 m) to distinguish disconnected free masks from priced regions.
             f << "leaf_hypotheses " << (policy_leaf_evidence_ ? policy_leaf_evidence_->leaf.hyps.size() : 0u) << " ; leaf_excess_cells "
               << (policy_leaf_evidence_ ? policy_leaf_evidence_->cells.size() : 0u) << " ; leaf_hard_in_swept "
               << (policy_leaf_evidence_ ? policy_leaf_evidence_->hard_in_swept : 0) << " ; leaf_nats_at_robot "
@@ -424,10 +382,8 @@ ControllerSession::PolicyTick ControllerSession::policy_tick(const rc::policy::G
                 f << "line " << u << ' ' << q.x() << ' ' << q.y() << " free " << (free_fn(q) ? 1 : 0) << " dist " << grid_planner_.distance_at(q)
                   << " extra " << extra_fn(q) << " field " << policy_nav_.field().at(q) << '\n';
             }
-            // ── WHO DREW IT (planner_attrib.h, 2026-12-14): tourDVw_p2's dump said "free 0, dist 0.18" along a one-cell row of
-            //    hard cells and nothing about which layer put them there. For the robot and every line sample: the nearest hard
-            //    planner cell within 1 m and every source that marks it; then a census of the hard cells within 1 m of the
-            //    robot or the line, by source. Same inputs and rules as the rasteriser (test_planner_attrib checks exactness).
+            // Hard-cell source attribution (planner_attrib.h): nearest hard planner cell within 1 m and
+            // per-layer census along robot -> nearest goal point.
             {
                 const rc::attrib::Lattice L{grid_planner_.lattice_xmin(), grid_planner_.lattice_ymin(), grid_planner_.cell_size()};
                 const float cs = grid_planner_.cell_size();
@@ -506,7 +462,7 @@ ControllerSession::PolicyTick ControllerSession::policy_tick(const rc::policy::G
                          "dumped to {}", who, f_robot, straight, fname);
         }
     }
-    policy_nav_.set_trap_veto(trap_veto);   // Live fix 2 ruling 2 (after set_goal, which clears it); empty = none
+    policy_nav_.set_trap_veto(trap_veto);   // set after set_goal (which clears it); empty = none
     // the field's density depends on the clearance entries only, quantised at the field's own cell (clearance_field_signature)
     const std::string motion_sig = rc::policy::clearance_field_signature(motion_clear_, policy_nav_.field().cell() > 0.f ? policy_nav_.field().cell() : planner_cell);
     if (new_goal) policy_motion_sig_ = motion_sig;
@@ -518,25 +474,21 @@ ControllerSession::PolicyTick ControllerSession::policy_tick(const rc::policy::G
         policy_world_hash_ = grid_planner_.world_hash();
     }
 
-    // ── odometry: the wheels' measured speeds integrated (never relocalised) — the frame UnseenContact keeps its evidence in
-    // ★ A GAP IN THE POLICY'S OWN TICKS (Halted / Pause / a move order / a probe owned the base) breaks the send history: what
-    //   reached the wheels then is not in policy_sent_ (a Pause stops the base without telling the policy), so the "commands
-    //   in force" would read a stopped robot as BLOCKED. Beyond the longest interval a tick can legitimately take (0.5 s, the
-    //   clamp of the odometry step) the history restarts: no unseen-contact update this tick, the odometry re-anchored — and
-    //   the evidence kept in the old odometry frame dropped with it (the base may have moved unseen by this integration).
-    // ★ review I1: an explicit INTERRUPTION (policy_interrupt(): Pause / Halt / a hold / the LiDAR-stall hold) is the same
-    //   event, and the Navigator's committed plan and pending prediction are dropped unjudged (Navigator::interrupt).
+    // Wheel-odometry integration (never relocalised) provides the frame for UnseenContact.
+    // On any tick gap (> 0.5 s) or explicit interruption (Pause/Halt/hold/LiDAR stall), drop the
+    // committed plan unjudged and restart send history and odometry so interrupted motion is not
+    // misread as unseen contact.
     const double prev_tick_s = policy_gate_.last_tick_s();
-    const bool resumed = policy_gate_.on_tick(now_s);   // a hold / Halt / stall noted, the first tick, or a gap (policy_tick_gate.h)
+    const bool resumed = policy_gate_.on_tick(now_s);
     const float dt_tick = resumed ? 0.f : static_cast<float>(std::max(0.0, now_s - prev_tick_s));
     const float v_meas = odo_valid_ ? odo_v_ : 0.f, w_meas = odo_valid_ ? odo_w_ : 0.f;
     if (resumed)
     {
-        policy_nav_.interrupt();   // drop the committed plan and its prediction UNJUDGED (an interruption is not evidence)
+        policy_nav_.interrupt();   // drop committed plan and prediction unjudged
         policy_sent_.clear(); policy_odom_.reset(); policy_unseen_.reset();
-        // (Task 3d: the turn-sign history is NOT cleared on a hold — see the belief's fold above)
+        // Turn-sign history is intentionally preserved across holds (see TurnSignBelief fold above).
     }
-    // Live fix 2 ruling 3: the TRUE pose age (no clamp) — tourP3 had 30 % of rows >= 0.5 s, hidden by the old 0.5 s clamp
+    // Unclamped pose stamp age in seconds.
     const float pose_age_s = world_model_pose_stamp_age_ms_ >= 0.f ? world_model_pose_stamp_age_ms_ * 1e-3f : 0.f;
     if (not policy_odom_.has_value()) policy_odom_ = pose;
     const rc::policy::Pose2 odom_before = *policy_odom_;
@@ -563,7 +515,7 @@ ControllerSession::PolicyTick ControllerSession::policy_tick(const rc::policy::G
     //    circumscribed radius + v_max over (2 horizons + latency) + the brake + 6 sigma — beyond it a return is dropped
     //    (the contact model would prune it anyway; this keeps the denoising cheap).
     std::vector<rc::policy::Return> returns;
-    const float latency_s = rc::policy::rollout_latency_s(pose_age_s, cmd_latency, policy_period_s_);   // C9: + the measured control period
+    const float latency_s = rc::policy::rollout_latency_s(pose_age_s, cmd_latency, policy_period_s_);   // includes measured control period
     const float sigma_r = prm.lidar_range_sigma_m;
     const float reach = body.circumscribed_radius() + limits.v_max * (2.f * pp.horizon_s + latency_s)
                       + limits.v_max * limits.v_max / (2.f * std::max(0.05f, limits.d_lin)) + 6.f * sigma_r;
@@ -594,7 +546,7 @@ ControllerSession::PolicyTick ControllerSession::policy_tick(const rc::policy::G
     in.w_now = w_meas;
     in.sigma_rel_xy = prm.policy_sigma_rel_xy_m;
     in.sigma_rel_yaw = prm.policy_sigma_rel_yaw_rad;
-    in.camera_half_fov_rad = prm.policy_camera_half_fov_rad;       // Task R
+    in.camera_half_fov_rad = prm.policy_camera_half_fov_rad;
     in.camera_range_m = prm.policy_camera_range_m;
     in.affordance_facing = prm.policy_affordance_facing;
     in.affordance_reach_m = prm.policy_affordance_reach_m;
@@ -606,21 +558,18 @@ ControllerSession::PolicyTick ControllerSession::policy_tick(const rc::policy::G
     in.base = limits;
     in.latency_s = latency_s;
     in.now_s = now_s;
-    // ★ MOTION PREFERENCES (2026-12-11): speed / turn-rate / slow_near are costs in nats the policy adds to each candidate
+    // Motion preferences: speed, turn-rate, and slow_near costs in nats added to each candidate.
     in.body_radius_m = body.circumscribed_radius();
     if (motion_prefs_.v_pref) { in.v_pref = *motion_prefs_.v_pref; in.v_level = motion_prefs_.v_level; }
     if (motion_prefs_.w_pref) { in.w_pref = *motion_prefs_.w_pref; in.w_level = motion_prefs_.w_level; }
     in.slow_near = motion_slow_;
 
-    // ★ Task 3d fix round 1 (c) — BLIND WHILE THE TURN SIGN IS IN DOUBT, AND AN EPISTEMIC WAY OUT. The goal is not driven
-    //   (the world may be mirrored); instead the policy turns in place at the base's smallest executable rate if the contact
-    //   model clears BOTH directions (local_policy.h sign_probe) — the turn's evidence settles the sign either way: a false Blind
-    //   ends, a true flip stays Blind. The probe alternates direction every horizon so the net rotation stays ~0. No safe probe:
-    //   held, and reported. Any of these interrupts the Navigator's plan (a hold).
+    // While turn sign is in doubt (sign_blind), do not drive the goal: run an alternating in-place
+    // probe if sign_probe clears both directions, or hold if unsafe. Once the probe confirms a flip,
+    // latch EMERGENCY and hand the active goal back once.
     if (sign_blind and policy_sign_safety_.on_tick(policy_sign_.probe_decisive(pp.horizon_s)) == rc::policy::TurnSignSafety::Tick::Entered)
     {
-        // ★ (ruling + fix round 2) EMERGENCY ENTRY — the probe's own evidence has answered "flipped": one more probe buys nothing.
-        //   Stop, report ONCE, hand the active goal back ONCE (this tick's Unreachable), then the latch holds idle (top of the tick).
+        // EMERGENCY entry: probe confirmed flipped sign; stop, hand back goal once, then hold idle.
         std::println("[policy] EMERGENCY: odometry turn sign flipped (P={:.4f}) — the probe confirmed it; goal '{}' handed back, robot "
                      "held until the operator clears it (Stop)", policy_sign_.p_flipped(), who);
         policy_sign_.set_probing(false);
@@ -665,17 +614,17 @@ ControllerSession::PolicyTick ControllerSession::policy_tick(const rc::policy::G
     const rc::policy::Navigator::Step st = policy_nav_.step(in, pp);
     const double step_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     const Decision &d = st.d;
-    const float f_here = policy_nav_.field().at(pose.p);             // the PRICED cost-to-go (route choice, reachability)
-    const float route_here = policy_nav_.field().at_length(pose.p);  // the cheapest route's METRES (progress; Live fix 3)
+    const float f_here = policy_nav_.field().at(pose.p);             // priced cost-to-go (route choice, reachability)
+    const float route_here = policy_nav_.field().at_length(pose.p);  // cheapest route length in metres (progress)
 
-    // ── act
+    // Act on the Navigator decision.
     const bool moving = d.mode == Decision::Mode::Drive or d.mode == Decision::Mode::Release;
-    // ★ F1: Unreachable is the trapped field's (st.unreachable) or the reachability belief's (st.hand_back: the place's log-odds
-    //   that no motion escapes exceeds log(route / (v_max dt)) — reachability_belief.h). A Stuck alone is a hold (below).
+    // Unreachable comes from a trapped field (st.unreachable) or the reachability belief (st.hand_back);
+    // a single Stuck tick is a hold.
     if (st.unreachable or st.hand_back)
     {
         out.verdict = PolicyVerdict::Unreachable;
-        policy_unreach_latch_.on_verdict(true);   // F1 (I4): reported by the protocol even after the belief restarts
+        policy_unreach_latch_.on_verdict(true);   // latch verdict for protocol even after belief restarts
         out.why = st.unreachable
             ? std::format("the goal is no longer reachable from ({:.2f},{:.2f}) after a trap at ({:.2f},{:.2f})", pose.p.x(),
                           pose.p.y(), st.trap ? st.trap->c.x() : 0.f, st.trap ? st.trap->c.y() : 0.f)
@@ -698,8 +647,8 @@ ControllerSession::PolicyTick ControllerSession::policy_tick(const rc::policy::G
     else
     {
         out.verdict = d.mode == Decision::Mode::Arrived ? PolicyVerdict::Arrived : PolicyVerdict::Held;
-        // Live fix 2: a sensing contradiction (returns inside the body) is a HOLD, not a stuck verdict — never a hand back.
-        // F1: a Stuck is a HOLD too — the next tick decides again; the hand back is the belief's (above)
+        // A sensing contradiction (returns inside the body) is a hold, never a stuck hand-back.
+        // A single Stuck tick is also a hold; hand-back is decided by the reachability belief above.
         out.stuck = d.mode == Decision::Mode::Stuck and not d.sensing_contradiction;
         out.why = d.why;
         if (d.mode == Decision::Mode::Arrived) note_why(rc::why::Cause::Arrived, std::format("{}: the policy reached the {} goal", who, goal_kind_name(spec.goal.kind)));
@@ -752,7 +701,7 @@ ControllerSession::PolicyTick ControllerSession::policy_tick(const rc::policy::G
         policy_csv_.flush();
     }
     if (out.why.empty()) out.why = d.why;
-    out.field_evaluated = true;   // Task 3d: the field was built and read at the robot this tick
+    out.field_evaluated = true;   // field was built and read at the robot this tick
     out.field_m = f_here;
     out.route_m = route_here;
     return out;
@@ -766,10 +715,9 @@ bool ControllerSession::drive_with_policy(const ControllerRobotPose &robot_pose,
 {
     const std::uint64_t now = time_source();
     const ControllerRobotPose &cpose = tracker_pose_.has_value() ? *tracker_pose_ : robot_pose;
-    chain_hybrid_place_ = false;   // set again only by the PLACE branch below (port step 5)
-    // Task 3b: the leaf is held while the cross below holds it — and (Task 3f r1, I-1) after it, while the body is still within
-    // the doorway's reach (door_leaf.h body_within_door_zone): the goal after a passage must still route around the leaf and
-    // the jambs it just went past. Released once outside, or on a room-frame change (the held geometry is the old frame's).
+    chain_hybrid_place_ = false;   // set again only by the PLACE branch below
+    // Hold the doorway leaf and jambs after a crossing while the body remains inside body_within_door_zone
+    // so the next goal still routes around them; release once outside or on a room-frame change.
     policy_leaf_ = {};
     policy_held_active_ = false;
     if (policy_held_jambs_.has_value() and policy_held_room_ == current_room_name_
@@ -794,9 +742,9 @@ bool ControllerSession::drive_with_policy(const ControllerRobotPose &robot_pose,
     rc::policy::GoalAdapterParams gp;
     gp.tol_xy = path_controller.goal_threshold();
     gp.tol_yaw = path_controller.params.align_yaw_tol_rad;
-    // the cross's goal line lies 2 tol_xy BEYOND the standoff (review I3)
-    gp.past_m = standoff + 2.f * gp.tol_xy;   // review I3: real slack — the protocol's through (s >= standoff) is the ONE
-                                              // definition of arrival; decide() never reports Arrived for a Doorway
+    // Place the cross goal line 2*tol_xy beyond standoff so cross_protocol (s >= standoff) is the
+    // single definition of crossing completion (decide() never reports Arrived for a Doorway).
+    gp.past_m = standoff + 2.f * gp.tol_xy;
     gp.inscribed_radius_m = bare.inscribed_radius();
     const auto stop_here = [&](rc::why::Cause c, const std::string &why)
     {
@@ -804,11 +752,8 @@ bool ControllerSession::drive_with_policy(const ControllerRobotPose &robot_pose,
         note_no_command(); motion_commander.stop_robot();
     };
 
-    // ── 0. A CONTINUOUS MISSION ROUTE (Task 8 ruling 1): its waypoints are successive Place goals for the Navigator
-    //       (goal_adapter.h route_goal_step) — the authored order (reversed with the run), laps as the mission counts them,
-    //       each repaired to the nearest feasible pose as build_route repairs them; the next one on Arrived; the final one
-    //       keeps the route's end heading if it has one. A waypoint the policy cannot reach (Stuck / Unreachable) is
-    //       skipped with a line, as the route builder defers one. The tour ends by the mission's own stop.
+    // ── 0. Continuous mission route: drive waypoints as successive Place goals (route_goal_step) in
+    //       authored order (reversed if route_reverse_), skipping waypoints only on Unreachable.
     if (params_ != nullptr and params_->route_continuous and mission_.running())
     {
         if (policy_route_index_ < 0)
@@ -835,7 +780,7 @@ bool ControllerSession::drive_with_policy(const ControllerRobotPose &robot_pose,
         {
             const std::string who = std::format("mission '{}' wp {}", mission_.selected_name(), step.index + 1);
             const auto tick = policy_tick(*step.goal, who, cpose, obstacle_tracker, motion_commander, now);
-            // F1: a Stuck is a hold; only the Unreachable verdict (trapped field or reachability belief) skips the waypoint
+            // Only Unreachable (trapped field or reachability belief) skips the waypoint; Stuck holds.
             const bool skip = tick.verdict == PolicyVerdict::Unreachable;
             if (skip) std::println("[policy] {}: cannot be reached ({}) — skipped", who, tick.why);
             if (tick.verdict == PolicyVerdict::Arrived or skip)
@@ -868,29 +813,20 @@ bool ControllerSession::drive_with_policy(const ControllerRobotPose &robot_pose,
             std::function<bool(const Eigen::Vector2f &)> corridor;
             std::function<bool(const Eigen::Vector2f &, float)> veto;
             std::optional<rc::policy::DoorwayRisk> jambs;
-            // ★ Task 3b: the LEAF door_concept models (anchor frame, rigid with the anchor's pose) in the room frame — a known
-            //   obstacle in the field (policy_tick) and the explanation of its residual cells (sync_world_state, next cycle)
+            // Transform door_concept's leaf hypotheses (anchor frame) into room frame for the field and residual coupling.
             policy_leaf_ = {};
             if (cp.anchor_pose.x.allFinite() and not anchor_cross_->leaves.empty())
                 policy_leaf_ = rc::policy::door_leaf_in_room(cp.anchor_pose, anchor_cross_->leaves, cpose);
             policy_leaf_room_ = current_room_name_;
             if (cp.drive)
             {
-                // ★ Task 3b (rtD1c leg 5: a 0.03-0.3-score gap locked on the open leaf set the goal line and the veto): the
-                //   measured gap enters through F4's risk mixture and the corridor union below, and the trap veto is that union's
-                //   (doorway_corridor.h disc_meets_doorway_risk_corridor — fix round 1, I-2: no mean of a bimodal mixture). The
-                //   goal line was the ANCHOR's always; since Task 3e it is the MAP line below (a low-score leaf gap still loses).
-                // ★ Task 3e (1) (rtD1h leg 5: an anchor aliased ~1.9 m / 70° off the door replaced a 0.99-score gap on the true
-                //   opening and pulled the robot back out of the doorway): the goal line is the MAP of two hypotheses — "the
-                //   anchor is the door" (its own P(not lost) × its lateral coverage) vs "the gap is the door" (its score × its
-                //   coverage) — a SELECTION, never their average (doorway_hypotheses.h says why the disagreement cannot choose).
-                //   Fix round 1: the anchor's block is AGED by the motion since its stamp (I-1: one missed block widens it, it is
-                //   never zeroed; r2: the motion actually made, and a parked / not-drivable block raises λ), and the choice is the MAP of a RECURSIVE belief (I-2: evidence accumulates per cycle under a
-                //   switching hazard — inertia without a hysteresis band). The risk mixture and the veto below carry BOTH (F4/3b).
+                // Select the cross goal line as the MAP of a recursive belief over two hypotheses
+                // (anchor vs measured gap, doorway_hypotheses.h) rather than averaging them. Age the
+                // anchor by actual robot motion since its stamp; include both hypotheses in the jamb
+                // risk mixture and trap veto below.
                 const float body_half_w = 0.5f * (bare.support_radius(0.f, Eigen::Vector2f(1.f, 0.f))
                                                   + bare.support_radius(0.f, Eigen::Vector2f(-1.f, 0.f)));
-                const double lambda = anchor_owner_p_lost().value_or(anchor_lost_.lambda);   // ⚑ D-B hook: the owner's P(lost)
-                // fix round 2 (c): aged by the motion ACTUALLY made since the block's stamp (the localiser's pose then vs now)
+                const double lambda = anchor_owner_p_lost().value_or(anchor_lost_.lambda);   // owner's P(lost) if published
                 const ControllerRobotPose then = policy_pose_at(cp.anchor_pose.stamp_ms).value_or(cpose);
                 const auto aged = rc::policy::aged_anchor(cp.anchor_pose, double((cpose.pos - then.pos).norm()),
                                                           double(std::remainder(cpose.theta - then.theta, 2.f * std::numbers::pi_v<float>)));
@@ -922,9 +858,7 @@ bool ControllerSession::drive_with_policy(const ControllerRobotPose &robot_pose,
                 // the far side is not in the planner's map: the measured opening's corridor joins the near room to the goal
                 // line (1 m back into the room just left; one field cell past the line)
                 const float back = 1.0f, ahead = gp.past_m + 0.05f;
-                // ★ F4: the jambs in the route's risk. Each opening's along-wall / along-normal sigmas from its own pose, the
-                //   contact model's shared offset (sigma_rel_xy with the body-geometry sigma PolicyInput carries — the sigma the
-                //   policy's rollouts use), each jamb edge measured with the LiDAR's range sigma.
+                // Jamb contact risk in the doorway corridor from pose covariance, body geometry sigma, and LiDAR range sigma.
                 const float g_body = rc::policy::PolicyInput{}.body_geometry_sigma_m;
                 const float sigma_s = std::hypot(params_ != nullptr ? params_->policy_sigma_rel_xy_m : 0.f, g_body);
                 const float sigma_r = params_ != nullptr ? params_->lidar_range_sigma_m : ControllerParams{}.lidar_range_sigma_m;
@@ -935,18 +869,16 @@ bool ControllerSession::drive_with_policy(const ControllerRobotPose &robot_pose,
                     return rc::policy::doorway_jambs(rc::policy::gap_in_room(rp, width, cpose), geo.sigma_lat, sigma_n, sigma_s,
                                                      sigma_r, bare, back, ahead);
                 };
-                // ★ rtD1c leg 5: the [gap] detector locked onto the open LEAF (0.40-0.52 m, score 0.03-0.3, against an 0.87 m
-                //   door) and the corridor followed it. The ANCHOR's opening is the door; the gap measurement is a second
-                //   hypothesis weighted by its own score (doorway_corridor.h DoorwayRisk) — and the corridor is either one's.
+                // Model the doorway as a mixture of the anchor opening and (when present) the measured gap weighted by gap_score.
                 rc::policy::DoorwayRisk risk{jambs_of(cp.anchor_pose, cp.anchor_width), std::nullopt, 0.f};
                 if (cp.on_gap) { risk.gap = jambs_of(cp.drive_pose, cp.drive_width); risk.p_gap = cp.gap_score; }
                 jambs = risk;
-                // Task 3f r1 (I-1): held for the goals after this cross while the body is within the doorway's reach
+                // Keep doorway jambs and leaf held for subsequent goals while the body remains within the door zone.
                 policy_held_jambs_ = risk;
                 policy_held_leaf_ = policy_leaf_;
                 policy_held_room_ = current_room_name_;
-                // clean18 + leaf-guesses: remember the leaf as the room's passed leaf only once the crossing has switched
-                // into the new room (clearing), so an aborted cross attempt of an uncrossed door ahead never overwrites it.
+                // Record the room's passed leaf only after switching into the new room (clearing), so an
+                // aborted cross attempt of an uncrossed door never overwrites it.
                 if (door_passage_.clearing())
                 {
                     if (policy_passed_leaf_room_ != current_room_name_) policy_passed_leaf_logged_.clear();
@@ -954,16 +886,14 @@ bool ControllerSession::drive_with_policy(const ControllerRobotPose &robot_pose,
                     policy_passed_leaf_room_ = current_room_name_;
                 }
                 corridor = [risk](const Eigen::Vector2f &p) { return rc::policy::in_doorway_risk_corridor(risk, p); };
-                // Live fix 2 ruling 2: the measured opening (at least the body's width) is evidence the body fits there — no
-                // trap may block it; the bare body's full width = its lateral support both sides
+                // Veto traps that would block the measured doorway corridor (at least bare body width).
                 const float body_w = bare.support_radius(0.f, Eigen::Vector2f(1.f, 0.f)) + bare.support_radius(0.f, Eigen::Vector2f(-1.f, 0.f));
                 veto = [risk, body_w](const Eigen::Vector2f &c, float r)
                 { return rc::policy::disc_meets_doorway_risk_corridor(risk, c, r, body_w); };
             }
             else
             {
-                // a waiting cycle carries no evidence about which line is the door: the hazard alone, so the next drive cycle
-                // weighs only its own interval (Task 3e r1)
+                // Waiting cycle carries no line-choice evidence: apply switching hazard only.
                 if (doorway_belief_t_ >= 0.0)
                 {
                     const double t_now = steady_now_s();
@@ -972,13 +902,12 @@ bool ControllerSession::drive_with_policy(const ControllerRobotPose &robot_pose,
                 }
                 const float half_len = approach_body_.support_radius(0.f, Eigen::Vector2f(0.f, 1.f));
                 spec = rc::policy::heading_goal(cpose.pos, rc::policy::to_policy_pose(cpose).yaw + rc::anchor_wait_aim(cp.pose, half_len),
-                                                gp.tol_yaw, gp.tol_xy);   // the hold's precision (fix A), as orient / lock-on
+                                                gp.tol_yaw, gp.tol_xy);
             }
             const auto tick = policy_tick(spec, who + (cp.drive ? "" : " (waiting)"), cpose, obstacle_tracker, motion_commander, now,
                                           corridor, veto, jambs);
-            // F1: a Stuck is a hold; the crossing is handed back only on the Unreachable verdict (trapped field / belief)
-            // ★ Task 3f (c): past the room switch a field BUILT and READ non-finite at the robot for the no-route clock's span
-            //   gives the clearing up (policy_tick_gate.h ClearingNoRoute) — the passage concludes by its room-switch rule
+            // Hand back on Unreachable (trapped field / reachability belief), or after kNoRouteReportMs of
+            // non-finite evaluated field while clearing past the room switch.
             bool clearing_no_route = false;
             if (door_passage_.clearing())
             {
@@ -994,8 +923,8 @@ bool ControllerSession::drive_with_policy(const ControllerRobotPose &robot_pose,
             else if (clearing_no_route)
                 cross_hand_back(std::format("the local policy has no route to the goal line for {:.1f} s", rc::policy::kNoRouteReportMs * 1e-3),
                                 /*timed_out=*/false, motion_commander);
-            // ★ Live fix 4 ruling 4: waiting for an anchor never seen, FACING where it was published, for one plan duration
-            //   (2 holds) — nothing at this pose changes it: hand the cross back and let the passage reposition (approach).
+            // If facing the unpublished anchor for one plan duration (2 horizons) without seeing it,
+            // hand back and let the passage reposition.
             else if (not cp.drive and policy_stale_wait_.on_tick(tick.verdict == PolicyVerdict::Arrived, steady_now_s(),
                                                                 2.0 * (params_ != nullptr ? params_->policy_horizon_s : 1.0)))
             {
@@ -1011,19 +940,12 @@ bool ControllerSession::drive_with_policy(const ControllerRobotPose &robot_pose,
         return false;
     }
 
-    // ── 2a. A DOOR ROUTE (controller_door_passage.h ROUTE MODE): the planned curve's points as successive Place goals, exactly
-    //        as a mission tour's waypoints are (step 0) — fixed points on ONE planned route, never re-decided per cycle. The
-    //        last carries the leg's heading. Arrived at the last ⇒ the passage is told; an Unreachable verdict (F1: not a Stuck)
-    //        ⇒ the route failed, and the passage rebuilds it once.
-    //        ★ C1 (2026-11-02): the policy drives the WHOLE passage. Up to the vantage the route's points are the APPROACH
-    //        target; past it the goal is the cross (step 1, anchor_cross_), which drive_door_route raises only when the
-    //        protocol's cross precondition holds (P(open), the mouth seen through it, near side, within, facing). Until it
-    //        does, the base HOLDS at the vantage — a shut door never gets a through goal.
+    // ── 2a. Door route: drive the planned curve's points as successive Place goals (last carries leg
+    //        heading). Up to the vantage, points are the approach target; past it, hold at the vantage
+    //        until drive_door_route raises anchor_cross_ (shut doors never get a through goal).
     if (door_route_leg_.has_value())
     {
-        // ★ clean18: a route point whose field goes infinite under a map update held the robot for 13 minutes: F1 folds no evidence
-        //   at T = inf, and this branch returned before the no-route clock. "No route" is the same observation here as for every
-        //   other goal (policy_tick_gate.h ClearingNoRoute, kNoRouteReportMs reused), and it ends in the route's failure path.
+        // Fail the route if the evaluated field stays non-finite for kNoRouteReportMs (ClearingNoRoute).
         const auto no_route_outlasted = [&](const auto &tick)
         {
             using O = rc::policy::NoRouteObs;
@@ -1061,14 +983,14 @@ bool ControllerSession::drive_with_policy(const ControllerRobotPose &robot_pose,
         }
         if (door_route_leg_->through and door_route_goal_index_ >= door_route_vantage_goals_ and door_reaim_goal_.has_value())
         {
-            // door-passable spec step 2: off-axis at the vantage ⇒ re-aim on the perceived opening (set by drive_door_route)
+            // Off-axis at the vantage: re-aim on the perceived opening set by drive_door_route.
             const auto goal = rc::policy::place_goal(door_reaim_goal_->first, door_reaim_goal_->second, gp.tol_xy, gp.tol_yaw);
             const std::string who = std::format("door re-aim {}", door_route_leg_->door);
             const auto tick = policy_tick(goal, who, cpose, obstacle_tracker, motion_commander, now);
             const bool no_route = no_route_outlasted(tick);
             if (tick.verdict == PolicyVerdict::Unreachable or no_route)
             {
-                // final review I1: an axis point the body cannot reach is the route's failure, reported as the route branch does
+                // Unreachable re-aim point fails the route just like the main route branch below.
                 const std::string why = tick.verdict == PolicyVerdict::Unreachable ? tick.why : no_route_why;
                 std::println("[door-route] {}: {} cannot be reached ({}) — the route is blocked", door_route_leg_->door, who, why);
                 door_route_active_ = false;
@@ -1118,9 +1040,8 @@ bool ControllerSession::drive_with_policy(const ControllerRobotPose &robot_pose,
         return false;
     }
 
-    // review I4: gated on a TARGET (and, below, on the field), not on an A* route. ★ Task 13: the claimed affordance OR the manual
-    // goal (click / mission go_to) — select_target clears last_target_info_ for a manual one, so gating on it alone stopped every
-    // go_to with "the policy has no goal" (vlm_live1). Only the PLACE below reads the manual goal; lock-on / orient stay affordance-only.
+    // Gate on either a claimed affordance or a manual goal (click / mission go_to); lock-on and orient
+    // remain affordance-only.
     const auto place_target = rc::policy::policy_place_target(last_target_info_, manual_target_room_);
     if (not place_target.has_value())
     {
@@ -1183,17 +1104,13 @@ bool ControllerSession::drive_with_policy(const ControllerRobotPose &robot_pose,
                     turn_only_rate_.reset();
                     return false;
                 }
-                // Live fix 4 ruling 1: the orient goes to its standpoint first (a Place with yaw); its protocol (look / timeout)
-                // runs only once there — on the way, an incidental heading match is not the look
-                // ★ Task O: the standpoint is the PUBLISHED target (our repair had put it 0.02 m from the robot, 0.18 m short of the
-                //   offer), and "there" is the affordance's OWN precondition: the `*_reach_prob >=` clause of ITS contract against
-                //   the feedback node (fix round 1, I3 — no sibling lookup); no such clause or no measurement: the distance tolerance.
+                // Drive to the published standpoint first (if admissible), and run step_orient only once
+                // settled (checked by contract precondition if present, else distance tolerance).
                 ControllerTargetInfo orient_t = *last_target_info_;
                 orient_t.room_pos = rc::policy::goal_target_pos(last_raw_target_pos_, orient_t.room_pos,
                                                                 published_target_admissible(orient_t));
                 const auto pre = contract_precondition(contract);
-                // ★ I4: the bound runs from the STEP'S ENTRY with the contract's own timeout (nothing else started a clock before the
-                //   robot was settled, so an unmet precondition hovered for ever); the same give-up the protocol's timeout reports
+                // Enforce the contract timeout from step entry so an unmet precondition cannot hover forever.
                 if (rc::policy::step_entry_expired(orient_entry_ms_, orient_entry_node_, active_target_id_, now, contract.timeout_ms))
                 {
                     motion_commander.stop_robot();
@@ -1223,10 +1140,9 @@ bool ControllerSession::drive_with_policy(const ControllerRobotPose &robot_pose,
         }
     }
 
-    // ── 4. A PLACE: a reach standpoint, a click target, a mission go_to, a mission waypoint (place_target: gated above)
-    // ★ Live fix 4 ruling 2: a CROSS whose anchor door_concept has not hung yet is WAITED for, still — never driven as a room
-    //   route to the far room's through-pose (tourP8: `back up v=-0.35` toward a target 6.8 m away for a cycle per claim).
-    //   door_concept hangs one on every cross claim (the cycle after it sees it); bounded by the cross contract's timeout.
+    // ── 4. Place: reach standpoint, click target, mission go_to, or mission waypoint.
+    // Wait in place for door_concept to hang the cross anchor (bounded by the cross contract timeout)
+    // rather than driving to the far room's through-pose as a plain room route.
     if (place_target->from_affordance and place_target->node_name.ends_with("_cross"))
     {
         if (policy_no_anchor_since_ms_ == 0) policy_no_anchor_since_ms_ = now;
@@ -1242,8 +1158,8 @@ bool ControllerSession::drive_with_policy(const ControllerRobotPose &robot_pose,
         return false;
     }
     policy_no_anchor_since_ms_ = 0;
-    // ★ Task O fix round 1 (I2): toward the PUBLISHED target (the repair is an admissible substitute only), and — when the active
-    //   contract states a precondition probability — completed by IT, not by arriving within tol_xy
+    // Drive toward the published target (repaired point only if published is inadmissible); if the
+    // contract has a precondition probability, complete by it rather than tol_xy alone.
     ControllerTargetInfo place_t = *place_target;
     std::optional<rc::policy::OrientPrecondition> place_pre;
     if (place_t.from_affordance)
@@ -1251,7 +1167,7 @@ bool ControllerSession::drive_with_policy(const ControllerRobotPose &robot_pose,
         place_t.room_pos = rc::policy::goal_target_pos(last_raw_target_pos_, place_t.room_pos, published_target_admissible(place_t));
         if (target_contract_known_) place_pre = contract_precondition(target_contract_);
     }
-    // ★ fix round 2 (b): a Place that waits on the precondition probability is bounded from its entry by the contract's own timeout
+    // Bound a Place waiting on a precondition probability from step entry by the contract timeout.
     if (place_pre.has_value() and place_pre->p < place_pre->complete_at
         and rc::policy::step_entry_expired(place_entry_ms_, place_entry_node_, active_target_id_, now, target_contract_.timeout_ms))
     {
@@ -1262,22 +1178,16 @@ bool ControllerSession::drive_with_policy(const ControllerRobotPose &robot_pose,
         policy_reset();
         return false;
     }
-    // LA1: at afford_room, inside the place's own tol_xy (= the chain's goal_threshold, M6; so the goal's yaw does not move during the
-    // approach), the arrival takes the place look's held gaze step as its facing (controller_session.cpp room_look_for)
+    // At afford_room inside tol_xy, use the held room-look gaze step as terminal facing.
     bool room_look = false;
     if (const auto look = room_look_for(place_t, cpose.pos, gp.tol_xy, gp.tol_yaw); look.has_value()) { place_t.yaw_rad = *look; room_look = true; }
     const auto spec = rc::policy::goal_for_target(place_t, cpose, std::nullopt, rc::policy::GoalMode::Place,
                                                   wants_final_facing(place_t) or room_look, gp, place_pre);
     if (not spec.has_value()) { stop_here(rc::why::Cause::PolicyHold, "no goal could be built"); return false; }
     const std::string who = place_t.node_name.empty() ? std::string("target") : place_t.node_name;
-    // ── PORT STEP 5: THE HYBRID. A plain Place is the CHAIN's (planner -> spline -> PLAIN tracker, with the monitors); the policy
-    //    drives here only an EPISODE the chain handed it, and while the chain has no route yet. A WAIT (step 4) holds and watches.
-    // ★ 2026-11-16 (hy2_warm1, aff_door_24_close: 247 mode flips): A HOLD AT THE STANDPOINT IS NOT A PLACE TO DRIVE TO. Once a
-    //   Reach whose goal is the world's to bring about has arrived, consume_goal_reached keeps the claim and waits there
-    //   (reach_wait_target_). The chain still held its fitted route, so every other cycle it took the base, its window test
-    //   failed at the standpoint, it handed off, the policy re-arrived, and the wait's protocol ran only on those cycles.
-    //   While the hold is in force the goal is the policy's, exactly as without the hybrid: it re-arrives every cycle and the
-    //   wait runs in consume_goal_reached. No chain route, no episode, no re-plan for a target that has been reached.
+    // Hybrid mode: delegate a plain Place with a fitted spline to the tracker chain; policy handles
+    // handed-off episodes, waits, and targets without a fitted route yet. Keep standpoint holds
+    // (reach_wait_target_) on the policy so the chain does not alternate mode flips on an already-reached target.
     const bool standpoint_hold = active_target_id_ != 0 and reach_wait_target_ == active_target_id_;
     if (standpoint_hold and (chain_ep_.active or chain_ep_request_ != nullptr)) { chain_ep_ = {}; chain_ep_request_ = nullptr; }
     if (chain_hybrid_on() and not place_pre.has_value() and not standpoint_hold)
@@ -1316,10 +1226,9 @@ bool ControllerSession::drive_with_policy(const ControllerRobotPose &robot_pose,
         if (not lockon_.active()) policy_reset();
         return false;
     }
-    // NO FIELD ROUTE: the goal is not reachable on the map from here — the existing no-route clock reports it (5 s, the same
-    // liveness bound the planner's no-route hold has: report_unreachable_if_no_route)
-    // review I4 / M4 + Task 3d: "no route" = the FIELD, BUILT and READ at the robot, is non-finite; a tick that evaluated no field
-    // (Blind / stale / frame wait / no map) neither starts nor advances the clock (policy_tick_gate.h advance_no_route_clock)
+    // No-route clock (5 s liveness bound for report_unreachable_if_no_route): only a built and evaluated
+    // non-finite field (or an explicit Unreachable verdict on EMERGENCY entry) advances the clock;
+    // Blind/stale/frame-wait ticks do not.
     {
         using O = rc::policy::NoRouteObs;
         // an Unreachable VERDICT on a tick that evaluated no field (the turn-sign EMERGENCY's entry tick) is a statement, not an
@@ -1332,8 +1241,8 @@ bool ControllerSession::drive_with_policy(const ControllerRobotPose &robot_pose,
         if (obs == O::Infinite)
             note_why(rc::why::Cause::NoRoute, std::format("{}: the cost-to-go is infinite at the robot — no way to the goal on the map", who));
     }
-    // UNREACHABLE: handed back through the protocol (a mouse target is dropped by the no-route clock). F1: a Stuck is a hold —
-    // the reachability belief's verdict, not a single Stuck tick, is what hands back
+    // Hand back on Unreachable (reachability belief verdict, not a single Stuck tick): Reach is handed
+    // back immediately; other contracts and mouse targets use the 5 s no-route clock.
     if (tick.verdict == PolicyVerdict::Unreachable)
     {
         // a Reach is handed back at once (the producer offers another); any other contract / a mouse target goes through

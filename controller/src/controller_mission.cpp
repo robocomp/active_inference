@@ -200,9 +200,8 @@ bool uses_mission(DriveMode m)
 void MissionRunner::set_mode(DriveMode m)
 {
     if (m == mode_) return;
-    // Affordances and Mission (a typed command) are the SAME condition as far as the base is concerned — the
-    // affordances drive, the command only restricts what they may select — so moving between them must not end the
-    // run (live try24: selecting Mission disarmed the base and the robot sat still).
+    // AffordancesOnly and Command are both affordance-driven (a typed command only restricts selection),
+    // so switching between them does not end the active run.
     const auto affordance_driven = [](DriveMode d) { return d == DriveMode::AffordancesOnly or d == DriveMode::Command; };
     const bool same_condition = affordance_driven(m) and affordance_driven(mode_);
     mode_ = m;
@@ -363,10 +362,7 @@ bool MissionRunner::select(const std::string &name)
     }
     if (selected_ == name) return true;
     selected_ = name;
-    // Use the ONE canonical refresh. This used to rebuild display_wps_ inline, which bypassed the
-    // drive-mode gate and the click-target precedence that refresh_display_waypoints() applies — so
-    // selecting a mission could leave the canvas showing a route the mode says is not driving, or a
-    // stale click marker sitting on top of it. Two code paths for "what is drawn" is one too many.
+    // Use refresh_display_waypoints() so drive-mode gating and click-target precedence stay consistent.
     refresh_display_waypoints();
     std::printf("[mission] selected '%s' (%zu waypoints)\n", name.c_str(), it->waypoints.size());
     std::fflush(stdout);
@@ -552,16 +548,8 @@ bool MissionRunner::move_waypoint(int index, const Eigen::Vector2f &pos)
     return true;
 }
 
-// ── EDITING AN EXISTING TOUR ──────────────────────────────────────────────────────────────────────
-// ★WHY THESE EXIST. Dragging was the whole editor: move_waypoint() could reposition a stored tour's
-// points, but there was no way to ADD one or DROP one. Fixing a tour that clipped a corner meant
-// re-recording it from scratch, because start_recording() clears the buffer and add_point() refuses
-// outside Recording. So a five-metre correction cost the whole route.
-//
-// Both target the same list move_waypoint() does -- the recording buffer while recording, otherwise
-// the SELECTED library mission -- so editing behaves identically whether the tour is being built or
-// revisited. Both refuse while Running, for move_waypoint's reason: editing the route under a
-// measured run would invalidate it without saying so.
+// Tour editing: insert_point and remove_waypoint target the recording buffer while Recording or the
+// selected library mission otherwise, and refuse while Running so an active measurement is not mutated.
 
 // Insert BETWEEN the two waypoints whose segment passes nearest to `room_pos`, and return the index
 // the new point landed at (-1 if refused).
@@ -742,10 +730,7 @@ bool MissionRunner::start(int loops, std::uint64_t now_ms)
         return false;
     }
 
-    // The ONLY failure path here that used to be silent — and silence is the worst possible answer,
-    // because on_run only enables driving when start() succeeds. A mission that cannot start therefore
-    // left the robot halted with nothing printed, which is indistinguishable from "the button did not
-    // work". Every refusal says why.
+    // Every refusal prints its reason because on_run enables driving only when start() succeeds.
     const auto *m = selected_mission();
     if (m == nullptr)
     {
@@ -763,10 +748,8 @@ bool MissionRunner::start(int loops, std::uint64_t now_ms)
     }
 
     active_ = *m;
-    // ── MOVE THE MISSION INTO THE CURRENT ROOM FRAME (2026-10-10, mission_frame.h) ─────────────────────────
-    // An estimated room's frame is the robot's pose when the room was born, so a mission recorded on another run
-    // (or on the surveyed layout) is in a different frame. Register the outline it was recorded in against the
-    // current one and move the waypoints; refuse if the outlines do not match (a different room).
+    // Transform waypoints into the current room frame by registering the recorded room outline against
+    // the current room polygon (mission_frame.h); refuse if the outlines do not match.
     if (not active_.frame_polygon.empty())
     {
         if (room_polygon_.size() < 3)
@@ -867,18 +850,7 @@ void MissionRunner::stop(const std::string &reason, std::uint64_t now_ms)
                 active_.name.c_str(), reason.c_str(), s2.laps_completed, loops_,
                 s2.progress_m, s2.route_length_m, s2.duration_s,
                 s2.cross_track_rms_m, s2.cross_track_max_m, s2.heading_err_rms_rad,
-                // ★★★THIS LIST WAS IN write_csv()'s FIELD ORDER, NOT THE FORMAT STRING'S, and the two
-                // diverge from the 16th argument on. Every number after `d2v` was therefore printed in
-                // the wrong slot, and three floats landed on `%d` — undefined behaviour, which is where
-                // the `-1073741824 replans` came from. It was not a corrupt counter; it was
-                // lat_accel_max reinterpreted as an int.
-                // ★WHAT IT COST: the console reported `clearance 23.220 min / 24.087 p05` — those were
-                // dev_norm and mission_cost — while the ACTUAL clearance, 0.059 m / 0.079 m, was printed
-                // one line lower labelled `lap-to-lap`. The one line a person reads to decide whether a
-                // run was safe was reporting 23 m of room where the robot had SIX CENTIMETRES.
-                // ★write_csv() and write_run_json() name their fields and were always correct, so the
-                // recorded data is sound and only the console lied. That is the worse failure mode, not
-                // the better one: the numbers a person acts on live-came from the broken path.
+                // Keep this argument list in the exact order of the printf format string above (not write_csv()).
                 s2.rot_effort_rad, s2.rot_reversals, s2.lin_accel_effort, s2.lin_accel_max,
                 s2.lin_jerk_effort, s2.lin_jerk_max, s2.lat_accel_rms, s2.lat_accel_max,
                 s2.min_clearance_m, s2.p05_clearance_m,
@@ -1065,17 +1037,8 @@ TrajectoryStats MissionRunner::summary() const
         if (cell > 0.f and std::isfinite(t.min_clearance_m))
             t.clear_norm = cell / std::max(t.min_clearance_m, 0.1f * cell);
         else t.clear_norm = kNaN;
-        // ★clear_norm is NOT summed into J, and that is architectural rather than statistical. Clearance
-        // is the PATH's responsibility — the planner's footprint predicate, the band, repair->replan —
-        // not the tracker's, which carries no obstacle data at all by construction. Scoring the
-        // controller on it charges one layer for another's work, and makes safety TRADEABLE: an
-        // optimiser would happily sell 3 mm of margin for a smoothness gain.
-        // The nine-lap trial settled it empirically too: across three 3-lap runs on identical config,
-        // cross_track_rms held to cv 2.7% while min_clearance swung cv 132% (0.0016 .. 0.0784 m). The
-        // controller did the same thing every lap; what moved was where the path put it. A term with
-        // that variance also made J unusable as an objective — cv 36% against 4% for r_dev.
-        // It stays COMPUTED and LOGGED, because it is the number that says a run came within 2 mm of
-        // something, and that must never stop being visible. It is simply not a controller cost.
+        // clear_norm is computed and logged, but excluded from mission_cost (J) so safety clearance
+        // (owned by planner/band, not the tracker) is never traded against smoothness.
         t.mission_cost = t.smooth_lin + t.smooth_rot + t.dev_norm;
         // ── J_route ── the same three quantities, divided by what the ROUTE makes unavoidable rather
         // than by the actuator limits and a planning cell. See TrajectoryStats for why J alone cannot
@@ -1142,14 +1105,7 @@ bool MissionRunner::write_csv(const std::string &path) const
         "lin_jerk_max,lat_accel_rms,lat_accel_max,min_clearance_m,p05_clearance_m,"
         "safety_guard_cycles,escapes,replans,lap_repeat_mean_m,lap_repeat_max_m";
 
-    // ★ THE HEADER MUST MATCH THE FILE, OR THE FILE IS NOT DATA.
-    // The header used to be written only when the file was ABSENT, so adding a column to an existing
-    // log appended wider rows under a narrower header. That is exactly what happened when `mode` was
-    // added: mission_metrics.csv ended up with a 20-field header and 21-field rows, silently shifting
-    // every column index for the newer half of the file. Nothing complained, and the file cannot be
-    // analysed at all — two attempts to read the same column from it disagreed, and the disagreement
-    // WAS the corruption. A metrics file that is quietly wrong is worse than no metrics file, so an
-    // append into a mismatched header now REFUSES and says what to do about it.
+    // Refuse to append if an existing file's header differs from kHeader so columns never misalign.
     const bool exists = std::filesystem::exists(path);
     if (exists)
     {
